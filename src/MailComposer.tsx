@@ -234,7 +234,7 @@ export function MailComposer({
                   <strong>{draft ? draftStatus[draft.status] : ""}</strong>
                   <p>
                     {draft?.status === "sent"
-                      ? "Gmail 已接受提交，不代表收件人已送达。"
+                      ? "邮件已发送"
                       : draft?.error || "请等待发送结果。"}
                   </p>
                 </div>
