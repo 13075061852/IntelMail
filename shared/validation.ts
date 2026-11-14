@@ -8,7 +8,7 @@ export const importRowsSchema = z
 const ids = z.array(z.string().max(100)).min(1).max(1000);
 export const settingsSchema = z.object({
   mailTransport: z.enum(["smtp", "codex-gmail"]).optional(),
-  inboxProvider: z.enum(["codex-gmail", "qq-imap"]).optional(),
+  inboxProvider: z.enum(["codex-gmail", "qq-imap", "google-api"]).optional(),
   provider: z
     .string()
     .min(1)
@@ -91,7 +91,10 @@ export const gmailActionSchema = z.object({
     "connect-qq",
     "connect-google",
     "connect-google-account",
+    "switch-google-account",
+    "disconnect-google-account",
   ]),
+  email: z.string().email().max(200).optional(),
 });
 export const gmailMessageIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/);
 /** Sender hostnames only: never addresses, subjects or mail content. */

@@ -1,0 +1,75 @@
+/** Storage keys and push parsing shared by the Google API mailbox service. */
+
+/** One secret row per mailbox, so accounts never overwrite each other. */
+export const LEGACY_GOOGLE_TOKEN_SECRET = "google-gmail-api:token";
+export const LEGACY_GOOGLE_HISTORY_SECRET = "google-gmail-api:history";
+export const GOOGLE_ACCOUNTS_SECRET = "google-gmail-api:accounts";
+export const GOOGLE_ACTIVE_SECRET = "google-gmail-api:active";
+
+export function normalizeGoogleEmail(value: string) {
+  return value.trim().toLowerCase();
+}
+
+export function googleTokenSecret(email: string) {
+  return `${LEGACY_GOOGLE_TOKEN_SECRET}:${normalizeGoogleEmail(email)}`;
+}
+
+export function googleHistorySecret(email: string) {
+  return `${LEGACY_GOOGLE_HISTORY_SECRET}:${normalizeGoogleEmail(email)}`;
+}
+
+/** The saved account list; corrupt or hand-edited values degrade to an empty list. */
+export function parseGoogleAccounts(value: string | undefined): string[] {
+  if (!value) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const emails = parsed
+    .filter((item): item is string => typeof item === "string")
+    .map(normalizeGoogleEmail)
+    .filter((item) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item));
+  return [...new Set(emails)];
+}
+
+function decode(value: string) {
+  const trimmed = value.trim();
+  if (trimmed.startsWith("{")) return trimmed;
+  // Some transports hand the base64 payload over untouched.
+  try {
+    return atob(trimmed.replace(/-/g, "+").replace(/_/g, "/"));
+  } catch {
+    return "";
+  }
+}
+
+/** Gmail push bodies carry the mailbox they belong to, which routing needs. */
+export function parseGooglePush(
+  raw: string,
+): { email: string; historyId?: string } | undefined {
+  const text = decode(raw);
+  if (!text) return;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!payload || typeof payload !== "object") return;
+  const record = payload as Record<string, unknown>;
+  const email =
+    typeof record.emailAddress === "string"
+      ? normalizeGoogleEmail(record.emailAddress)
+      : "";
+  if (!email) return;
+  const historyId =
+    typeof record.historyId === "string"
+      ? record.historyId
+      : typeof record.historyId === "number"
+        ? String(record.historyId)
+        : undefined;
+  return { email, ...(historyId ? { historyId } : {}) };
+}

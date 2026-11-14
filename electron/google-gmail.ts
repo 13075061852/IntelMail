@@ -5,7 +5,19 @@ import { shell } from "electron";
 import { google, type gmail_v1 } from "googleapis";
 import { PubSub } from "@google-cloud/pubsub";
 import type { Store } from "./store.js";
+import { log } from "../shared/domain.js";
 import type { GmailStatus, InboxMessage } from "../shared/gmail.js";
+import {
+  GOOGLE_ACCOUNTS_SECRET,
+  GOOGLE_ACTIVE_SECRET,
+  LEGACY_GOOGLE_HISTORY_SECRET,
+  LEGACY_GOOGLE_TOKEN_SECRET,
+  googleHistorySecret,
+  googleTokenSecret,
+  normalizeGoogleEmail,
+  parseGoogleAccounts,
+  parseGooglePush,
+} from "../shared/google-mailbox.js";
 
 const SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
@@ -18,8 +30,17 @@ const PUBSUB_FILE =
   "C:\\Users\\32911\\Desktop\\my-project-intelmail-d83768a5adc9.json";
 const PROJECT = "my-project-intelmail";
 const SUBSCRIPTION = "intelmail-gmail-pull";
-const TOKEN_SECRET = "google-gmail-api:token";
-const HISTORY_SECRET = "google-gmail-api:history";
+/** Gmail watch expires after 7 days; renew well before that. */
+const WATCH_RENEW_MS = 6 * 60 * 60 * 1000;
+const WATCH_LIFETIME_MS = 6 * 24 * 60 * 60 * 1000;
+
+type GoogleAccount = {
+  email: string;
+  client: any;
+  gmail: gmail_v1.Gmail;
+  historyId?: string;
+  watchExpiresAt?: number;
+};
 
 function message(raw: gmail_v1.Schema$Message): InboxMessage {
   const headers = Object.fromEntries(
@@ -41,66 +62,159 @@ function message(raw: gmail_v1.Schema$Message): InboxMessage {
   };
 }
 
+function parseJson(value: string | undefined): any {
+  if (!value) return;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return;
+  }
+}
+
 export class GoogleGmailService {
-  private client?: any;
-  private gmail?: gmail_v1.Gmail;
+  /** One entry per authorized mailbox; tokens stay in encrypted secrets. */
+  private accounts = new Map<string, GoogleAccount>();
+  private activeEmail?: string;
   private pubsub?: PubSub;
   private subscription?: any;
   private connected = false;
-  private email?: string;
   private error?: string;
   private generation = 0;
+  private connecting = false;
+  private loaded = false;
+  private renewTimer?: ReturnType<typeof setInterval>;
   private onChange?: () => void;
   constructor(
-    private store: Pick<Store, "secret" | "setSecret" | "deleteSecret">,
+    private store: Pick<
+      Store,
+      "secret" | "setSecret" | "deleteSecret" | "mutate"
+    >,
     onChange?: () => void,
   ) {
     this.onChange = onChange;
+    // Saved mailboxes are visible immediately, whichever provider is active.
+    this.loadSaved();
   }
   status(): GmailStatus {
+    const active = this.active();
     return {
       configured: true,
-      connected: this.connected,
-      email: this.email,
+      connected: this.connected && !!active,
+      email: active?.email,
       provider: "google",
       connectionRevision: this.generation,
       readStateSupported: this.connected,
-      flow: this.error ? "error" : "idle",
+      flow: this.connecting ? "authorizing" : this.error ? "error" : "idle",
       error: this.error,
+      googleAccounts: [...this.accounts.values()].map((account) => ({
+        email: account.email,
+        active: account.email === this.activeEmail,
+        ...(account.watchExpiresAt
+          ? { watchExpiresAt: new Date(account.watchExpiresAt).toISOString() }
+          : {}),
+      })),
     };
   }
   supportsPush() {
     return this.connected && !!this.subscription;
   }
-  private loadClient() {
+  private active() {
+    return this.activeEmail ? this.accounts.get(this.activeEmail) : undefined;
+  }
+  private changed() {
+    this.onChange?.();
+  }
+  private clientFor(credentials: object): any {
     const cfg = JSON.parse(readFileSync(OAUTH_FILE, "utf8"));
     const installed = cfg.installed || cfg.web;
-    this.client = new google.auth.OAuth2(
+    const client = new google.auth.OAuth2(
       installed.client_id,
       installed.client_secret,
       "http://localhost",
     );
-    const token = this.store.secret(TOKEN_SECRET);
-    if (token) this.client.setCredentials(JSON.parse(token));
-    this.client.on("tokens", (tokens: object) => {
-      const current = this.client.credentials || {};
-      this.store.setSecret(
-        TOKEN_SECRET,
-        JSON.stringify({ ...current, ...tokens }),
-      );
-    });
-    this.gmail = google.gmail({ version: "v1", auth: this.client });
+    client.setCredentials(credentials);
+    return client;
   }
-  async connect(fresh = false) {
-    this.error = undefined;
-    // A stored refresh token would silently reconnect the previous mailbox.
-    if (fresh) {
-      this.store.deleteSecret(TOKEN_SECRET);
-      this.store.deleteSecret(HISTORY_SECRET);
+  /** Rebuild an account from its stored token; undefined when the token is gone. */
+  private ensureAccount(email: string): GoogleAccount | undefined {
+    const key = normalizeGoogleEmail(email);
+    const existing = this.accounts.get(key);
+    if (existing) return existing;
+    const token = parseJson(this.store.secret(googleTokenSecret(key)));
+    if (!token) return;
+    const client = this.clientFor(token);
+    client.on("tokens", (tokens: object) =>
+      this.store.setSecret(
+        googleTokenSecret(key),
+        JSON.stringify({ ...(client.credentials || {}), ...tokens }),
+      ),
+    );
+    const account: GoogleAccount = {
+      email: key,
+      client,
+      gmail: google.gmail({ version: "v1", auth: client }),
+      ...(this.store.secret(googleHistorySecret(key))
+        ? { historyId: this.store.secret(googleHistorySecret(key)) }
+        : {}),
+    };
+    this.accounts.set(key, account);
+    return account;
+  }
+  /** Restore the saved account list without ever opening a browser. */
+  private loadSaved() {
+    if (this.loaded) return;
+    this.loaded = true;
+    for (const email of parseGoogleAccounts(
+      this.store.secret(GOOGLE_ACCOUNTS_SECRET),
+    ))
+      this.ensureAccount(email);
+    const saved = normalizeGoogleEmail(
+      this.store.secret(GOOGLE_ACTIVE_SECRET) ?? "",
+    );
+    this.activeEmail = this.accounts.has(saved)
+      ? saved
+      : [...this.accounts.keys()][0];
+  }
+  private persist() {
+    this.store.setSecret(
+      GOOGLE_ACCOUNTS_SECRET,
+      JSON.stringify([...this.accounts.keys()]),
+    );
+    this.store.setSecret(GOOGLE_ACTIVE_SECRET, this.activeEmail ?? "");
+  }
+  /** A single-token install upgrades to per-account secrets on first use. */
+  private async migrateLegacy() {
+    const legacy = parseJson(this.store.secret(LEGACY_GOOGLE_TOKEN_SECRET));
+    if (!legacy) return;
+    try {
+      const gmail = google.gmail({
+        version: "v1",
+        auth: this.clientFor(legacy),
+      });
+      const profile = await gmail.users.getProfile({ userId: "me" });
+      const email = normalizeGoogleEmail(profile.data.emailAddress ?? "");
+      if (email) {
+        this.store.setSecret(googleTokenSecret(email), JSON.stringify(legacy));
+        const history = this.store.secret(LEGACY_GOOGLE_HISTORY_SECRET);
+        if (history) this.store.setSecret(googleHistorySecret(email), history);
+        this.loaded = false;
+        this.loadSaved();
+        if (!this.activeEmail) this.activeEmail = email;
+        this.persist();
+      }
+    } catch {
+      // An expired legacy token just means there is nothing to migrate.
+    } finally {
+      this.store.deleteSecret(LEGACY_GOOGLE_TOKEN_SECRET);
+      this.store.deleteSecret(LEGACY_GOOGLE_HISTORY_SECRET);
     }
-    this.loadClient();
-    if (fresh) this.client!.credentials = {};
-    if (!this.client.credentials?.refresh_token) {
+  }
+  private async authorize() {
+    this.connecting = true;
+    this.error = undefined;
+    this.changed();
+    try {
+      const client = this.clientFor({});
       const code = await new Promise<string>((resolve, reject) => {
         const server = createServer((req, res) => {
           try {
@@ -119,77 +233,288 @@ export class GoogleGmailService {
         });
         server.listen(0, "localhost", () => {
           const port = (server.address() as any).port;
-          this.client.redirectUri = `http://localhost:${port}`;
+          client.redirectUri = `http://localhost:${port}`;
           shell.openExternal(
-            this.client.generateAuthUrl({
+            client.generateAuthUrl({
               access_type: "offline",
-              prompt: "consent",
+              // Always let the user choose the mailbox, even when one is saved.
+              prompt: "select_account consent",
               scope: SCOPES,
             }),
           );
         });
       });
-      const token = await this.client.getToken(code);
-      this.client.setCredentials(token.tokens);
-      this.store.setSecret(TOKEN_SECRET, JSON.stringify(token.tokens));
+      const token = await client.getToken(code);
+      client.setCredentials(token.tokens);
+      const gmail = google.gmail({ version: "v1", auth: client });
+      const profile = await gmail.users.getProfile({ userId: "me" });
+      const email = normalizeGoogleEmail(profile.data.emailAddress ?? "");
+      if (!email) throw new Error("Google 未返回邮箱地址，请重试");
+      this.store.setSecret(
+        googleTokenSecret(email),
+        JSON.stringify(token.tokens),
+      );
+      client.on("tokens", (tokens: object) =>
+        this.store.setSecret(
+          googleTokenSecret(email),
+          JSON.stringify({ ...(client.credentials || {}), ...tokens }),
+        ),
+      );
+      this.accounts.set(email, {
+        email,
+        client,
+        gmail,
+        ...(this.store.secret(googleHistorySecret(email))
+          ? { historyId: this.store.secret(googleHistorySecret(email)) }
+          : {}),
+      });
+      this.activeEmail = email;
+      await this.watch(email);
+      this.connected = true;
+      this.generation++;
+      await this.startPull();
+      this.startRenewal();
+      this.persist();
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : "Google 授权失败";
+      throw e;
+    } finally {
+      this.connecting = false;
+      this.changed();
     }
-    const profile = await this.gmail!.users.getProfile({ userId: "me" });
-    this.email = profile.data.emailAddress || undefined;
+  }
+  /** Add or re-authorize a mailbox; always shows Google's account chooser. */
+  async addAccount() {
+    this.loadSaved();
+    await this.migrateLegacy();
+    return this.authorize();
+  }
+  async connect() {
+    this.error = undefined;
+    this.loadSaved();
+    await this.migrateLegacy();
+    if (!this.accounts.size) return this.authorize();
+    await this.reconnect();
+  }
+  /** Rebuild clients for every saved mailbox and resume push. */
+  async restore() {
+    this.error = undefined;
+    this.loadSaved();
+    await this.migrateLegacy();
+    if (!this.accounts.size) {
+      this.changed();
+      return;
+    }
+    await this.reconnect();
+  }
+  private async reconnect() {
+    for (const account of this.accounts.values()) {
+      if (account.client.credentials?.refresh_token) continue;
+      const token = parseJson(
+        this.store.secret(googleTokenSecret(account.email)),
+      );
+      if (token) account.client.setCredentials(token);
+    }
+    let usable = 0;
+    for (const account of [...this.accounts.values()]) {
+      try {
+        await account.gmail.users.getProfile({ userId: "me" });
+        usable++;
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "Google 连接失败";
+        // Revoked or deleted credentials are dropped; network errors are not.
+        if (
+          /invalid_grant|invalid_client|invalid_request|unauthorized|401/i.test(
+            message,
+          )
+        ) {
+          this.accounts.delete(account.email);
+          this.store.deleteSecret(googleTokenSecret(account.email));
+          this.store.deleteSecret(googleHistorySecret(account.email));
+          this.store.mutate((s) =>
+            log(
+              s,
+              "Google 账号授权已失效",
+              `${account.email}：请重新授权这个邮箱`,
+            ),
+          );
+          if (account.email === this.activeEmail) this.activeEmail = undefined;
+        } else if (account.email === this.activeEmail) this.error = message;
+      }
+    }
+    if (!this.accounts.has(this.activeEmail ?? ""))
+      this.activeEmail = [...this.accounts.keys()][0];
+    this.connected = usable > 0;
+    if (!this.accounts.size) {
+      await this.stopPull();
+      this.generation++;
+      this.persist();
+      this.changed();
+      return;
+    }
     await this.startPull();
-    const watch = await this.gmail!.users.watch({
-      userId: "me",
-      requestBody: {
-        topicName: `projects/${PROJECT}/topics/gmail-mailbox-events`,
-        labelIds: ["INBOX"],
-      },
-    });
-    if (watch.data.historyId)
-      this.store.setSecret(HISTORY_SECRET, watch.data.historyId);
+    for (const account of this.accounts.values())
+      await this.watch(account.email);
+    this.generation++;
+    this.startRenewal();
+    this.persist();
+    this.changed();
+  }
+  async switchTo(email: string) {
+    this.loadSaved();
+    const key = normalizeGoogleEmail(email);
+    if (!this.accounts.has(key) && !this.ensureAccount(key))
+      throw new Error("这个 Google 账号尚未连接");
+    const account = this.accounts.get(key)!;
+    this.error = undefined;
+    try {
+      await account.gmail.users.getProfile({ userId: "me" });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Google 连接失败";
+      if (
+        /invalid_grant|invalid_client|invalid_request|unauthorized|401/i.test(
+          message,
+        )
+      ) {
+        this.accounts.delete(key);
+        this.store.deleteSecret(googleTokenSecret(key));
+        this.store.deleteSecret(googleHistorySecret(key));
+        this.store.mutate((s) =>
+          log(s, "Google 账号授权已失效", `${key}：请重新添加这个邮箱`),
+        );
+        this.activeEmail = [...this.accounts.keys()][0];
+        this.connected = this.accounts.size > 0;
+        if (!this.accounts.size) await this.stopPull();
+        this.generation++;
+        this.persist();
+        this.changed();
+        throw new Error(`这个 Google 账号的授权已失效，请重新添加：${key}`);
+      }
+      this.error = message;
+      this.changed();
+      throw e;
+    }
+    this.activeEmail = key;
     this.connected = true;
     this.generation++;
-    this.onChange?.();
+    await this.watch(key);
+    this.startRenewal();
+    this.persist();
+    this.changed();
+  }
+  private async watch(email: string) {
+    const account = this.accounts.get(normalizeGoogleEmail(email));
+    if (!account) return;
+    try {
+      const result = await account.gmail.users.watch({
+        userId: "me",
+        requestBody: {
+          topicName: `projects/${PROJECT}/topics/gmail-mailbox-events`,
+          labelIds: ["INBOX"],
+        },
+      });
+      const historyId = result.data.historyId;
+      if (historyId) {
+        account.historyId = historyId;
+        this.store.setSecret(googleHistorySecret(account.email), historyId);
+      }
+      account.watchExpiresAt = Date.now() + WATCH_LIFETIME_MS;
+    } catch (e) {
+      // One mailbox failing must not hide the others.
+      if (account.email === this.activeEmail)
+        this.error = `${
+          e instanceof Error ? e.message : "订阅失败"
+        }（${account.email}）`;
+    }
+  }
+  private startRenewal() {
+    if (this.renewTimer) return;
+    this.renewTimer = setInterval(() => {
+      void (async () => {
+        for (const account of this.accounts.values())
+          if (
+            !account.watchExpiresAt ||
+            account.watchExpiresAt - Date.now() < 24 * 3600_000
+          )
+            await this.watch(account.email);
+        this.changed();
+      })();
+    }, WATCH_RENEW_MS);
   }
   private async startPull() {
+    if (this.subscription) return;
     this.pubsub = new PubSub({ projectId: PROJECT, keyFilename: PUBSUB_FILE });
     this.subscription = this.pubsub.subscription(SUBSCRIPTION);
     this.subscription.on("message", async (msg: any) => {
+      let routed = false;
       try {
-        const event = JSON.parse(msg.data.toString()) as { historyId?: string };
-        const previous = this.store.secret(HISTORY_SECRET);
-        if (previous && event.historyId) {
-          await this.gmail!.users.history.list({
-            userId: "me",
-            startHistoryId: previous,
-            historyTypes: ["messageAdded", "labelAdded", "labelRemoved"],
-          });
-        }
-        if (event.historyId)
-          this.store.setSecret(HISTORY_SECRET, event.historyId);
+        const info = parseGooglePush(msg.data?.toString() ?? "");
+        if (!info) return;
+        const account = this.accounts.get(info.email);
+        if (!account) return;
+        routed = true;
+        await this.syncHistory(account, info.historyId);
       } finally {
         msg.ack();
-        this.onChange?.();
+        if (routed) this.changed();
       }
     });
     this.subscription.on("error", (e: Error) => {
       this.error = e.message;
-      this.onChange?.();
+      this.changed();
     });
   }
-  async disconnect() {
+  private async syncHistory(account: GoogleAccount, historyId?: string) {
+    const previous =
+      account.historyId ??
+      this.store.secret(googleHistorySecret(account.email));
+    if (previous && historyId && previous !== historyId) {
+      try {
+        await account.gmail.users.history.list({
+          userId: "me",
+          startHistoryId: previous,
+          historyTypes: ["messageAdded", "labelAdded", "labelRemoved"],
+        });
+      } catch {
+        // Gmail drops history older than a few days; the next sync resets it.
+      }
+    }
+    if (historyId) {
+      account.historyId = historyId;
+      this.store.setSecret(googleHistorySecret(account.email), historyId);
+    }
+  }
+  private async stopWatch(account: GoogleAccount) {
+    try {
+      await account.gmail.users.stop({ userId: "me" });
+    } catch {
+      // Best effort: the watch expires on its own.
+    }
+  }
+  private async stopPull() {
+    clearInterval(this.renewTimer);
+    this.renewTimer = undefined;
     this.subscription?.removeAllListeners();
-    await this.pubsub?.close();
-    this.subscription = undefined;
+    const pubsub = this.pubsub;
     this.pubsub = undefined;
-    this.connected = false;
-    this.generation++;
-    this.onChange?.();
+    this.subscription = undefined;
+    await pubsub?.close().catch(() => {});
   }
   async verify() {
-    if (!this.connected) await this.connect();
+    if (!this.connected) await this.reconnect();
+    const account = this.active();
+    if (!account) throw new Error("邮箱尚未连接，请连接后再测试");
+    await account.gmail.users.getProfile({ userId: "me" });
     return true;
   }
+  private gmailOf() {
+    const account = this.active();
+    if (!account) throw new Error("邮箱尚未连接，请连接后再读取邮件");
+    return account.gmail;
+  }
   private async listFolder(label: "INBOX" | "SENT", limit: number) {
-    const result = await this.gmail!.users.messages.list({
+    const gmail = this.gmailOf();
+    const result = await gmail.users.messages.list({
       userId: "me",
       labelIds: [label],
       maxResults: limit,
@@ -201,7 +526,7 @@ export class GoogleGmailService {
     for (let index = 0; index < ids.length; index += 5) {
       const batch = await Promise.all(
         ids.slice(index, index + 5).map(async (item) => {
-          const full = await this.gmail!.users.messages.get({
+          const full = await gmail.users.messages.get({
             userId: "me",
             id: String(item.id),
             format: "metadata",
@@ -221,7 +546,7 @@ export class GoogleGmailService {
     return this.listFolder("SENT", limit);
   }
   async readMessage(id: string) {
-    const result = await this.gmail!.users.messages.get({
+    const result = await this.gmailOf().users.messages.get({
       userId: "me",
       id,
       format: "full",
@@ -239,18 +564,17 @@ export class GoogleGmailService {
     return item;
   }
   async deleteMessage(id: string) {
-    await this.gmail!.users.messages.trash({ userId: "me", id });
+    await this.gmailOf().users.messages.trash({ userId: "me", id });
     return { id };
   }
   /** Trash in small parallel batches instead of one request per mail. */
   async deleteMessages(ids: string[]) {
+    const gmail = this.gmailOf();
     const done: string[] = [];
     for (let index = 0; index < ids.length; index += 5) {
       const slice = ids.slice(index, index + 5);
       const settled = await Promise.allSettled(
-        slice.map((id) =>
-          this.gmail!.users.messages.trash({ userId: "me", id }),
-        ),
+        slice.map((id) => gmail.users.messages.trash({ userId: "me", id })),
       );
       settled.forEach((result, offset) => {
         if (result.status === "fulfilled") done.push(slice[offset]);
@@ -259,7 +583,7 @@ export class GoogleGmailService {
     return { ids: done };
   }
   async setUnread(id: string, unread: boolean) {
-    await this.gmail!.users.messages.modify({
+    await this.gmailOf().users.messages.modify({
       userId: "me",
       id,
       requestBody: {
@@ -273,7 +597,30 @@ export class GoogleGmailService {
     for (const id of ids) await this.setUnread(id, unread);
     return { ids, unread };
   }
+  /** Sign out one mailbox; without an address the active mailbox is dropped. */
+  async disconnect(email?: string) {
+    this.loadSaved();
+    const key = normalizeGoogleEmail(email ?? this.activeEmail ?? "");
+    if (key) {
+      const account = this.accounts.get(key);
+      if (account) await this.stopWatch(account);
+      this.accounts.delete(key);
+      this.store.deleteSecret(googleTokenSecret(key));
+      this.store.deleteSecret(googleHistorySecret(key));
+      if (this.activeEmail === key)
+        this.activeEmail = [...this.accounts.keys()][0];
+    }
+    this.connected = this.accounts.size > 0 && !!this.active();
+    if (!this.accounts.size) await this.stopPull();
+    this.generation++;
+    this.persist();
+    this.changed();
+  }
+  /** Keep credentials but stop network work (used when another provider is chosen). */
   async close() {
-    await this.disconnect();
+    await this.stopPull();
+    this.connected = false;
+    this.generation++;
+    this.changed();
   }
 }

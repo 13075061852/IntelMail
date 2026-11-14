@@ -1,3 +1,8 @@
+export type GoogleAccountStatus = {
+  email: string;
+  active: boolean;
+  watchExpiresAt?: string;
+};
 export type GmailStatus = {
   provider?: "codex" | "qq" | "google";
   codexAvailable?: boolean;
@@ -8,6 +13,8 @@ export type GmailStatus = {
   email?: string;
   flow: "idle" | "authorizing" | "error";
   error?: string;
+  /** Every authorized Google mailbox, in sign-in order. */
+  googleAccounts?: GoogleAccountStatus[];
 };
 export type GmailAction = {
   type:
@@ -17,8 +24,13 @@ export type GmailAction = {
     | "connect-codex"
     | "connect-qq"
     | "connect-google"
-    /** Same OAuth client, but sign in again so another mailbox can be chosen. */
-    | "connect-google-account";
+    /** Authorize one more mailbox; Google asks which account to use. */
+    | "connect-google-account"
+    /** Change which connected mailbox the inbox and sending identity use. */
+    | "switch-google-account"
+    /** Sign out a single mailbox. */
+    | "disconnect-google-account";
+  email?: string;
 };
 export type MailboxSnapshot = {
   revision: number;

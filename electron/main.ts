@@ -14,6 +14,7 @@ import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import { prepareMailAccount } from "./mail-accounts.js";
 import { mailAccount } from "../shared/mail-accounts.js";
+import { GOOGLE_ACCOUNTS_SECRET } from "../shared/google-mailbox.js";
 import { CodexGmailService } from "./codex-gmail.js";
 import { GoogleGmailService } from "./google-gmail.js";
 import { QQMailService } from "./qq-mail.js";
@@ -135,7 +136,19 @@ else {
             : codexGmail;
       };
       const mailboxSource = {
-        status: () => activeMailboxSource().status(),
+        status: () => {
+          const status = activeMailboxSource().status();
+          if (status.provider === "google") return status;
+          // The Google tab still lists saved mailboxes while another provider is active.
+          const google = googleGmail.status();
+          return {
+            ...status,
+            googleAccounts: (google.googleAccounts ?? []).map((account) => ({
+              ...account,
+              active: false,
+            })),
+          };
+        },
         inbox: (limit: number) => activeMailboxSource().inbox(limit),
         sent: (limit: number) => activeMailboxSource().sent(limit),
         readMessage: (id: string) => activeMailboxSource().readMessage(id),
@@ -206,8 +219,12 @@ else {
             return;
           }
           if (settings.inboxProvider === "google-api") {
-            if (store.secret("google-gmail-api:token"))
-              await googleGmail.connect();
+            // Saved mailboxes reconnect silently; never open a browser on startup.
+            if (
+              store.secret(GOOGLE_ACCOUNTS_SECRET) ||
+              store.secret("google-gmail-api:token")
+            )
+              await googleGmail.restore();
             return;
           }
           await codexGmail.detect();
@@ -475,7 +492,7 @@ else {
         }
         return mailer.sendDraft(action.id, action.version);
       });
-      handle("gmail:status", () => activeMailboxSource().status());
+      handle("gmail:status", () => mailboxSource.status());
       handle("gmail:action", async (data) => {
         const action = gmailActionSchema.parse(data);
         if (
@@ -485,6 +502,8 @@ else {
             "connect-qq",
             "connect-google",
             "connect-google-account",
+            "switch-google-account",
+            "disconnect-google-account",
             "disconnect",
           ].includes(action.type)
         )
@@ -497,18 +516,37 @@ else {
           });
           return codexGmail.connect();
         }
-        if (
-          action.type === "connect-google" ||
-          action.type === "connect-google-account"
-        ) {
+        if (action.type === "connect-google") {
           codexGmail.close();
           qqMail.disconnect();
-          const fresh = action.type === "connect-google-account";
-          if (fresh) await googleGmail.disconnect();
           store.mutate((s) => {
             s.settings.inboxProvider = "google-api";
           });
-          return googleGmail.connect(fresh);
+          return googleGmail.connect();
+        }
+        if (action.type === "connect-google-account") {
+          codexGmail.close();
+          qqMail.disconnect();
+          store.mutate((s) => {
+            s.settings.inboxProvider = "google-api";
+          });
+          return googleGmail.addAccount();
+        }
+        if (action.type === "switch-google-account") {
+          if (!action.email) throw new Error("请选择要使用的 Google 账号");
+          const before = store.get().settings.inboxProvider;
+          store.mutate((s) => {
+            s.settings.inboxProvider = "google-api";
+          });
+          codexGmail.close();
+          qqMail.disconnect();
+          await googleGmail.switchTo(action.email);
+          if (before !== "google-api") mailbox?.connectionChanged();
+          return;
+        }
+        if (action.type === "disconnect-google-account") {
+          if (!action.email) throw new Error("请选择要断开的 Google 账号");
+          return googleGmail.disconnect(action.email);
         }
         if (action.type === "connect-qq") {
           codexGmail.close();
@@ -530,7 +568,7 @@ else {
           if (store.get().settings.inboxProvider === "qq-imap")
             qqMail.disconnect();
           else if (store.get().settings.inboxProvider === "google-api")
-            googleGmail.disconnect();
+            await googleGmail.disconnect();
           else codexGmail.disconnect();
           // Leaving the account drops cached bodies so mail content does not linger.
           store.clearMailBodies();

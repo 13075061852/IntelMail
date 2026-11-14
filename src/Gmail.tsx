@@ -18,6 +18,7 @@ import {
   Send,
   Trash2,
   Repeat,
+  Plus,
 } from "lucide-react";
 import { api, isDesktop } from "./bridge";
 import { Dialog } from "./Dialog";
@@ -103,7 +104,13 @@ export function GmailConnect({
   const { status, error: loadError } = useGmail();
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
-  async function action(type: GmailAction["type"]) {
+  async function action(type: GmailAction["type"], email?: string) {
+    if (
+      type === "disconnect-google-account" &&
+      email &&
+      !window.confirm(`断开 ${email}？本地保存的授权会被删除。`)
+    )
+      return;
     if (
       type === "disconnect" &&
       !window.confirm("断开后将暂停发送队列，不会删除邮箱中的邮件。")
@@ -112,7 +119,7 @@ export function GmailConnect({
     setBusy(true);
     setMessage("");
     try {
-      await api.gmailAction({ type });
+      await api.gmailAction({ type, ...(email ? { email } : {}) });
       if (type === "verify")
         setMessage(
           status.provider === "qq"
@@ -141,41 +148,45 @@ export function GmailConnect({
     : isQQ
       ? "QQ 邮箱"
       : "Codex Gmail";
+  const googleAccounts = isGoogle ? (status.googleAccounts ?? []) : [];
   const actions = (
     <div className="gmail-actions">
-      {!pending && (
+      {!pending && isGoogle && (
+        <button
+          type="button"
+          className="button primary"
+          disabled={busy || !isDesktop}
+          onClick={() => action("connect-google-account")}
+        >
+          <Plus size={14} />
+          {googleAccounts.length
+            ? "添加 Google 账号"
+            : "添加 Google 账号并授权"}
+        </button>
+      )}
+      {!pending && !isGoogle && (
         <button
           type="button"
           className={`button ${connected ? "" : "primary"}`}
           disabled={busy || !isDesktop}
-          onClick={() =>
-            action(
-              isGoogle
-                ? "connect-google"
-                : isQQ
-                  ? "connect-qq"
-                  : "connect-codex",
-            )
-          }
+          onClick={() => action(isQQ ? "connect-qq" : "connect-codex")}
         >
           {connected
-            ? `重新连接 ${isGoogle ? "Google Gmail API" : isQQ ? "QQ 邮箱" : "Codex Gmail"}`
-            : isGoogle
-              ? "连接 Google Gmail API"
-              : isQQ
-                ? "连接 QQ 邮箱"
-                : "使用 Codex Gmail 插件连接"}
+            ? `重新连接 ${isQQ ? "QQ 邮箱" : "Codex Gmail"}`
+            : isQQ
+              ? "连接 QQ 邮箱"
+              : "使用 Codex Gmail 插件连接"}
         </button>
       )}
-      {isGoogle && !pending && (
+      {isGoogle && !pending && googleAccounts.length > 0 && (
         <button
           type="button"
           className="text-button"
           disabled={busy || !isDesktop}
-          title="重新授权，可换成另一个 Gmail 账号"
-          onClick={() => action("connect-google-account")}
+          title="重新连接已保存的 Google 账号，重新订阅收件箱推送"
+          onClick={() => action("connect-google")}
         >
-          {connected ? "切换 Google 账号" : "使用其他 Google 账号"}
+          重新连接已保存账号
         </button>
       )}
       {!status.connected && !provider && !pending && (
@@ -233,6 +244,42 @@ export function GmailConnect({
       {message || status.error || loadError}
     </div>
   );
+  const accountList = isGoogle && googleAccounts.length > 0 && (
+    <ul className="google-accounts" aria-label="已连接的 Google 账号">
+      {googleAccounts.map((account) => (
+        <li
+          key={account.email}
+          className={account.active ? "active" : ""}
+          aria-current={account.active ? "true" : undefined}
+        >
+          <Mail size={14} aria-hidden="true" />
+          <span className="google-account-email" title={account.email}>
+            {account.email}
+          </span>
+          {account.active ? (
+            <span className="google-account-tag">使用中</span>
+          ) : (
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => action("switch-google-account", account.email)}
+            >
+              切换
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy}
+            onClick={() => action("disconnect-google-account", account.email)}
+          >
+            断开
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
   if (embedded)
     return (
       <section className={`gmail-card ${connected ? "connected" : "offline"}`}>
@@ -254,6 +301,7 @@ export function GmailConnect({
             actions
           )}
         </div>
+        {accountList}
         {connected && <div className="gmail-card-footer">{actions}</div>}
         {notice}
       </section>
@@ -281,6 +329,7 @@ export function GmailConnect({
           <span>{status.email}</span>
         </p>
       )}
+      {accountList}
       {actions}
       {notice}
       {!isDesktop && (

@@ -197,6 +197,53 @@
   border-top: 1px solid var(--hair);
   background: #fafbfd;
 }
+.google-accounts {
+  list-style: none;
+  margin: 0;
+  padding: 4px 8px;
+  border-top: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.google-accounts li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.google-accounts li.active {
+  background: #f2f7fd;
+  color: #2f5c9b;
+}
+.google-account-email {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.google-accounts li.active .google-account-email {
+  font-weight: 600;
+}
+.google-account-tag {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e8f7f0;
+  color: #16805c;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.google-accounts .text-button {
+  flex: 0 0 auto;
+  font-size: 12px;
+}
 .mail-accounts .gmail-card .gmail-actions {
   display: flex;
   align-items: center;
