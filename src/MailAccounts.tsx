@@ -6,7 +6,7 @@ import { GmailConnect } from "./Gmail";
 import { api } from "./bridge";
 import "./mail-accounts.css";
 
-type Kind = "qq" | "codex" | "google" | "smtp";
+type Kind = "qq" | "codex" | "google" | "smtp" | "fastmail";
 export function MailAccounts({
   settings,
   save,
@@ -17,18 +17,30 @@ export function MailAccounts({
   busy: boolean;
 }) {
   const [kind, setKind] = useState<Kind>(
-    settings.mailTransport === "codex-gmail" ? "codex" : "qq",
+    settings.mailTransport === "google-api"
+      ? "google"
+      : settings.mailTransport === "codex-gmail"
+        ? "codex"
+        : settings.smtpHost === "smtp.fastmail.com"
+          ? "fastmail"
+          : "qq",
   );
   const [editor, setEditor] = useState<MailAccount>();
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
-  const accounts = savedMailAccounts(settings).filter((a) => a.kind === kind);
+  const accounts = savedMailAccounts(settings).filter((a) =>
+    kind === "fastmail"
+      ? a.smtpHost === "smtp.fastmail.com"
+      : a.kind === kind && a.smtpHost !== "smtp.fastmail.com",
+  );
   const locked = busy || pending;
   const activeId =
     settings.mailTransport === "codex-gmail"
       ? "codex"
-      : mailAccount(settings).id;
+      : settings.mailTransport === "google-api"
+        ? "google"
+        : mailAccount(settings).id;
   function edit(account?: MailAccount) {
     setPassword("");
     setMessage("");
@@ -36,7 +48,12 @@ export function MailAccounts({
       account ?? {
         id: "",
         kind: kind === "qq" ? "qq" : "smtp",
-        smtpHost: kind === "qq" ? "smtp.qq.com" : "",
+        smtpHost:
+          kind === "qq"
+            ? "smtp.qq.com"
+            : kind === "fastmail"
+              ? "smtp.fastmail.com"
+              : "",
         smtpPort: 465,
         smtpSecure: true,
         smtpUser: "",
@@ -71,10 +88,11 @@ export function MailAccounts({
       if (!saved) return;
       setPassword("");
       setEditor(undefined);
-      if (account.kind === "qq") await api.gmailAction({ type: "connect-qq" });
+      if (account.kind === "qq" || account.smtpHost === "smtp.fastmail.com")
+        await api.gmailAction({ type: "connect-qq" });
       setMessage(
-        account.kind === "qq"
-          ? "已切换并连接 QQ 邮箱，发送队列保持暂停。"
+        account.kind === "qq" || account.smtpHost === "smtp.fastmail.com"
+          ? "已切换并连接邮箱，发送队列保持暂停。"
           : "已切换发件账号，发送队列保持暂停。SMTP 账号仅支持发信。",
       );
     } catch (e) {
@@ -109,6 +127,7 @@ export function MailAccounts({
         {(
           [
             ["qq", "QQ 邮箱"],
+            ["fastmail", "Fastmail"],
             ["codex", "Codex Gmail"],
             ["google", "Google Gmail API"],
           ] as const
@@ -161,7 +180,7 @@ export function MailAccounts({
           <h3>
             {editor.id
               ? "编辑账户"
-              : `添加${kind === "qq" ? " QQ 邮箱" : " SMTP 账户"}`}
+              : `添加${kind === "qq" ? " QQ 邮箱" : kind === "fastmail" ? " Fastmail" : " SMTP 账户"}`}
           </h3>
           <div className="mail-account-fields">
             <label>
@@ -183,7 +202,11 @@ export function MailAccounts({
               />
             </label>
             <label>
-              {kind === "qq" ? "QQ 邮箱授权码" : "密码 / 授权码"}
+              {kind === "qq"
+                ? "QQ 邮箱授权码"
+                : kind === "fastmail"
+                  ? "应用专用密码"
+                  : "密码 / 授权码"}
               <input
                 type="password"
                 aria-label="密码 / 授权码"
@@ -251,6 +274,34 @@ export function MailAccounts({
               </>
             )}
           </div>
+          {kind === "fastmail" && (
+            <div className="mail-guide">
+              <strong>获取 Fastmail 应用专用密码</strong>
+              <ol>
+                <li>
+                  登录 Fastmail，打开 Settings → Privacy &amp; Security →
+                  Connected apps &amp; API tokens → Manage app passwords and
+                  access。
+                </li>
+                <li>
+                  选择 New app password，命名为 IntelMail，允许访问
+                  Mail（IMAP/POP/SMTP）。
+                </li>
+                <li>
+                  将生成的密码填在上方，不要使用登录密码。邮箱账号填写 Fastmail
+                  登录用户名，而不是别名。
+                </li>
+                <li>套餐需支持 IMAP/SMTP；Basic 套餐不支持第三方客户端。</li>
+              </ol>
+              <a
+                href="https://app.fastmail.com/settings/security"
+                target="_blank"
+                rel="noreferrer"
+              >
+                打开 Fastmail 设置
+              </a>
+            </div>
+          )}
           {kind === "qq" && (
             <div className="mail-guide">
               <strong>怎么获取 QQ 邮箱授权码</strong>
@@ -297,7 +348,13 @@ export function MailAccounts({
                     </span>
                     <div className="gmail-card-text">
                       <strong>{account.smtpUser}</strong>
-                      <span>{account.kind === "qq" ? "QQ 邮箱" : "SMTP"}</span>
+                      <span>
+                        {account.smtpHost === "smtp.fastmail.com"
+                          ? "Fastmail"
+                          : account.kind === "qq"
+                            ? "QQ 邮箱"
+                            : "SMTP"}
+                      </span>
                     </div>
                   </div>
                   {account.id === activeId && (
@@ -339,7 +396,14 @@ export function MailAccounts({
             ))
           ) : (
             <div className="mail-accounts-empty">
-              <p>尚未保存{kind === "qq" ? " QQ 邮箱" : " SMTP 账户"}</p>
+              <p>
+                尚未保存
+                {kind === "qq"
+                  ? " QQ 邮箱"
+                  : kind === "fastmail"
+                    ? " Fastmail 账户"
+                    : " SMTP 账户"}
+              </p>
               <button
                 className="button"
                 type="button"
@@ -352,19 +416,21 @@ export function MailAccounts({
           )}
         </div>
       )}
-      {(kind === "qq" || kind === "smtp") && !editor && accounts.length > 0 && (
-        <div className="mail-account-footer">
-          <button
-            type="button"
-            className="button"
-            disabled={locked}
-            onClick={() => edit()}
-          >
-            <Plus size={14} />
-            添加账户
-          </button>
-        </div>
-      )}
+      {(kind === "qq" || kind === "smtp" || kind === "fastmail") &&
+        !editor &&
+        accounts.length > 0 && (
+          <div className="mail-account-footer">
+            <button
+              type="button"
+              className="button"
+              disabled={locked}
+              onClick={() => edit()}
+            >
+              <Plus size={14} />
+              添加账户
+            </button>
+          </div>
+        )}
       {message && (
         <div role="status" className="mail-test-status">
           {message}

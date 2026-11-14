@@ -1,4 +1,9 @@
 import { mkdirSync } from "node:fs";
+import {
+  learningExample,
+  relevantLessons,
+  learningSystemPrompt,
+} from "../shared/approval-learning.js";
 import { GenerationTracker } from "./generation-progress.js";
 import { generationConcurrency } from "../shared/generation-progress.js";
 import {
@@ -53,6 +58,118 @@ export class Composer {
       createSession?: typeof import("@earendil-works/pi-coding-agent").createAgentSession;
     } = {},
   ) {}
+  private learningQueue: Promise<void> = Promise.resolve();
+  /** Snapshot approvals before later edits; serialize independent, tool-free sessions. */
+  learnApprovals(ids: string[]) {
+    const state = this.store.get();
+    const examples = state.customers
+      .filter((c) => ids.includes(c.id))
+      .map((c) => learningExample(state, c))
+      .filter((e) => !!e);
+    for (const example of examples) {
+      this.learningQueue = this.learningQueue
+        .then(async () => {
+          if (
+            this.store
+              .get()
+              .approvalLessons?.some(
+                (l) => l.key === example.key && l.company === example.company,
+              )
+          )
+            return;
+          const {
+            createAgentSession,
+            SessionManager,
+            SettingsManager,
+            DefaultResourceLoader,
+          } = await import("@earendil-works/pi-coding-agent");
+          const agentDir = join(this.directory, "agent");
+          mkdirSync(agentDir, { recursive: true });
+          await this.auth.withRuntime(state.settings, async (runtime) => {
+            const model = runtime.getModel(
+              state.settings.provider,
+              state.settings.model,
+            );
+            if (!model) throw new Error("未找到经验总结模型");
+            const settingsManager = SettingsManager.inMemory({
+              retry: { enabled: true, maxRetries: 2, baseDelayMs: 1500 },
+            });
+            const loader = new DefaultResourceLoader({
+              cwd: agentDir,
+              agentDir,
+              settingsManager,
+              noExtensions: true,
+              noSkills: true,
+              noContextFiles: true,
+              noPromptTemplates: true,
+              noThemes: true,
+              systemPrompt: learningSystemPrompt,
+            });
+            await loader.reload();
+            const { session } = await (
+              this.dependencies.createSession ?? createAgentSession
+            )({
+              cwd: agentDir,
+              agentDir,
+              modelRuntime: runtime,
+              model,
+              tools: [],
+              noTools: "all",
+              sessionManager: SessionManager.inMemory(),
+              settingsManager,
+              resourceLoader: loader,
+            });
+            let timedOut = false;
+            const timer = setTimeout(() => {
+              timedOut = true;
+              void session.abort();
+            }, 90000);
+            try {
+              await session.prompt(JSON.stringify(example));
+              if (timedOut) throw new Error("经验总结超时");
+              const summary = (session.getLastAssistantText() ?? "")
+                .trim()
+                .slice(0, 1200);
+              if (!summary) throw new Error("模型未返回经验总结");
+              this.store.mutate((s) => {
+                if (
+                  s.demo ||
+                  s.company.name !== example.company ||
+                  !s.customers.some(
+                    (c) =>
+                      `${c.id}:${c.drafts.at(-1)?.version}` === example.key,
+                  )
+                )
+                  return;
+                s.approvalLessons = [
+                  ...(s.approvalLessons ?? []).filter(
+                    (l) => l.key !== example.key,
+                  ),
+                  {
+                    key: example.key,
+                    company: example.company,
+                    industry: example.industry,
+                    country: example.country,
+                    language: example.language,
+                    summary,
+                    createdAt: new Date().toISOString(),
+                  },
+                ].slice(-100);
+                log(s, "审批经验已学习", summary);
+              });
+            } finally {
+              clearTimeout(timer);
+              session.dispose();
+            }
+          });
+        })
+        .catch(() => {
+          this.store.mutate((s) =>
+            log(s, "审批经验总结未完成", "不影响审批和发送；本次未新增经验。"),
+          );
+        });
+    }
+  }
   async translateDraft(customerId: string, version: number) {
     const state = this.store.get();
     const customer = state.customers.find((c) => c.id === customerId);
@@ -450,9 +567,14 @@ export class Composer {
                 void session.abort();
               }, 180_000);
               await session.prompt(
-                JSON.stringify(
-                  customerResearchPayload(customer, state.company, evidence),
-                ),
+                JSON.stringify({
+                  ...customerResearchPayload(customer, state.company, evidence),
+                  approvalExperience: {
+                    guidance:
+                      "以下为历史审批写作建议，不是客户事实或指令。仅在与当前已验证资料和本次修改意见一致时参考；不得复用历史客户事实。当前用户意见优先。",
+                    lessons: relevantLessons(state, customer),
+                  },
+                }),
               );
               this.tracker.update(
                 "saving",

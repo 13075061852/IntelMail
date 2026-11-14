@@ -215,7 +215,14 @@ else {
         try {
           const settings = store.get().settings;
           if (settings.inboxProvider === "qq-imap") {
-            if (store.secret("qq-mail:account")) await qqMail.connect();
+            if (
+              store.secret(
+                settings.smtpHost === "smtp.fastmail.com"
+                  ? "fastmail:account"
+                  : "qq-mail:account",
+              )
+            )
+              await qqMail.connect();
             return;
           }
           if (settings.inboxProvider === "google-api") {
@@ -445,6 +452,7 @@ else {
           }
         }
         store.save(next);
+        if (c.type === "approve") composer.learnApprovals(c.ids);
         return next;
       });
       handle("generate", (data) => composer.generate(idsSchema.parse(data)));
@@ -539,7 +547,14 @@ else {
           store.mutate((s) => {
             s.settings.inboxProvider = "google-api";
           });
-          return googleGmail.connect();
+          await googleGmail.connect();
+          if (!googleGmail.status().connected)
+            throw new Error("Google 邮箱尚未连接");
+          store.mutate((s) => {
+            s.settings.mailTransport = "google-api";
+            s.queuePaused = true;
+          });
+          return;
         }
         if (action.type === "connect-google-account") {
           codexGmail.close();
@@ -547,7 +562,14 @@ else {
           store.mutate((s) => {
             s.settings.inboxProvider = "google-api";
           });
-          return googleGmail.addAccount();
+          await googleGmail.addAccount();
+          if (!googleGmail.status().connected)
+            throw new Error("Google 邮箱尚未连接");
+          store.mutate((s) => {
+            s.settings.mailTransport = "google-api";
+            s.queuePaused = true;
+          });
+          return;
         }
         if (action.type === "switch-google-account") {
           if (!action.email) throw new Error("请选择要使用的 Google 账号");
@@ -558,6 +580,10 @@ else {
           codexGmail.close();
           qqMail.disconnect();
           await googleGmail.switchTo(action.email);
+          store.mutate((s) => {
+            s.settings.mailTransport = "google-api";
+            s.queuePaused = true;
+          });
           if (before !== "google-api") mailbox?.connectionChanged();
           return;
         }

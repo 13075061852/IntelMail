@@ -146,7 +146,9 @@ export function GmailConnect({
     }
   }
   const pending = status.flow === "authorizing";
-  const isQQ = provider ? provider === "qq" : status.provider === "qq";
+  const isQQ = provider
+    ? provider === "qq"
+    : status.provider === "qq" || status.provider === "fastmail";
   const isGoogle =
     provider === "google" || (!provider && status.provider === "google");
   const connected =
@@ -154,13 +156,18 @@ export function GmailConnect({
     (isGoogle
       ? status.provider === "google"
       : isQQ
-        ? status.provider === "qq"
-        : status.provider !== "qq" && status.provider !== "google");
-  const providerName = isGoogle
-    ? "Google Gmail API"
-    : isQQ
-      ? "QQ 邮箱"
-      : "Codex Gmail";
+        ? status.provider === "qq" || status.provider === "fastmail"
+        : status.provider !== "qq" &&
+          status.provider !== "fastmail" &&
+          status.provider !== "google");
+  const providerName =
+    status.provider === "fastmail" && isQQ
+      ? "Fastmail"
+      : isGoogle
+        ? "Google Gmail API"
+        : isQQ
+          ? "QQ 邮箱"
+          : "Codex Gmail";
   const googleAccounts = isGoogle ? (status.googleAccounts ?? []) : [];
   const notice = (message || status.error || loadError) && (
     <div className="mail-test-status" role="status">
@@ -436,7 +443,7 @@ export function GmailConnect({
           浏览器预览不会读取真实邮箱，请打开 IntelMail 桌面端。
         </p>
       )}
-      {isDesktop && isQQ && (
+      {isDesktop && isQQ && status.provider !== "fastmail" && (
         <p className="gmail-hint">
           QQ 邮箱使用下方保存的账号和授权码；请先在 QQ 邮箱网页开启 IMAP 服务。
         </p>

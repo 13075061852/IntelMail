@@ -121,6 +121,7 @@ export type Audit = {
   detail: string;
 };
 export type AppState = {
+  approvalLessons?: import("./approval-learning.js").ApprovalLesson[];
   mailDrafts?: import("./outgoing.js").MailDraft[];
   customers: Customer[];
   company: Company;

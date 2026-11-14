@@ -4,7 +4,7 @@ export type GoogleAccountStatus = {
   watchExpiresAt?: string;
 };
 export type GmailStatus = {
-  provider?: "codex" | "qq" | "google";
+  provider?: "codex" | "qq" | "google" | "fastmail";
   codexAvailable?: boolean;
   readStateSupported?: boolean;
   connectionRevision?: number;

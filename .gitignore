@@ -7,4 +7,5 @@ release/
 *.sqlite*
 .DS_Store
 release-pack/
+output/installers/
 

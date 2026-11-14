@@ -73,15 +73,24 @@ export class QQMailService {
     this.factory = factory;
   }
 
+  // Legacy qq-imap routing now also serves Fastmail's standard IMAP endpoint.
+  private get fastmail() {
+    return this.store.get().settings.smtpHost === "smtp.fastmail.com";
+  }
+  private get imapHost() {
+    return this.fastmail ? "imap.fastmail.com" : QQ_HOST;
+  }
   status(): GmailStatus {
     const settings = this.store.get().settings;
     let email = settings.smtpUser || undefined;
     try {
-      const saved = this.store.secret(ACCOUNT);
+      const saved = this.store.secret(
+        this.fastmail ? "fastmail:account" : ACCOUNT,
+      );
       if (saved) email = JSON.parse(saved).email || email;
     } catch {}
     return {
-      provider: "qq",
+      provider: this.fastmail ? "fastmail" : "qq",
       configured: !!email && settings.smtpPasswordSet,
       connected: this.connected,
       email,
@@ -104,11 +113,11 @@ export class QQMailService {
   private client() {
     const { email, password } = this.credentials();
     return this.factory({
-      host: QQ_HOST,
+      host: this.imapHost,
       port: QQ_PORT,
       secure: true,
       auth: { user: email, pass: password },
-      servername: QQ_HOST,
+      servername: this.imapHost,
       disableAutoIdle: true,
       connectionTimeout: 15000,
       greetingTimeout: 10000,
@@ -147,7 +156,7 @@ export class QQMailService {
       const code = String((error as { code?: string })?.code || "");
       if (/AUTH|LOGIN|AUTHENTICATION/i.test(code + " " + String(error)))
         throw new GmailFailure(
-          "QQ 邮箱认证失败，请确认已开启 IMAP 并使用授权码",
+          "邮箱认证失败，请确认套餐支持 IMAP，并使用应用专用密码或授权码",
         );
       if (/CERT|TLS|SSL/i.test(code + " " + String(error)))
         throw new GmailFailure("QQ 邮箱 TLS 连接失败，已停止连接");
@@ -180,11 +189,11 @@ export class QQMailService {
     try {
       const { email, password } = this.credentials();
       client = this.factory({
-        host: QQ_HOST,
+        host: this.imapHost,
         port: QQ_PORT,
         secure: true,
         auth: { user: email, pass: password },
-        servername: QQ_HOST,
+        servername: this.imapHost,
         connectionTimeout: 15000,
         greetingTimeout: 10000,
         socketTimeout: 0,
@@ -228,7 +237,9 @@ export class QQMailService {
       this.store.mutate((state) => {
         state.settings.inboxProvider = "qq-imap";
         state.settings.mailTransport = "smtp";
-        state.settings.smtpHost = QQ_SMTP_HOST;
+        state.settings.smtpHost = this.fastmail
+          ? "smtp.fastmail.com"
+          : QQ_SMTP_HOST;
         state.settings.smtpPort = QQ_SMTP_PORT;
         state.settings.smtpSecure = true;
         state.settings.smtpUser = email;
@@ -256,7 +267,10 @@ export class QQMailService {
   private storeSecret(email: string) {
     // Keep only the non-sensitive account identity here; the authorization
     // code remains in the existing encrypted SMTP secret.
-    this.store.setSecret(ACCOUNT, JSON.stringify({ email }));
+    this.store.setSecret(
+      this.fastmail ? "fastmail:account" : ACCOUNT,
+      JSON.stringify({ email }),
+    );
   }
 
   async verify() {
@@ -393,7 +407,7 @@ export class QQMailService {
     this.connected = false;
     this.connecting = false;
     this.error = undefined;
-    this.store.deleteSecret(ACCOUNT);
+    this.store.deleteSecret(this.fastmail ? "fastmail:account" : ACCOUNT);
     this.store.mutate((state) => {
       if (state.settings.inboxProvider === "qq-imap")
         state.settings.inboxProvider = undefined;
