@@ -503,18 +503,9 @@ export function applyCommand(original: AppState, command: Command): AppState {
 export function demoState(): AppState {
   const s = emptyState();
   s.demo = true;
-  s.company = {
-    ...defaultCompany,
-    name: "澄光科技",
-    website: "https://example.com",
-    contactName: "Alex Chen",
-    phone: "",
-    address: "",
-    products: "模块化商用照明与智能控制系统",
-    advantages: "灵活的模块化设计；可定制色温和控制方案。",
-    signature: "Alex Chen\nChenguang Lighting",
-    language: "English",
-  };
+  // Demo data follows the bundled DawnriseCamp postcard so the company form,
+  // preview and attached card describe the same business by default.
+  s.company = { ...defaultCompany };
   const rows = [
     ["Northline Studio", "Emma Wilson", "英国", "建筑设计", "review"],
     ["Forma Living", "Lucas Martin", "法国", "家居零售", "review"],
@@ -546,8 +537,8 @@ export function demoState(): AppState {
             {
               version: 1,
               approvedVersion: status === "approved" ? 1 : undefined,
-              subject: `A flexible lighting approach for ${name}`,
-              body: `Hi ${contact.split(" ")[0]},\n\nI’m Alex from Chenguang Lighting. We develop modular commercial lighting and smart control systems for thoughtfully designed spaces.\n\nI’d love to learn how your team approaches lighting on upcoming projects. Our modular fixtures offer configurable colour temperatures and control options, which could be worth exploring for your next space.\n\nWould you be open to a short introduction? I’d be happy to share our product catalogue.\n\nBest regards,\nAlex Chen\nChenguang Lighting`,
+              subject: `Outdoor gear sourcing for ${name}`,
+              body: `Hi ${contact.split(" ")[0]},\n\nI’m Dawson from DawnriseCamp. We supply outdoor gear and camping equipment for brands and retailers, with OEM/ODM support for private-label projects.\n\nI’d love to learn how your team approaches upcoming outdoor product ranges. We can support custom materials, colors, packaging, sampling, and quality inspections.\n\nWould you be open to a short introduction? I’d be happy to share our product catalogue.\n\nBest regards,\n\nDawson\nFounder, DawnriseCamp\nwww.dawnrisecamp.com`,
               createdAt: now(),
               feedback:
                 status === "rejected"
