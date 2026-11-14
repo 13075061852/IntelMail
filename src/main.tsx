@@ -317,7 +317,10 @@ function App() {
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
-  const picked = all.find((c) => c.id === activeId);
+  // A remembered customer is valid only on the current page. Never render a
+  // stale detail pane when the current list is empty (or the customer was
+  // deleted, filtered out, or moved to another status).
+  const picked = base.find((c) => c.id === activeId);
   // The detail pane is permanent on the customer and approval pages when there
   // is room: it keeps the last opened customer and otherwise shows the first row.
   const wide = windowWidth > 1100;
@@ -326,9 +329,7 @@ function App() {
     ? (picked ?? (wide ? (rows[0] ?? base[0]) : undefined))
     : picked;
   // An empty workspace keeps the full width so the list can show its own hints.
-  const showDetail = permanent
-    ? (wide && base.length > 0) || !!active
-    : !!active;
+  const showDetail = permanent ? wide && base.length > 0 : !!active;
   // The send center drops its secondary columns while a mail is open beside it.
   const queueMeta = page === "queue" && !active;
   // Columns are picked from data the current list actually has, so empty or
