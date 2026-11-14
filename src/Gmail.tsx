@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Mail,
   MailOpen,
@@ -97,11 +97,9 @@ export function useMailbox() {
 export function GmailConnect({
   provider,
   embedded = false,
-  extra,
 }: {
   provider?: "qq" | "codex" | "google";
   embedded?: boolean;
-  extra?: ReactNode;
 } = {}) {
   const { status, error: loadError } = useGmail();
   const [busy, setBusy] = useState(false),
@@ -343,7 +341,6 @@ export function GmailConnect({
               </>
             )}
           </div>
-          {account.active && extra}
         </article>
       ))}
       <div className="google-account-add">

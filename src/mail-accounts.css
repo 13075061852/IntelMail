@@ -225,17 +225,6 @@
 .google-empty-card {
   margin: 0;
 }
-.google-sending {
-  display: flex;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--line);
-}
-.google-sending .checkbox-label {
-  margin: 0;
-  font-size: 12.5px;
-}
 .mail-accounts .gmail-card .gmail-actions {
   display: flex;
   align-items: center;
