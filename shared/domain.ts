@@ -213,10 +213,6 @@ export interface Bridge {
   analyzeImport(rows: Record<string, string>[]): Promise<ImportAnalysis>;
   selectCustomerImportFile(): Promise<{ path: string; imported: number }>;
   testMail(): Promise<{ route: string; elapsedMs: number }>;
-  /** Installed application version, shown next to the download link. */
-  appVersion(): Promise<string>;
-  /** Opens the private release page where installers are published. */
-  openReleases(): Promise<void>;
   onChange(callback: () => void): () => void;
 }
 export const defaultCompany: Company = {

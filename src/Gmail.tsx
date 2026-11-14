@@ -332,7 +332,7 @@ export function GmailConnect({
           key={account.email}
           className={`gmail-card google-account-card ${account.active ? "connected" : "offline"}`}
         >
-          <div className="gmail-card-head">
+          <div className="gmail-card-head google-account-row">
             <div className="gmail-card-identity">
               <span className="gmail-card-icon" aria-hidden="true">
                 <Mail size={16} />
@@ -340,57 +340,59 @@ export function GmailConnect({
               <div className="gmail-card-text">
                 <strong>{account.email}</strong>
               </div>
+              {account.active ? (
+                <span className="gmail-card-badge">当前账号</span>
+              ) : (
+                <span className="gmail-card-badge inactive">已保存</span>
+              )}
             </div>
-            {account.active ? (
-              <span className="gmail-card-badge">当前账号</span>
-            ) : (
-              <span className="gmail-card-badge inactive">已保存</span>
-            )}
-          </div>
-          <div className="gmail-card-footer google-account-actions">
-            {account.active ? (
-              <>
-                <button
-                  type="button"
-                  className="button"
-                  disabled={busy}
-                  onClick={() => action("verify")}
-                >
-                  测试连接
-                </button>
-                <button
-                  type="button"
-                  className="text-button"
-                  disabled={busy}
-                  onClick={() =>
-                    action("disconnect-google-account", account.email)
-                  }
-                >
-                  断开账号
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="button primary"
-                  disabled={busy}
-                  onClick={() => action("switch-google-account", account.email)}
-                >
-                  切换到此账号
-                </button>
-                <button
-                  type="button"
-                  className="text-button"
-                  disabled={busy}
-                  onClick={() =>
-                    action("disconnect-google-account", account.email)
-                  }
-                >
-                  断开账号
-                </button>
-              </>
-            )}
+            <div className="google-account-actions">
+              {account.active ? (
+                <>
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy}
+                    onClick={() => action("verify")}
+                  >
+                    测试连接
+                  </button>
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={busy}
+                    onClick={() =>
+                      action("disconnect-google-account", account.email)
+                    }
+                  >
+                    断开账号
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={busy}
+                    onClick={() =>
+                      action("switch-google-account", account.email)
+                    }
+                  >
+                    切换到此账号
+                  </button>
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={busy}
+                    onClick={() =>
+                      action("disconnect-google-account", account.email)
+                    }
+                  >
+                    断开账号
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </article>
       ))}

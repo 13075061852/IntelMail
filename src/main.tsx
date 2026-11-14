@@ -163,7 +163,6 @@ function App() {
   const [requestGenerating, setGenerating] = useState(false);
   const generationProgress = useGenerationProgress();
   const generating = requestGenerating || !!generationProgress?.running;
-  const [appVersion, setAppVersion] = useState("");
   const [tab, setTab] = useState("mail");
   /** Set when a generation task asks to open one customer across a page change. */
   const locateTarget = useRef<string | undefined>(undefined);
@@ -211,7 +210,6 @@ function App() {
     const off = api.onChange(() => {
       refresh().catch((e) => setToast(e.message));
     });
-    api.appVersion().then(setAppVersion, () => {});
     return off;
   }, []);
   useEffect(() => {
@@ -1272,7 +1270,6 @@ function App() {
             key={String(state.demo)}
             state={state}
             busy={busy}
-            version={appVersion}
             clearDemo={() => {
               if (window.confirm("清除示例客户并进入真实工作区？"))
                 command({ type: "clearDemo" }, "已进入真实工作区");
@@ -1289,7 +1286,6 @@ function App() {
                 "设置已保存",
               )
             }
-            check={() => run(() => api.openReleases())}
           />
         ) : (
           <GmailInbox />
@@ -2479,9 +2475,7 @@ function CardEditor({
 function SettingsForm({
   state,
   save,
-  check,
   busy,
-  version,
   clearDemo,
 }: {
   state: AppState;
@@ -2491,9 +2485,7 @@ function SettingsForm({
     apiKey?: string,
     smtpPassword?: string,
   ) => Promise<boolean>;
-  check: () => void;
   busy: boolean;
-  version: string;
 }) {
   const s = state.settings;
   const formRef = useRef<HTMLFormElement>(null);
@@ -2605,24 +2597,6 @@ function SettingsForm({
                     defaultValue={s.dailyLimit}
                   />
                 </label>
-              </div>
-            </section>
-            <section className="settings-section update-section">
-              <div className="section-title">
-                <ArrowDownToLine size={18} />
-                <h2>软件更新</h2>
-                <span className="section-tag">{version || "桌面版"}</span>
-              </div>
-              <div className="update-row">
-                <span>下载安装包后覆盖安装</span>
-                <button
-                  className="button"
-                  type="button"
-                  disabled={busy}
-                  onClick={check}
-                >
-                  打开下载页面
-                </button>
               </div>
             </section>
           </aside>

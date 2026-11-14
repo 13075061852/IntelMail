@@ -204,19 +204,28 @@
 .google-account-card {
   margin: 0;
 }
+/* Identity, badge and actions share one line inside the card. */
 .google-account-card .gmail-card-head {
   min-height: 58px;
+  flex-wrap: nowrap;
+  gap: 12px;
 }
-.google-account-card .gmail-card-footer {
-  justify-content: flex-end;
-  gap: 8px;
+.google-account-card .gmail-card-identity {
+  flex: 1 1 auto;
+  gap: 10px;
+}
+.google-account-card .gmail-card-identity .gmail-card-badge {
+  margin-left: 2px;
 }
 .google-account-card .gmail-card-badge.inactive {
   background: #f1f3f6;
   color: var(--muted);
 }
 .google-account-actions {
-  flex-wrap: wrap;
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 8px;
 }
 .google-account-add {
   display: flex;

@@ -70,8 +70,6 @@ const bridge: Bridge = {
   analyzeImport: (rows) => ipcRenderer.invoke("import:analyze", rows),
   selectCustomerImportFile: () => ipcRenderer.invoke("customer-import:select"),
   testMail: () => ipcRenderer.invoke("mail:test"),
-  appVersion: () => ipcRenderer.invoke("app:version"),
-  openReleases: () => ipcRenderer.invoke("app:releases"),
   onChange(callback) {
     const listener = () => callback();
     ipcRenderer.on("changed", listener);

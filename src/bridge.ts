@@ -123,10 +123,6 @@ const browser: Bridge = {
   testMail: async () => {
     throw new Error("邮箱连接仅在桌面端可用");
   },
-  appVersion: async () => "0.0.0",
-  openReleases: async () => {
-    throw new Error("请从 GitHub Releases 下载安装包");
-  },
   onChange: (cb) => {
     listeners.add(cb);
     return () => {
