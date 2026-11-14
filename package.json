@@ -1,7 +1,7 @@
 {
   "name": "intelmail",
   "productName": "IntelMail",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "AI customer research and human-reviewed email outreach",
@@ -17,7 +17,8 @@
     "start": "node scripts/start-electron.mjs",
     "test:desktop": "npm run build && tsx tests/desktop-smoke.mts",
     "pack:dir": "npm run build && electron-builder --win dir --publish never --config.electronDist=node_modules/electron/dist",
-    "pack": "npm run build && electron-builder --win nsis --publish never"
+    "pack": "npm run build && electron-builder --win nsis --publish never",
+    "release": "npm run build && node scripts/publish-release.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "^1.5.1",
@@ -86,8 +87,8 @@
       {
         "provider": "github",
         "owner": "13075061852",
-        "repo": "IntelMail",
-        "releaseType": "draft"
+        "repo": "IntelMail-Release",
+        "releaseType": "release"
       }
     ]
   }
