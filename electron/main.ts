@@ -26,7 +26,6 @@ import { Mailer } from "./mailer.js";
 import { MailDrafts } from "./mail-drafts.js";
 import { CustomerImportWatcher } from "./customer-import.js";
 import { SenderIcons } from "./sender-icons.js";
-import { setupUpdater } from "./updater.js";
 import { applyCommand } from "../shared/domain.js";
 import type { InboxMessage } from "../shared/gmail.js";
 import {
@@ -57,6 +56,8 @@ let senderIcons: SenderIcons;
 const hasSendingMail = () =>
   store.get().customers.some((c) => c.status === "sending") ||
   !!store.get().mailDrafts?.some((d) => d.status === "sending");
+// Updates are installed by hand: this page is the only distribution channel.
+const RELEASES_PAGE = "https://github.com/13075061852/IntelMail/releases";
 let modelAuth: ModelAuthService;
 let codexGmail: CodexGmailService;
 let googleGmail: GoogleGmailService;
@@ -257,15 +258,6 @@ else {
       mailer.start();
       mailDrafts = new MailDrafts(store, mailboxSource, (id) =>
         mailbox.peek(id),
-      );
-      const updates = setupUpdater(
-        (info) => window?.webContents.send("update", info),
-        () => {
-          if (hasSendingMail()) throw new Error("正在发送邮件，请稍后安装");
-          store.mutate((s) => {
-            s.queuePaused = true;
-          });
-        },
       );
       electronSession.defaultSession.setPermissionRequestHandler(
         (_wc, _permission, callback) => callback(false),
@@ -674,8 +666,8 @@ else {
         return mailbox.setUnreadMany(ids, unread);
       });
       handle("mail:test", () => mailer.test());
-      handle("update:check", () => updates.check());
-      handle("update:install", () => updates.install());
+      handle("app:version", () => app.getVersion());
+      handle("app:releases", () => shell.openExternal(RELEASES_PAGE));
       window.on("closed", () => {
         window = null;
       });

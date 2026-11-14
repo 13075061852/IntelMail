@@ -130,12 +130,6 @@ export type AppState = {
   queuePaused: boolean;
   demo: boolean;
 };
-export type UpdateInfo = {
-  status: "idle" | "checking" | "downloading" | "ready" | "error";
-  progress?: number;
-  version?: string;
-  error?: string;
-};
 export type Command =
   | { type: "import"; customers: CustomerInput[] }
   | { type: "customer-edit"; id: string; customer: CustomerInput }
@@ -219,10 +213,11 @@ export interface Bridge {
   analyzeImport(rows: Record<string, string>[]): Promise<ImportAnalysis>;
   selectCustomerImportFile(): Promise<{ path: string; imported: number }>;
   testMail(): Promise<{ route: string; elapsedMs: number }>;
-  checkUpdate(): Promise<void>;
-  installUpdate(): Promise<void>;
+  /** Installed application version, shown next to the download link. */
+  appVersion(): Promise<string>;
+  /** Opens the private release page where installers are published. */
+  openReleases(): Promise<void>;
   onChange(callback: () => void): () => void;
-  onUpdate(callback: (info: UpdateInfo) => void): () => void;
 }
 export const defaultCompany: Company = {
   name: "DawnriseCamp",

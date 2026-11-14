@@ -123,11 +123,9 @@ const browser: Bridge = {
   testMail: async () => {
     throw new Error("邮箱连接仅在桌面端可用");
   },
-  checkUpdate: async () => {
-    throw new Error("自动更新仅在安装版可用");
-  },
-  installUpdate: async () => {
-    throw new Error("请使用桌面安装版");
+  appVersion: async () => "0.0.0",
+  openReleases: async () => {
+    throw new Error("请从 GitHub Releases 下载安装包");
   },
   onChange: (cb) => {
     listeners.add(cb);
@@ -135,7 +133,6 @@ const browser: Bridge = {
       listeners.delete(cb);
     };
   },
-  onUpdate: () => () => {},
 };
 export const api = window.intelmail ?? browser;
 export const isDesktop = !!window.intelmail;

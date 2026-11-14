@@ -335,20 +335,6 @@ input[type="checkbox"]:checked:after {
   background: #eef2f8;
   color: #33465e;
 }
-.update-pill {
-  width: 100%;
-  height: 34px;
-  margin-bottom: 8px;
-  border-radius: 8px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 550;
-}
-.update-pill:hover {
-  background: #dfeafd;
-}
-
 /* ---------- Shell ---------- */
 main {
   --workspace-gutter: 28px;
@@ -2203,8 +2189,7 @@ label.checkbox-label {
 .compact .nav-item > span,
 .compact .nav-item b,
 .compact .compose > span,
-.compact .profile > span,
-.compact .update-pill span {
+.compact .profile > span {
   display: none;
 }
 .compact .compose {
@@ -2365,8 +2350,7 @@ label.checkbox-label {
   .nav-item > span,
   .nav-item b,
   .compose > span,
-  .profile > span,
-  .update-pill span {
+  .profile > span {
     display: none;
   }
   .compose {

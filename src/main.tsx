@@ -49,7 +49,6 @@ import {
   type ImportAnalysis,
   type Company,
   type Settings,
-  type UpdateInfo,
 } from "../shared/domain";
 import {
   countdownText,
@@ -164,7 +163,7 @@ function App() {
   const [requestGenerating, setGenerating] = useState(false);
   const generationProgress = useGenerationProgress();
   const generating = requestGenerating || !!generationProgress?.running;
-  const [update, setUpdate] = useState<UpdateInfo>({ status: "idle" });
+  const [appVersion, setAppVersion] = useState("");
   const [tab, setTab] = useState("mail");
   /** Set when a generation task asks to open one customer across a page change. */
   const locateTarget = useRef<string | undefined>(undefined);
@@ -212,11 +211,8 @@ function App() {
     const off = api.onChange(() => {
       refresh().catch((e) => setToast(e.message));
     });
-    const offUpdate = api.onUpdate(setUpdate);
-    return () => {
-      off();
-      offUpdate();
-    };
+    api.appVersion().then(setAppVersion, () => {});
+    return off;
   }, []);
   useEffect(() => {
     if (!toast) return;
@@ -470,15 +466,6 @@ function App() {
           <span>公司与产品</span>
         </button>
         <div className="sidebar-bottom">
-          {update.status === "ready" && (
-            <button
-              className="update-pill"
-              onClick={() => run(() => api.installUpdate())}
-            >
-              <ArrowDownToLine size={16} />
-              <span>安装新版本</span>
-            </button>
-          )}
           <button
             className={`nav-item ${page === "settings" ? "active" : ""}`}
             onClick={() => switchPage("settings")}
@@ -1285,7 +1272,7 @@ function App() {
             key={String(state.demo)}
             state={state}
             busy={busy}
-            update={update}
+            version={appVersion}
             clearDemo={() => {
               if (window.confirm("清除示例客户并进入真实工作区？"))
                 command({ type: "clearDemo" }, "已进入真实工作区");
@@ -1302,7 +1289,7 @@ function App() {
                 "设置已保存",
               )
             }
-            check={() => run(() => api.checkUpdate())}
+            check={() => run(() => api.openReleases())}
           />
         ) : (
           <GmailInbox />
@@ -2494,7 +2481,7 @@ function SettingsForm({
   save,
   check,
   busy,
-  update,
+  version,
   clearDemo,
 }: {
   state: AppState;
@@ -2506,7 +2493,7 @@ function SettingsForm({
   ) => Promise<boolean>;
   check: () => void;
   busy: boolean;
-  update: UpdateInfo;
+  version: string;
 }) {
   const s = state.settings;
   const formRef = useRef<HTMLFormElement>(null);
@@ -2624,25 +2611,17 @@ function SettingsForm({
               <div className="section-title">
                 <ArrowDownToLine size={18} />
                 <h2>软件更新</h2>
-                <span className="section-tag">0.1.0</span>
+                <span className="section-tag">{version || "桌面版"}</span>
               </div>
               <div className="update-row">
-                <span>
-                  {update.status === "downloading"
-                    ? `正在下载 ${Math.round(update.progress ?? 0)}%`
-                    : update.status === "ready"
-                      ? "更新已下载，可从侧栏安装"
-                      : update.status === "error"
-                        ? update.error
-                        : "已是最新版本"}
-                </span>
+                <span>下载安装包后覆盖安装</span>
                 <button
                   className="button"
                   type="button"
-                  disabled={busy || update.status === "checking"}
+                  disabled={busy}
                   onClick={check}
                 >
-                  {update.status === "checking" ? "正在检查" : "检查更新"}
+                  打开下载页面
                 </button>
               </div>
             </section>

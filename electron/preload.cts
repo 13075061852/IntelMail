@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { LoginFlow } from "../shared/auth.js";
-import type { Bridge, UpdateInfo } from "../shared/domain.js";
+import type { Bridge } from "../shared/domain.js";
 const bridge: Bridge = {
   getMailDrafts: () => ipcRenderer.invoke("mail:drafts"),
   mailDraftAction: (action) => ipcRenderer.invoke("mail:draft-action", action),
@@ -70,20 +70,13 @@ const bridge: Bridge = {
   analyzeImport: (rows) => ipcRenderer.invoke("import:analyze", rows),
   selectCustomerImportFile: () => ipcRenderer.invoke("customer-import:select"),
   testMail: () => ipcRenderer.invoke("mail:test"),
-  checkUpdate: () => ipcRenderer.invoke("update:check"),
-  installUpdate: () => ipcRenderer.invoke("update:install"),
+  appVersion: () => ipcRenderer.invoke("app:version"),
+  openReleases: () => ipcRenderer.invoke("app:releases"),
   onChange(callback) {
     const listener = () => callback();
     ipcRenderer.on("changed", listener);
     return () => {
       ipcRenderer.removeListener("changed", listener);
-    };
-  },
-  onUpdate(callback) {
-    const listener = (_event: unknown, info: UpdateInfo) => callback(info);
-    ipcRenderer.on("update", listener);
-    return () => {
-      ipcRenderer.removeListener("update", listener);
     };
   },
 };
