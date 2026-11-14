@@ -1,0 +1,400 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { MailDrafts, singleReplyAddress } from "../electron/mail-drafts";
+import { Mailer } from "../electron/mailer";
+import { GmailFailure, type GmailMail } from "../electron/mail-types";
+import { emptyState, applyCommand, type AppState } from "../shared/domain";
+import { mailDraftActionSchema } from "../shared/validation";
+import type { Store } from "../electron/store";
+import type { CodexGmailService } from "../electron/codex-gmail";
+function fixture() {
+  const state = emptyState(),
+    sent: GmailMail[] = [];
+  let email = "fixture@example.com",
+    generation = 1;
+  let verify = async () => true,
+    deliver = async (mail: GmailMail) => {
+      sent.push(structuredClone(mail));
+      return { id: "fake-sent-id" };
+    };
+  let parent = async () => ({
+    id: "original1",
+    from: "Sender <sender@example.com>",
+    replyTo: "Replies <reply@example.com>",
+    subject: "Original subject",
+    snippet: "",
+    date: "2026-01-01",
+    unread: false,
+    body: "Original body",
+  });
+  const store = {
+    get: () => structuredClone(state),
+    secret: () => {
+      throw new Error("Manual Gmail must not read SMTP credentials");
+    },
+    mutate: (fn: (s: AppState) => void) => {
+      const copy = structuredClone(state);
+      fn(copy);
+      Object.assign(state, copy);
+    },
+  } as unknown as Store;
+  const gmail = {
+    status: () => ({
+      configured: true,
+      connected: true,
+      email,
+      connectionRevision: generation,
+      flow: "idle",
+    }),
+    verify: () => verify(),
+    send: (mail: GmailMail) => deliver(mail),
+    readMessage: () => parent(),
+  } as unknown as CodexGmailService;
+  const drafts = new MailDrafts(store, gmail),
+    mailer = new Mailer(store, async () => "DIRECT", gmail);
+  const save = (body = "Approved body") =>
+    drafts.save({
+      type: "save",
+      account: email,
+      to: "recipient@example.com",
+      subject: "Manual subject",
+      body,
+    });
+  return {
+    state,
+    sent,
+    drafts,
+    mailer,
+    store,
+    gmail,
+    save,
+    setAccount: (value: string) => {
+      email = value;
+      generation++;
+    },
+    setVerify: (fn: typeof verify) => {
+      verify = fn;
+    },
+    setDelivery: (fn: typeof deliver) => {
+      deliver = fn;
+    },
+    setParent: (fn: typeof parent) => {
+      parent = fn;
+    },
+  };
+}
+test("manual drafts persist and every edit invalidates approval with optimistic version checks", () => {
+  const f = fixture(),
+    first = f.save();
+  assert.equal(first.status, "draft");
+  assert.equal(f.drafts.list()[0].id, first.id);
+  f.drafts.approve(first.id, first.version);
+  const edited = f.drafts.save({
+    type: "save",
+    account: first.account,
+    id: first.id,
+    version: first.version,
+    to: first.to,
+    subject: first.subject,
+    body: "Changed",
+  });
+  assert.equal(edited.version, 2);
+  assert.equal(edited.approvedVersion, undefined);
+  assert.equal(edited.status, "draft");
+  assert.throws(
+    () =>
+      f.drafts.save({
+        type: "save",
+        account: first.account,
+        id: first.id,
+        version: first.version,
+        to: first.to,
+        subject: first.subject,
+        body: "Stale",
+      }),
+    /已变化/,
+  );
+});
+test("incomplete drafts can be saved but cannot be approved", () => {
+  const f = fixture(),
+    d = f.drafts.save({
+      type: "save",
+      account: "fixture@example.com",
+      to: "unfinished",
+      subject: "",
+      body: "",
+    });
+  assert.equal(d.status, "draft");
+  assert.throws(() => f.drafts.approve(d.id, d.version), /有效的收件/);
+});
+test("reply uses a single validated Reply-To and locks original recipient, subject and parent ID", async () => {
+  const f = fixture(),
+    d = await f.drafts.reply("original1", "fixture@example.com");
+  assert.equal(d.to, "reply@example.com");
+  assert.equal(d.subject, "Re: Original subject");
+  assert.equal(d.replyMessageId, "original1");
+  assert.throws(
+    () =>
+      f.drafts.save({
+        type: "save",
+        account: d.account,
+        id: d.id,
+        version: d.version,
+        to: "hidden@example.com",
+        subject: d.subject,
+        body: "Reply",
+      }),
+    /保留原/,
+  );
+  const saved = f.drafts.save({
+    type: "save",
+    account: d.account,
+    id: d.id,
+    version: d.version,
+    to: d.to,
+    subject: d.subject,
+    body: "Only new reply text",
+  });
+  f.drafts.approve(saved.id, saved.version);
+  await f.mailer.sendDraft(saved.id, saved.version);
+  assert.equal(f.sent[0].replyMessageId, "original1");
+  assert.equal(f.sent[0].text, "Only new reply text");
+  assert.equal(f.sent[0].to, "reply@example.com");
+});
+test("reply parser rejects multiple recipients, malformed addresses and header injection", () => {
+  assert.equal(
+    singleReplyAddress("张三 <person@example.com>"),
+    "person@example.com",
+  );
+  for (const value of [
+    "a@example.com,b@example.com",
+    "A <a@example.com>, B <b@example.com>",
+    "a@example.com, B <b@example.com>",
+    "bad\r\nBcc: hidden@example.com",
+  ])
+    assert.throws(() => singleReplyAddress(value));
+});
+test("account switches cannot misfile a save or a late reply result", async () => {
+  const f = fixture();
+  assert.throws(
+    () =>
+      f.drafts.save({
+        type: "save",
+        account: "other@example.com",
+        to: "a@example.com",
+        subject: "x",
+        body: "x",
+      }),
+    /已切换/,
+  );
+  f.setParent(async () => {
+    f.setAccount("other@example.com");
+    return {
+      id: "original1",
+      from: "a@example.com",
+      replyTo: "a@example.com",
+      subject: "x",
+      snippet: "",
+      date: "",
+      unread: false,
+      body: "x",
+    };
+  });
+  await assert.rejects(
+    () => f.drafts.reply("original1", "fixture@example.com"),
+    /已切换/,
+  );
+  assert.equal(f.state.mailDrafts, undefined);
+});
+test("manual sender requires approval, preserves paused queue, sends once and records provider ID", async () => {
+  const f = fixture(),
+    d = f.save();
+  await assert.rejects(() => f.mailer.sendDraft(d.id, d.version), /审核/);
+  assert.equal(f.sent.length, 0);
+  f.drafts.approve(d.id, d.version);
+  const result = await f.mailer.sendDraft(d.id, d.version);
+  assert.equal(result.status, "sent");
+  assert.equal(result.providerMessageId, "fake-sent-id");
+  assert.equal(f.state.queuePaused, true);
+  assert.equal(f.sent.length, 1);
+  await assert.rejects(() => f.mailer.sendDraft(d.id, d.version));
+  assert.equal(f.sent.length, 1);
+  assert.throws(
+    () =>
+      f.drafts.save({
+        type: "save",
+        account: d.account,
+        id: d.id,
+        version: d.version,
+        to: d.to,
+        subject: d.subject,
+        body: "Changed after send",
+      }),
+    /不可再次/,
+  );
+});
+test("editing while identity verification waits cancels the old submission without overwriting the newer draft", async () => {
+  const f = fixture(),
+    d = f.save();
+  f.drafts.approve(d.id, d.version);
+  let release!: () => void;
+  f.setVerify(
+    () =>
+      new Promise<boolean>((resolve) => {
+        release = () => resolve(true);
+      }),
+  );
+  const send = f.mailer.sendDraft(d.id, d.version);
+  const newer = f.drafts.save({
+    type: "save",
+    account: d.account,
+    id: d.id,
+    version: d.version,
+    to: d.to,
+    subject: d.subject,
+    body: "Newer body",
+  });
+  release();
+  await assert.rejects(() => send, /已变化/);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.state.mailDrafts![0].version, newer.version);
+  assert.equal(f.state.mailDrafts![0].status, "draft");
+});
+test("uncertain manual sends pause the queue, remain immutable and never auto-retry", async () => {
+  const f = fixture(),
+    d = f.save();
+  f.setDelivery(async (mail) => {
+    f.sent.push(mail);
+    throw new GmailFailure("timeout", 503);
+  });
+  f.drafts.approve(d.id, d.version);
+  const result = await f.mailer.sendDraft(d.id, d.version);
+  assert.equal(result.status, "uncertain");
+  assert.equal(f.state.queuePaused, true);
+  assert.equal(result.approvedVersion, undefined);
+  assert.throws(() => f.drafts.approve(d.id, d.version), /先编辑/);
+  assert.throws(
+    () =>
+      f.drafts.save({
+        type: "save",
+        account: d.account,
+        id: d.id,
+        version: d.version,
+        to: d.to,
+        subject: d.subject,
+        body: "Retry",
+      }),
+    /不可再次/,
+  );
+  await f.mailer.tick();
+  assert.equal(f.sent.length, 1);
+});
+test("definite Gmail rejection may be edited but must be saved and approved as a new version", async () => {
+  const f = fixture(),
+    d = f.save();
+  f.setDelivery(async () => {
+    throw new GmailFailure("Explicit rejection", 401);
+  });
+  f.drafts.approve(d.id, d.version);
+  assert.equal((await f.mailer.sendDraft(d.id, d.version)).status, "failed");
+  assert.throws(() => f.drafts.approve(d.id, d.version), /先编辑/);
+  const newer = f.drafts.save({
+    type: "save",
+    account: d.account,
+    id: d.id,
+    version: d.version,
+    to: d.to,
+    subject: d.subject,
+    body: "New version",
+  });
+  assert.equal(newer.version, 2);
+  assert.equal(newer.approvedVersion, undefined);
+});
+test("manual sends share the running lock, interval and daily limit with the customer queue", async () => {
+  const f = fixture(),
+    one = f.save(),
+    two = f.save("Second");
+  f.drafts.approve(one.id, one.version);
+  f.drafts.approve(two.id, two.version);
+  let release!: (v: { id: string }) => void;
+  f.setDelivery((mail) => {
+    f.sent.push(mail);
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  });
+  const first = f.mailer.sendDraft(one.id, one.version);
+  for (let i = 0; !release && i < 10; i++) await Promise.resolve();
+  await assert.rejects(() => f.mailer.sendDraft(two.id, two.version), /另一封/);
+  release({ id: "sent1" });
+  await first;
+  await assert.rejects(() => f.mailer.sendDraft(two.id, two.version), /间隔/);
+  f.state.settings.dailyLimit = 1;
+  const restored = new Mailer(f.store, async () => "DIRECT", f.gmail);
+  await assert.rejects(() => restored.sendDraft(two.id, two.version));
+  assert.equal(f.sent.length, 1);
+});
+test("demo workspaces cannot send; demo transitions preserve real draft records and send audit", async () => {
+  const f = fixture(),
+    d = f.save();
+  f.drafts.approve(d.id, d.version);
+  f.state.demo = true;
+  await assert.rejects(() => f.mailer.sendDraft(d.id, d.version), /示例/);
+  f.state.demo = false;
+  const demo = applyCommand(f.state, { type: "demo" });
+  assert.deepEqual(demo.mailDrafts, f.state.mailDrafts);
+  const cleared = applyCommand(demo, { type: "clearDemo" });
+  assert.deepEqual(cleared.mailDrafts, f.state.mailDrafts);
+  assert.deepEqual(cleared.audit, f.state.audit);
+});
+test("manual sender enforces the shared daily submission limit before calling Gmail", async () => {
+  const f = fixture(),
+    d = f.save();
+  f.drafts.approve(d.id, d.version);
+  f.state.settings.dailyLimit = 1;
+  f.state.audit.unshift({
+    id: crypto.randomUUID(),
+    at: new Date().toISOString(),
+    action: "提交发送",
+    detail: "Previous shared submission",
+  });
+  await assert.rejects(
+    () => f.mailer.sendDraft(d.id, d.version),
+    /今日发送限额/,
+  );
+  assert.equal(f.sent.length, 0);
+});
+test("changing the account during preflight never sends the approved content from another identity", async () => {
+  const f = fixture(),
+    d = f.save();
+  f.drafts.approve(d.id, d.version);
+  f.setVerify(async () => {
+    f.setAccount("other@example.com");
+    return true;
+  });
+  await assert.rejects(() => f.mailer.sendDraft(d.id, d.version), /已变化/);
+  assert.equal(f.sent.length, 0);
+});
+test("draft IPC exposes no arbitrary send arguments, forged reply linkage, cc/bcc or injected headers", () => {
+  const valid = {
+    type: "save",
+    account: "fixture@example.com",
+    to: "recipient@example.com",
+    subject: "Subject",
+    body: "Body",
+  };
+  assert.equal(mailDraftActionSchema.safeParse(valid).success, true);
+  for (const invalid of [
+    { ...valid, cc: "hidden@example.com" },
+    { ...valid, replyMessageId: "forged" },
+    { ...valid, to: "a@example.com\r\nBcc: b@example.com" },
+    { type: "send", to: "a@example.com", subject: "Bypass", body: "Bypass" },
+    {
+      type: "send",
+      id: crypto.randomUUID(),
+      version: 1,
+      payload: { text: "Bypass" },
+    },
+  ])
+    assert.equal(mailDraftActionSchema.safeParse(invalid).success, false);
+});

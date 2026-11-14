@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-electron/
+release/
+.env*
+*.log
+*.sqlite*
+.DS_Store
+release-pack/
+

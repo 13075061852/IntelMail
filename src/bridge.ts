@@ -1,0 +1,138 @@
+import {
+  applyCommand,
+  demoState,
+  type Bridge,
+  type AppState,
+} from "../shared/domain";
+import { emptyMailbox } from "../shared/gmail";
+import { submittedToday } from "../shared/mail-queue";
+import type { AuthSnapshot } from "../shared/auth";
+declare global {
+  interface Window {
+    intelmail?: Bridge;
+  }
+}
+const key = "intelmail-preview-v1";
+const listeners = new Set<() => void>();
+function load(): AppState {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved ? JSON.parse(saved) : demoState();
+  } catch {
+    return demoState();
+  }
+}
+const browser: Bridge = {
+  getMailDrafts: async () => [],
+  mailDraftAction: async () => {
+    throw new Error("请在 IntelMail 桌面端编辑和发送邮件");
+  },
+  getGmail: async () => ({ configured: false, connected: false, flow: "idle" }),
+  getMailbox: async () => emptyMailbox(),
+  syncMailbox: async () => {
+    throw new Error("浏览器预览不能同步真实邮箱");
+  },
+  loadMoreMail: async () => {
+    throw new Error("浏览器预览不能同步真实邮箱");
+  },
+  senderIcons: async () => ({}),
+  dismissNewMail: async () => {},
+  gmailDeleteMany: async () => {
+    throw new Error("请在桌面端删除邮件");
+  },
+  gmailSetUnread: async () => {
+    throw new Error("请在桌面端修改邮件已读状态");
+  },
+  gmailSetUnreadMany: async () => {
+    throw new Error("请在桌面端修改邮件已读状态");
+  },
+  onMailbox: () => () => {},
+  onMailboxOpen: () => () => {},
+  gmailAction: async () => {
+    throw new Error("请在 IntelMail 桌面端连接 Gmail");
+  },
+  gmailInbox: async () => {
+    throw new Error("浏览器预览不能读取真实邮件");
+  },
+  gmailSent: async () => {
+    throw new Error("浏览器预览不能读取真实邮件");
+  },
+  gmailRead: async () => {
+    throw new Error("浏览器预览不能读取真实邮件");
+  },
+  gmailDelete: async () => {
+    throw new Error("浏览器预览不能删除真实邮件");
+  },
+  getProviderBalance: async (providerId) => ({
+    providerId,
+    status: "preview",
+    message: "预览模式不查询余额",
+    checkedAt: Date.now(),
+  }),
+  getAuth: async () =>
+    structuredClone(
+      (await import("./model-catalog.json")).default,
+    ) as AuthSnapshot,
+  authAction: async () => {
+    throw new Error("浏览器预览不能登录或保存凭据，请启动 IntelMail 桌面端");
+  },
+  onAuth: () => () => {},
+  setWindowModal: async () => {},
+  getState: async () => load(),
+  getMailQueue: async () => {
+    const state = load();
+    return {
+      nextAt: 0,
+      intervalSeconds: state.settings.intervalSeconds,
+      dailySent: submittedToday(state),
+      dailyLimit: state.settings.dailyLimit,
+      queued: state.customers.filter((c) => c.status === "queued").length,
+      paused: state.queuePaused,
+      sending: false,
+    };
+  },
+  command: async (command) => {
+    if (command.type === "settings" && (command.apiKey || command.smtpPassword))
+      throw new Error("请在桌面端保存凭据");
+    if (command.type === "queue") throw new Error("浏览器预览不发送邮件");
+    const next = applyCommand(load(), command);
+    localStorage.setItem(key, JSON.stringify(next));
+    listeners.forEach((f) => f());
+    return next;
+  },
+  translateDraft: async () => {
+    throw new Error("请在桌面端配置模型后翻译邮件");
+  },
+  translateReply: async () => {
+    throw new Error("请在桌面端配置模型后翻译客户回复");
+  },
+  getGenerationProgress: async () => undefined,
+  onGenerationProgress: () => () => {},
+  generate: async () => {
+    throw new Error("请在桌面端配置模型后生成");
+  },
+  analyzeImport: async () => {
+    throw new Error("请在桌面端配置模型后进行 AI 导入分析");
+  },
+  selectCustomerImportFile: async () => {
+    throw new Error("请选择 IntelMail 桌面端中的客户名单文件");
+  },
+  testMail: async () => {
+    throw new Error("邮箱连接仅在桌面端可用");
+  },
+  checkUpdate: async () => {
+    throw new Error("自动更新仅在安装版可用");
+  },
+  installUpdate: async () => {
+    throw new Error("请使用桌面安装版");
+  },
+  onChange: (cb) => {
+    listeners.add(cb);
+    return () => {
+      listeners.delete(cb);
+    };
+  },
+  onUpdate: () => () => {},
+};
+export const api = window.intelmail ?? browser;
+export const isDesktop = !!window.intelmail;

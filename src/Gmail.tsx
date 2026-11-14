@@ -1,0 +1,1253 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  Mail,
+  MailOpen,
+  Inbox,
+  Loader2,
+  RefreshCw,
+  ArrowLeft,
+  ChevronDown,
+  ListChecks,
+  Check,
+  Bell,
+  X,
+  SquarePen,
+  Reply,
+  CheckCheck,
+  ExternalLink,
+  Send,
+  Trash2,
+  Repeat,
+} from "lucide-react";
+import { api, isDesktop } from "./bridge";
+import { Dialog } from "./Dialog";
+import { MailComposer } from "./MailComposer";
+import { MailHtml } from "./MailHtml";
+import { SenderBadge } from "./SenderBadge";
+import { LinkifiedText } from "./LinkifiedText";
+import type { MailDraft } from "../shared/outgoing";
+import {
+  emptyMailbox,
+  type GmailStatus,
+  type GmailAction,
+  type InboxMessage,
+} from "../shared/gmail";
+import "./gmail.css";
+const friendly = (e: unknown) =>
+  (e instanceof Error ? e.message : String(e)).replace(
+    /^Error invoking remote method '[^']+': (?:Error: )?/,
+    "",
+  );
+export function useGmail() {
+  const [status, setStatus] = useState<GmailStatus>({
+    configured: false,
+    connected: false,
+    flow: "idle",
+  });
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    const reload = () => {
+      void api
+        .getGmail()
+        .then((value) => {
+          if (live) {
+            setStatus(value);
+            setError("");
+          }
+        })
+        .catch((e) => {
+          if (live) setError(friendly(e));
+        });
+    };
+    reload();
+    const off = api.onChange(reload);
+    const timer = setInterval(reload, 3000);
+    return () => {
+      live = false;
+      off();
+      clearInterval(timer);
+    };
+  }, []);
+  return { status, error };
+}
+export function useMailbox() {
+  const [snapshot, setSnapshot] = useState(emptyMailbox);
+  useEffect(() => {
+    let live = true;
+    const update = (value: typeof snapshot) => {
+      if (live)
+        setSnapshot((previous) =>
+          value.revision >= previous.revision ? value : previous,
+        );
+    };
+    const off = api.onMailbox(update);
+    void api
+      .getMailbox()
+      .then(update)
+      .catch(() => {});
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
+  return snapshot;
+}
+export function GmailConnect({
+  provider,
+  embedded = false,
+}: {
+  provider?: "qq" | "codex" | "google";
+  embedded?: boolean;
+} = {}) {
+  const { status, error: loadError } = useGmail();
+  const [busy, setBusy] = useState(false),
+    [message, setMessage] = useState("");
+  async function action(type: GmailAction["type"]) {
+    if (
+      type === "disconnect" &&
+      !window.confirm("断开后将暂停发送队列，不会删除邮箱中的邮件。")
+    )
+      return;
+    setBusy(true);
+    setMessage("");
+    try {
+      await api.gmailAction({ type });
+      if (type === "verify")
+        setMessage(
+          status.provider === "qq"
+            ? "QQ 邮箱连接正常，未发送邮件"
+            : "Codex Gmail 连接正常，未发送邮件",
+        );
+    } catch (e) {
+      setMessage(friendly(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const pending = status.flow === "authorizing";
+  const isQQ = provider ? provider === "qq" : status.provider === "qq";
+  const isGoogle =
+    provider === "google" || (!provider && status.provider === "google");
+  const connected =
+    status.connected &&
+    (isGoogle
+      ? status.provider === "google"
+      : isQQ
+        ? status.provider === "qq"
+        : status.provider !== "qq" && status.provider !== "google");
+  const providerName = isGoogle
+    ? "Google Gmail API"
+    : isQQ
+      ? "QQ 邮箱"
+      : "Codex Gmail";
+  const actions = (
+    <div className="gmail-actions">
+      {!pending && (
+        <button
+          type="button"
+          className={`button ${connected ? "" : "primary"}`}
+          disabled={busy || !isDesktop}
+          onClick={() =>
+            action(
+              isGoogle
+                ? "connect-google"
+                : isQQ
+                  ? "connect-qq"
+                  : "connect-codex",
+            )
+          }
+        >
+          {connected
+            ? `重新连接 ${isGoogle ? "Google Gmail API" : isQQ ? "QQ 邮箱" : "Codex Gmail"}`
+            : isGoogle
+              ? "连接 Google Gmail API"
+              : isQQ
+                ? "连接 QQ 邮箱"
+                : "使用 Codex Gmail 插件连接"}
+        </button>
+      )}
+      {!status.connected && !provider && !pending && (
+        <button
+          type="button"
+          className="button"
+          disabled={busy || !isDesktop || pending}
+          onClick={() => action(isQQ ? "connect-codex" : "connect-qq")}
+        >
+          {isQQ ? "切换到 Codex Gmail" : "连接 QQ 邮箱"}
+        </button>
+      )}
+      {pending && (
+        <>
+          <span className="gmail-pending">
+            <Loader2 size={14} className="spin" />
+            正在连接邮箱…
+          </span>
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => action("cancel")}
+          >
+            取消
+          </button>
+        </>
+      )}
+      {connected && !pending && (
+        <>
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={() => action("verify")}
+          >
+            测试连接
+          </button>
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy}
+            onClick={() => action("disconnect")}
+          >
+            断开连接
+          </button>
+        </>
+      )}
+      {busy && !pending && (
+        <Loader2 size={14} className="spin" aria-label="正在处理" />
+      )}
+    </div>
+  );
+  const notice = (message || status.error || loadError) && (
+    <div className="mail-test-status" role="status">
+      {message || status.error || loadError}
+    </div>
+  );
+  if (embedded)
+    return (
+      <section className={`gmail-card ${connected ? "connected" : "offline"}`}>
+        <div className="gmail-card-head">
+          <div className="gmail-card-identity">
+            <span className="gmail-card-icon" aria-hidden="true">
+              <Mail size={16} />
+            </span>
+            <div className="gmail-card-text">
+              <strong>
+                {connected && status.email ? status.email : providerName}
+              </strong>
+              <span>{connected ? providerName : "尚未连接"}</span>
+            </div>
+          </div>
+          {connected ? (
+            <span className="gmail-card-badge">已连接</span>
+          ) : (
+            actions
+          )}
+        </div>
+        {connected && <div className="gmail-card-footer">{actions}</div>}
+        {notice}
+      </section>
+    );
+  return (
+    <section className="settings-section gmail-connect">
+      <div className="section-title">
+        <Mail size={18} />
+        <h2>
+          {isGoogle
+            ? "Google Gmail API"
+            : provider === "qq"
+              ? "连接状态"
+              : isQQ
+                ? "QQ 邮箱"
+                : "邮箱连接"}
+        </h2>
+        <span className={`gmail-connection ${connected ? "connected" : ""}`}>
+          {connected ? `已连接 · ${providerName}` : "未连接"}
+        </span>
+      </div>
+      {status.email && (!provider || connected) && (
+        <p className="gmail-account">
+          <Mail size={14} aria-hidden="true" />
+          <span>{status.email}</span>
+        </p>
+      )}
+      {actions}
+      {notice}
+      {!isDesktop && (
+        <p className="gmail-hint">
+          浏览器预览不会读取真实邮箱，请打开 IntelMail 桌面端。
+        </p>
+      )}
+      {isDesktop && isQQ && (
+        <p className="gmail-hint">
+          QQ 邮箱使用下方保存的账号和授权码；请先在 QQ 邮箱网页开启 IMAP 服务。
+        </p>
+      )}
+      {isDesktop && !isQQ && status.codexAvailable === false && (
+        <p className="gmail-hint">
+          未检测到本机 Codex，请先安装并在其中完成 Gmail 授权。
+        </p>
+      )}
+      <details
+        className="qq-setup"
+        hidden={!!provider}
+        open={!provider && isQQ}
+      >
+        <summary>QQ 邮箱接入说明</summary>
+        <ol>
+          <li>
+            打开
+            <a href="https://mail.qq.com/" target="_blank" rel="noreferrer">
+              QQ 邮箱网页版 <ExternalLink size={12} aria-hidden="true" />
+            </a>
+            ，登录后进入“设置 → 账户”。
+          </li>
+          <li>在“POP3/IMAP/SMTP服务”中开启 IMAP/SMTP 服务。</li>
+          <li>
+            按页面提示生成“授权码”，将授权码填入下方“密码 / 授权码”，不要填写 QQ
+            登录密码。
+          </li>
+          <li>
+            点击“QQ 邮箱预设”，填写完整邮箱地址，保存设置后点击“连接 QQ 邮箱”。
+          </li>
+        </ol>
+        <div className="qq-setup-links">
+          <span>收件箱：imap.qq.com:993 · SSL</span>
+          <span>发信：smtp.qq.com:465 · SSL</span>
+          <a
+            href="https://service.mail.qq.com/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            打开 QQ 邮箱帮助 <ExternalLink size={12} aria-hidden="true" />
+          </a>
+        </div>
+      </details>
+    </section>
+  );
+}
+function dateValue(value: string) {
+  return new Date(
+    /^\d{10,13}$/.test(value)
+      ? Number(value) * (value.length === 10 ? 1000 : 1)
+      : value,
+  );
+}
+function dateText(value: string, full = false) {
+  const date = dateValue(value);
+  if (!Number.isFinite(date.getTime())) return value || "时间未知";
+  return date.toLocaleString(
+    "zh-CN",
+    full
+      ? {
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        }
+      : {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        },
+  );
+}
+function sender(value: string) {
+  const name = value
+    .match(/^(.*?)\s*</)?.[1]
+    ?.replace(/^["']|["']$/g, "")
+    .trim();
+  return name || value;
+}
+function address(value: string) {
+  return value.match(/<([^>]+)>/)?.[1] ?? value;
+}
+function ReadBadge({ unread }: { unread: boolean }) {
+  return (
+    <span className={`gmail-read-badge ${unread ? "is-unread" : "is-read"}`}>
+      {unread ? (
+        <Mail size={11} aria-hidden="true" />
+      ) : (
+        <MailOpen size={11} aria-hidden="true" />
+      )}
+      {unread ? "未读" : "已读"}
+    </span>
+  );
+}
+export function GmailInbox() {
+  const { status, error: statusError } = useGmail();
+  const [composer, setComposer] = useState<{
+    account: string;
+    draft?: MailDraft;
+  } | null>(null);
+  const [replyBusy, setReplyBusy] = useState(false);
+  const snapshot = useMailbox();
+  const [selection, setSelection] = useState<{
+    key: string;
+    mail: InboxMessage;
+  }>();
+  const [loadingId, setLoadingId] = useState(""),
+    [translation, setTranslation] = useState<{
+      id: string;
+      subject: string;
+      body: string;
+    }>(),
+    [translationBusy, setTranslationBusy] = useState(false),
+    [showOriginal, setShowOriginal] = useState(false),
+    [confirmDelete, setConfirmDelete] = useState<{
+      ids: string[];
+      subject?: string;
+    } | null>(null),
+    [deleting, setDeleting] = useState(false),
+    [error, setError] = useState(""),
+    [selectedIds, setSelectedIds] = useState<string[]>([]),
+    [selectMode, setSelectMode] = useState(false),
+    [bulkBusy, setBulkBusy] = useState(false),
+    [filter, setFilter] = useState<"all" | "unread" | "read">("all"),
+    [folder, setFolder] = useState<"inbox" | "sent">("inbox"),
+    [sentMessages, setSentMessages] = useState<InboxMessage[]>([]),
+    [sentLoading, setSentLoading] = useState(false);
+  const request = useRef(0),
+    mounted = useRef(true),
+    bodyCache = useRef(new Map<string, InboxMessage>()),
+    restoredEntry = useRef(""),
+    restoreRequested = useRef("");
+  const accountKey = `${status.email || ""}:${status.connectionRevision || 0}`;
+  const viewKey = `${accountKey}:${folder}`;
+  const accountRef = useRef(viewKey);
+  accountRef.current = viewKey;
+  const messages =
+    status.connected && folder === "sent"
+      ? sentMessages
+      : snapshot.account === status.email && status.connected
+        ? snapshot.messages
+        : [];
+  const selected =
+    selection?.key === viewKey && status.connected ? selection.mail : undefined;
+  const selectedUnread = selected
+    ? (messages.find((row) => row.id === selected.id)?.unread ??
+      selected.unread)
+    : false;
+  const marking = !!selected && snapshot.updatingIds.includes(selected.id);
+  const unreadCount = messages.filter((row) => row.unread).length;
+  const rows = messages.filter(
+    (row) =>
+      filter === "all" || (filter === "unread" ? row.unread : !row.unread),
+  );
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      request.current++;
+    };
+  }, []);
+  useEffect(() => {
+    request.current++;
+    setSelection(undefined);
+    setLoadingId("");
+    setError("");
+    setFilter("all");
+    setFolder("inbox");
+    setSentMessages([]);
+    setSelectedIds([]);
+    setSelectMode(false);
+    bodyCache.current.clear();
+  }, [accountKey, status.connected]);
+  useEffect(() => {
+    if (!status.connected) return;
+    request.current++;
+    setSelection(undefined);
+    setLoadingId("");
+    setError("");
+    setFilter("all");
+    setSelectedIds([]);
+    setSelectMode(false);
+    bodyCache.current.clear();
+  }, [folder]);
+  async function refresh() {
+    setError("");
+    if (folder === "sent") {
+      setSentLoading(true);
+      try {
+        setSentMessages(await api.gmailSent());
+      } catch (e) {
+        if (mounted.current) setError(friendly(e));
+      } finally {
+        if (mounted.current) setSentLoading(false);
+      }
+      return;
+    }
+    try {
+      await api.syncMailbox();
+    } catch (e) {
+      if (mounted.current) setError(friendly(e));
+    }
+  }
+  async function loadMore() {
+    if (folder === "sent") return;
+    setError("");
+    try {
+      await api.loadMoreMail();
+    } catch (e) {
+      if (mounted.current) setError(friendly(e));
+    }
+  }
+  function openFolder(next: "inbox" | "sent") {
+    if (next === folder) return;
+    // A mail picked in one folder must not stay in the reader of the other.
+    request.current++;
+    setSelection(undefined);
+    setLoadingId("");
+    setTranslation(undefined);
+    setShowOriginal(false);
+    setSelectedIds([]);
+    setFolder(next);
+    setError("");
+    if (next === "sent") {
+      setSentLoading(true);
+      void api
+        .gmailSent()
+        .then((rows) => {
+          if (mounted.current) setSentMessages(rows);
+        })
+        .catch((e) => {
+          if (mounted.current) setError(friendly(e));
+        })
+        .finally(() => {
+          if (mounted.current) setSentLoading(false);
+        });
+    }
+  }
+  const selectionStorageKey = `intelmail:last-mail:${status.provider || "mail"}:${status.email || ""}:${folder}`;
+  function rememberSelection(id: string) {
+    try {
+      localStorage.setItem(selectionStorageKey, id);
+    } catch {
+      /* Selection memory is optional and must not affect mail reading. */
+    }
+  }
+  async function read(row: InboxMessage) {
+    rememberSelection(row.id);
+    const serial = ++request.current,
+      key = viewKey;
+    const merge = (mail: InboxMessage): InboxMessage => ({
+      ...row,
+      ...mail,
+      from: mail.from || row.from,
+      date: mail.date || row.date,
+      snippet: mail.snippet || row.snippet,
+      subject: mail.subject === "（无主题）" ? row.subject : mail.subject,
+    });
+    const cached = bodyCache.current.get(row.id);
+    // Reopening an already-read mail shows the cached copy immediately.
+    setSelection({ key, mail: cached ? merge(cached) : row });
+    setTranslation(undefined);
+    setShowOriginal(false);
+    setError("");
+    if (cached) {
+      setLoadingId("");
+      return;
+    }
+    setLoadingId(row.id);
+    try {
+      const mail = await api.gmailRead(row.id);
+      if (
+        mounted.current &&
+        serial === request.current &&
+        accountRef.current === key
+      ) {
+        bodyCache.current.set(row.id, mail);
+        while (bodyCache.current.size > 30)
+          bodyCache.current.delete(bodyCache.current.keys().next().value!);
+        setSelection({ key, mail: merge(mail) });
+      }
+    } catch (e) {
+      if (mounted.current && serial === request.current) setError(friendly(e));
+    } finally {
+      if (mounted.current && serial === request.current) setLoadingId("");
+    }
+  }
+  useEffect(() => {
+    if (
+      !status.connected ||
+      !messages.length ||
+      restoredEntry.current === viewKey
+    )
+      return;
+    let saved = "";
+    try {
+      saved = localStorage.getItem(selectionStorageKey) || "";
+    } catch {}
+    const requestKey = `${viewKey}:${saved}:${snapshot.limit}`;
+    if (restoreRequested.current === requestKey) return;
+    const row = messages.find((mail) => mail.id === saved);
+    if (
+      folder === "inbox" &&
+      saved &&
+      !row &&
+      snapshot.hasMore &&
+      snapshot.limit < 200
+    ) {
+      restoreRequested.current = requestKey;
+      void api.loadMoreMail().catch(() => {
+        if (mounted.current && restoredEntry.current !== viewKey) {
+          restoredEntry.current = viewKey;
+          void read(messages[0]);
+        }
+      });
+      return;
+    }
+    restoreRequested.current = requestKey;
+    restoredEntry.current = viewKey;
+    const target = row || messages[0];
+    if (target) void read(target);
+  }, [
+    viewKey,
+    folder,
+    messages,
+    selectionStorageKey,
+    snapshot.hasMore,
+    snapshot.limit,
+    status.connected,
+  ]);
+  async function toggleRead() {
+    if (!selected || folder === "sent") return;
+    const id = selected.id,
+      key = viewKey;
+    setError("");
+    try {
+      const result = await api.gmailSetUnread(id, !selectedUnread);
+      if (mounted.current && accountRef.current === key)
+        setSelection((previous) =>
+          previous?.mail.id === id
+            ? { ...previous, mail: { ...previous.mail, unread: result.unread } }
+            : previous,
+        );
+    } catch (e) {
+      if (mounted.current && accountRef.current === key) setError(friendly(e));
+    }
+  }
+  async function deleteSelected(ids = selected ? [selected.id] : []) {
+    if (!ids.length || status.provider === "codex") return;
+    const isSent = folder === "sent",
+      gone = new Set(ids);
+    setError("");
+    setDeleting(true);
+    try {
+      await api.gmailDeleteMany(ids);
+      if (selected && gone.has(selected.id)) setSelection(undefined);
+      if (isSent)
+        setSentMessages((rows) => rows.filter((row) => !gone.has(row.id)));
+      setSelectedIds((previous) => previous.filter((id) => !gone.has(id)));
+    } catch (e) {
+      setError(friendly(e));
+    } finally {
+      setDeleting(false);
+    }
+  }
+  async function markMany(ids: string[]) {
+    const targets = [...new Set(ids)].filter((id) =>
+      messages.some((mail) => mail.id === id && mail.unread),
+    );
+    if (
+      folder === "sent" ||
+      !targets.length ||
+      bulkBusy ||
+      !status.readStateSupported
+    )
+      return;
+    const key = viewKey;
+    setBulkBusy(true);
+    setError("");
+    try {
+      // One batched label write instead of a provider round trip per mail.
+      await api.gmailSetUnreadMany(targets, false);
+      if (mounted.current && accountRef.current === key) setSelectedIds([]);
+    } catch (e) {
+      if (mounted.current && accountRef.current === key) setError(friendly(e));
+    } finally {
+      if (mounted.current) setBulkBusy(false);
+    }
+  }
+  function toggleSelection(id: string) {
+    setSelectedIds((previous) =>
+      previous.includes(id)
+        ? previous.filter((value) => value !== id)
+        : [...previous, id],
+    );
+  }
+  function toggleSelectMode() {
+    setSelectMode((active) => {
+      if (active) setSelectedIds([]);
+      return !active;
+    });
+  }
+  async function translateSelected() {
+    if (!selected || translationBusy) return;
+    setTranslationBusy(true);
+    setError("");
+    try {
+      const full = bodyCache.current.get(selected.id) || selected;
+      const result = await api.translateReply(
+        full.subject,
+        full.body || full.snippet,
+      );
+      setTranslation({ id: selected.id, ...result });
+      setShowOriginal(false);
+    } catch (e) {
+      setError(friendly(e));
+    } finally {
+      setTranslationBusy(false);
+    }
+  }
+  async function reply() {
+    if (!selected || !status.email || replyBusy) return;
+    const key = viewKey,
+      serial = request.current;
+    setReplyBusy(true);
+    setError("");
+    try {
+      const draft = await api.mailDraftAction({
+        type: "reply",
+        account: status.email,
+        messageId: selected.id,
+      });
+      if (
+        mounted.current &&
+        accountRef.current === key &&
+        request.current === serial
+      )
+        setComposer({ account: draft.account, draft });
+    } catch (e) {
+      if (mounted.current && accountRef.current === key) setError(friendly(e));
+    } finally {
+      if (mounted.current) setReplyBusy(false);
+    }
+  }
+  const problem =
+    error || statusError || (folder === "inbox" ? snapshot.error : "");
+  const showingTranslation =
+    !!selected && translation?.id === selected.id && !showOriginal;
+  return (
+    <div className="gmail-page">
+      <header className="gmail-header">
+        <div className="gmail-heading">
+          <div
+            className="gmail-folder-switch"
+            role="group"
+            aria-label="邮箱文件夹"
+          >
+            <button
+              className={folder === "inbox" ? "active" : ""}
+              aria-pressed={folder === "inbox"}
+              onClick={() => openFolder("inbox")}
+            >
+              <Inbox size={14} />
+              收件箱
+            </button>
+            <button
+              className={folder === "sent" ? "active" : ""}
+              aria-pressed={folder === "sent"}
+              onClick={() => openFolder("sent")}
+            >
+              <Send size={14} />
+              发件箱
+            </button>
+          </div>
+        </div>
+        {status.connected && (
+          <div className="gmail-header-actions">
+            <button
+              className="button primary"
+              onClick={() => setComposer({ account: status.email! })}
+            >
+              <SquarePen size={14} />
+              写邮件
+            </button>
+            <div
+              className="gmail-quick-actions"
+              role="toolbar"
+              aria-label="邮箱操作"
+            >
+              <button
+                className={`icon-button gmail-quick-button gmail-select-button ${selectMode ? "is-active" : ""}`}
+                aria-label="批量选择"
+                aria-pressed={selectMode}
+                title={selectMode ? "退出批量选择" : "批量选择"}
+                onClick={toggleSelectMode}
+              >
+                <ListChecks size={16} />
+              </button>
+              <button
+                className="icon-button gmail-quick-button"
+                aria-label="一键已读"
+                disabled={
+                  folder === "sent" ||
+                  bulkBusy ||
+                  !unreadCount ||
+                  !status.readStateSupported
+                }
+                onClick={() =>
+                  void markMany(
+                    messages
+                      .filter((mail) => mail.unread)
+                      .map((mail) => mail.id),
+                  )
+                }
+                title="将当前已加载的未读邮件全部标为已读"
+              >
+                <CheckCheck size={16} />
+              </button>
+              <button
+                className="icon-button gmail-quick-button"
+                aria-label={folder === "sent" ? "刷新发件箱" : "刷新收件箱"}
+                disabled={folder === "sent" ? sentLoading : snapshot.syncing}
+                onClick={refresh}
+                title={folder === "sent" ? "刷新发件箱" : "刷新收件箱"}
+              >
+                <RefreshCw
+                  size={16}
+                  className={
+                    (folder === "sent" ? sentLoading : snapshot.syncing)
+                      ? "spin"
+                      : ""
+                  }
+                />
+              </button>
+            </div>
+          </div>
+        )}
+      </header>
+      {status.connected ? null : (
+        <div className="gmail-disconnected">
+          <GmailConnect />
+        </div>
+      )}
+      {folder === "inbox" && snapshot.newCount > 0 && status.connected && (
+        <div className="gmail-new-mail" role="status" aria-live="polite">
+          <Bell size={15} />
+          <span>
+            <strong>{snapshot.newCount}</strong> 封新邮件
+          </span>
+          <button
+            className="icon-button"
+            aria-label="关闭新邮件提示"
+            onClick={() => {
+              void api.dismissNewMail().catch((e) => setError(friendly(e)));
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+      {problem && (
+        <div className="gmail-sync-error" role="alert">
+          {problem}
+        </div>
+      )}
+      {status.connected && (
+        <div className={`gmail-mailbox ${selected ? "has-selected" : ""}`}>
+          <section
+            className="gmail-list-panel"
+            aria-label={folder === "sent" ? "发件邮件列表" : "收件邮件列表"}
+          >
+            <div
+              className="gmail-list-toolbar"
+              role="tablist"
+              aria-label="筛选邮件"
+            >
+              {(
+                [
+                  { id: "all", label: "全部", count: messages.length },
+                  { id: "unread", label: "未读", count: unreadCount },
+                  {
+                    id: "read",
+                    label: "已读",
+                    count: messages.length - unreadCount,
+                  },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  className={
+                    item.id === "unread" && unreadCount > 0 ? "has-unread" : ""
+                  }
+                  role="tab"
+                  aria-selected={filter === item.id}
+                  onClick={() => setFilter(item.id)}
+                >
+                  {item.label}
+                  <span>{item.count}</span>
+                </button>
+              ))}
+            </div>
+            {selectMode && (
+              <div className="gmail-bulk-bar">
+                <span>已选择 {selectedIds.length} 封</span>
+                <span className="gmail-bulk-actions">
+                  <button
+                    className="text-button"
+                    onClick={() =>
+                      setSelectedIds(
+                        rows.length &&
+                          rows.every((row) => selectedIds.includes(row.id))
+                          ? []
+                          : rows.map((row) => row.id),
+                      )
+                    }
+                  >
+                    {rows.length &&
+                    rows.every((row) => selectedIds.includes(row.id))
+                      ? "取消全选"
+                      : "全选"}
+                  </button>
+                  <button
+                    className="text-button"
+                    disabled={
+                      !selectedIds.length ||
+                      bulkBusy ||
+                      !status.readStateSupported
+                    }
+                    onClick={() => void markMany(selectedIds)}
+                  >
+                    <CheckCheck size={13} />
+                    批量已读
+                  </button>
+                  <button
+                    className="text-button gmail-bulk-delete"
+                    disabled={
+                      !selectedIds.length ||
+                      bulkBusy ||
+                      deleting ||
+                      status.provider === "codex"
+                    }
+                    onClick={() => setConfirmDelete({ ids: [...selectedIds] })}
+                  >
+                    <Trash2 size={13} />
+                    批量删除
+                  </button>
+                  <button className="text-button" onClick={toggleSelectMode}>
+                    完成
+                  </button>
+                </span>
+              </div>
+            )}
+            <div
+              className="gmail-list"
+              aria-label={`最近 ${messages.length} 封${folder === "sent" ? "发件" : "收件"}邮件`}
+              aria-busy={folder === "sent" ? sentLoading : snapshot.syncing}
+            >
+              {rows.length ? (
+                rows.map((row) => (
+                  <button
+                    key={row.id}
+                    className={`gmail-row ${selected?.id === row.id ? "selected" : ""} ${row.unread ? "unread" : ""} ${selectMode ? "selecting" : ""}`}
+                    aria-pressed={
+                      selectMode ? selectedIds.includes(row.id) : undefined
+                    }
+                    onClick={() =>
+                      selectMode ? toggleSelection(row.id) : read(row)
+                    }
+                  >
+                    {selectMode && (
+                      <span className="gmail-row-select" aria-hidden="true">
+                        <span
+                          className={`gmail-check ${
+                            selectedIds.includes(row.id) ? "is-checked" : ""
+                          }`}
+                        >
+                          {selectedIds.includes(row.id) && <Check size={11} />}
+                        </span>
+                      </span>
+                    )}
+                    <span className="gmail-row-avatar-slot">
+                      <SenderBadge from={row.from} />
+                    </span>
+                    <span className="gmail-row-body">
+                      <span className="gmail-row-head">
+                        <span className="gmail-row-from" title={row.from}>
+                          {sender(row.from)}
+                        </span>
+                        <time
+                          dateTime={row.date}
+                          title={dateText(row.date, true)}
+                        >
+                          {dateText(row.date)}
+                        </time>
+                      </span>
+                      <strong>{row.subject}</strong>
+                      {row.snippet && (
+                        <span className="gmail-row-snippet">{row.snippet}</span>
+                      )}
+                      <span className="gmail-row-foot">
+                        <ReadBadge unread={row.unread} />
+                        {folder === "inbox" &&
+                          snapshot.updatingIds.includes(row.id) && (
+                            <span className="gmail-label-pending">
+                              <Loader2 size={11} className="spin" />
+                              同步状态
+                            </span>
+                          )}
+                      </span>
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <div className="empty">
+                  <Inbox size={28} />
+                  <p>
+                    {folder === "sent"
+                      ? sentLoading
+                        ? "正在读取发件箱…"
+                        : filter === "unread"
+                          ? "暂无未读邮件"
+                          : filter === "read"
+                            ? "暂无已读邮件"
+                            : "发件箱暂无邮件"
+                      : snapshot.syncing && !snapshot.lastSyncedAt
+                        ? "正在读取收件箱…"
+                        : filter === "unread"
+                          ? "暂无未读邮件"
+                          : filter === "read"
+                            ? "暂无已读邮件"
+                            : "收件箱暂无邮件"}
+                  </p>
+                </div>
+              )}
+            </div>
+            {folder === "inbox" && snapshot.hasMore && (
+              <footer className="gmail-list-footer">
+                <span>已加载 {messages.length} 封</span>
+                <button
+                  className="text-button gmail-load-more"
+                  disabled={snapshot.syncing}
+                  onClick={() => void loadMore()}
+                >
+                  <ChevronDown
+                    size={12}
+                    className={snapshot.syncing ? "spin" : ""}
+                  />
+                  {snapshot.syncing ? "正在加载" : "加载更多"}
+                </button>
+              </footer>
+            )}
+          </section>
+          <article className="gmail-reader" aria-busy={!!loadingId}>
+            {selected ? (
+              <>
+                <div className="gmail-reader-tools">
+                  <button
+                    className="text-button gmail-back"
+                    onClick={() => {
+                      request.current++;
+                      setSelection(undefined);
+                      setLoadingId("");
+                    }}
+                  >
+                    <ArrowLeft size={14} />
+                    返回列表
+                  </button>
+                  <ReadBadge unread={selectedUnread} />
+                  <button
+                    className="text-button gmail-delete-button"
+                    disabled={!!loadingId || status.provider === "codex"}
+                    title={
+                      status.provider === "codex"
+                        ? "当前 Codex Gmail 通道不支持删除"
+                        : status.provider === "qq"
+                          ? "从 QQ 邮箱删除这封邮件"
+                          : "移入 Gmail 回收站"
+                    }
+                    onClick={() =>
+                      setConfirmDelete({
+                        ids: [selected.id],
+                        subject: selected.subject,
+                      })
+                    }
+                  >
+                    <Trash2 size={13} />
+                    删除
+                  </button>
+                  {folder === "inbox" && (
+                    <>
+                      <button
+                        className="text-button gmail-reader-translate"
+                        disabled={
+                          !!loadingId || translationBusy || !selected.body
+                        }
+                        onClick={() => void translateSelected()}
+                      >
+                        {translationBusy
+                          ? "正在翻译…"
+                          : translation?.id === selected.id
+                            ? "重新翻译"
+                            : "翻译成中文"}
+                      </button>
+                      {translation?.id === selected.id && !translationBusy && (
+                        <button
+                          type="button"
+                          className="text-button gmail-reader-original"
+                          aria-pressed={showOriginal}
+                          onClick={() => setShowOriginal(!showOriginal)}
+                        >
+                          <Repeat size={13} />
+                          {showOriginal ? "查看译文" : "查看原文"}
+                        </button>
+                      )}
+                      <button
+                        className="text-button gmail-reader-reply"
+                        disabled={!!loadingId || replyBusy}
+                        onClick={reply}
+                      >
+                        {replyBusy ? (
+                          <Loader2 size={13} className="spin" />
+                        ) : (
+                          <Reply size={13} />
+                        )}
+                        回复
+                      </button>
+                      <button
+                        className="text-button gmail-mark-button"
+                        disabled={
+                          !status.readStateSupported || marking || !!loadingId
+                        }
+                        title={
+                          status.readStateSupported
+                            ? "同步修改 Gmail 已读状态"
+                            : "当前插件未开放已读状态修改"
+                        }
+                        onClick={toggleRead}
+                      >
+                        {marking ? (
+                          <>
+                            <Loader2 size={13} className="spin" />
+                            正在同步状态
+                          </>
+                        ) : selectedUnread ? (
+                          <>
+                            <MailOpen size={13} />
+                            标为已读
+                          </>
+                        ) : (
+                          <>
+                            <Mail size={13} />
+                            标为未读
+                          </>
+                        )}
+                      </button>
+                    </>
+                  )}
+                </div>
+                <div className="gmail-reader-scroll">
+                  <div className="gmail-message-content">
+                    <h2>
+                      {showingTranslation
+                        ? translation!.subject
+                        : selected.subject}
+                    </h2>
+                    <div className="gmail-reader-meta">
+                      <strong>{sender(selected.from)}</strong>
+                      <span>{address(selected.from)}</span>
+                      <time dateTime={selected.date}>
+                        {dateText(selected.date, true)}
+                      </time>
+                    </div>
+                    {loadingId === selected.id ? (
+                      <div className="gmail-body-loading" role="status">
+                        <Loader2 size={18} className="spin" />
+                        正在读取正文…
+                      </div>
+                    ) : showingTranslation ? (
+                      <div className="gmail-message-text gmail-translation-text">
+                        <LinkifiedText text={translation!.body} />
+                      </div>
+                    ) : selected.htmlBody ? (
+                      <MailHtml html={selected.htmlBody} />
+                    ) : (
+                      <div className="gmail-message-text">
+                        {selected.body === undefined ? (
+                          "正文尚未加载，请重新选择邮件重试。"
+                        ) : (
+                          <LinkifiedText
+                            text={
+                              selected.body || "这封邮件没有可显示的邮件正文。"
+                            }
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="empty gmail-reader-empty">
+                <MailOpen size={30} />
+              </div>
+            )}
+          </article>
+        </div>
+      )}
+      {composer && composer.account === status.email && (
+        <MailComposer
+          key={composer.draft?.id || "new"}
+          account={composer.account}
+          initial={composer.draft}
+          close={() => setComposer(null)}
+        />
+      )}
+      {confirmDelete && (
+        <Dialog
+          title={
+            confirmDelete.ids.length > 1
+              ? `删除 ${confirmDelete.ids.length} 封邮件`
+              : "删除邮件"
+          }
+          close={() => !deleting && setConfirmDelete(null)}
+          className="mail-delete-dialog"
+        >
+          <p className="confirm-copy">
+            {status.provider === "qq"
+              ? "邮件将从 QQ 邮箱中删除，删除后无法恢复。"
+              : "邮件将移入 Gmail 回收站，可在 30 天内恢复。"}
+          </p>
+          {confirmDelete.ids.length > 1 ? (
+            <p className="delete-subject">
+              已选择 {confirmDelete.ids.length} 封邮件
+            </p>
+          ) : (
+            <p className="delete-subject">
+              {confirmDelete.subject || selected?.subject || "（无主题）"}
+            </p>
+          )}
+          <div className="dialog-footer">
+            <button
+              type="button"
+              className="button"
+              disabled={deleting}
+              onClick={() => setConfirmDelete(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="button danger"
+              disabled={deleting || !confirmDelete.ids.length}
+              onClick={() =>
+                void deleteSelected(confirmDelete.ids).finally(() =>
+                  setConfirmDelete(null),
+                )
+              }
+            >
+              {deleting
+                ? "正在删除…"
+                : confirmDelete.ids.length > 1
+                  ? `删除 ${confirmDelete.ids.length} 封`
+                  : "删除"}
+            </button>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}

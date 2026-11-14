@@ -1,0 +1,89 @@
+import { contextBridge, ipcRenderer } from "electron";
+import type { LoginFlow } from "../shared/auth.js";
+import type { Bridge, UpdateInfo } from "../shared/domain.js";
+const bridge: Bridge = {
+  getMailDrafts: () => ipcRenderer.invoke("mail:drafts"),
+  mailDraftAction: (action) => ipcRenderer.invoke("mail:draft-action", action),
+  getGmail: () => ipcRenderer.invoke("gmail:status"),
+  getMailbox: () => ipcRenderer.invoke("gmail:mailbox"),
+  syncMailbox: () => ipcRenderer.invoke("gmail:sync"),
+  loadMoreMail: () => ipcRenderer.invoke("gmail:more"),
+  senderIcons: (domains) => ipcRenderer.invoke("gmail:sender-icons", domains),
+  dismissNewMail: () => ipcRenderer.invoke("gmail:dismiss-new"),
+  gmailSetUnread: (id, unread) =>
+    ipcRenderer.invoke("gmail:set-unread", { id, unread }),
+  gmailSetUnreadMany: (ids, unread) =>
+    ipcRenderer.invoke("gmail:set-unread-many", { ids, unread }),
+  onMailbox(callback) {
+    const listener = (
+      _event: unknown,
+      snapshot: import("../shared/gmail.js").MailboxSnapshot,
+    ) => callback(snapshot);
+    ipcRenderer.on("gmail:mailbox", listener);
+    return () => {
+      ipcRenderer.removeListener("gmail:mailbox", listener);
+    };
+  },
+  onMailboxOpen(callback) {
+    const listener = () => callback();
+    ipcRenderer.on("gmail:open", listener);
+    return () => {
+      ipcRenderer.removeListener("gmail:open", listener);
+    };
+  },
+  gmailAction: (action) => ipcRenderer.invoke("gmail:action", action),
+  gmailInbox: () => ipcRenderer.invoke("gmail:inbox"),
+  gmailSent: () => ipcRenderer.invoke("gmail:sent"),
+  gmailRead: (id) => ipcRenderer.invoke("gmail:read", id),
+  gmailDelete: (id) => ipcRenderer.invoke("gmail:delete", id),
+  gmailDeleteMany: (ids) => ipcRenderer.invoke("gmail:delete-many", ids),
+  getAuth: () => ipcRenderer.invoke("auth:list"),
+  getProviderBalance: (providerId, refresh = false) =>
+    ipcRenderer.invoke("auth:balance", { providerId, refresh }),
+  authAction: (action) => ipcRenderer.invoke("auth:action", action),
+  onAuth(callback) {
+    const listener = (_event: unknown, flow: LoginFlow) => callback(flow);
+    ipcRenderer.on("auth", listener);
+    return () => {
+      ipcRenderer.removeListener("auth", listener);
+    };
+  },
+  setWindowModal: (active) => ipcRenderer.invoke("window:modal", active),
+  getState: () => ipcRenderer.invoke("state"),
+  getMailQueue: () => ipcRenderer.invoke("mail:queue"),
+  command: (command) => ipcRenderer.invoke("command", command),
+  generate: (ids) => ipcRenderer.invoke("generate", ids),
+  translateDraft: (customerId, version) =>
+    ipcRenderer.invoke("draft:translate", { customerId, version }),
+  translateReply: (subject, body) =>
+    ipcRenderer.invoke("reply:translate", { subject, body }),
+  getGenerationProgress: () => ipcRenderer.invoke("generation:progress"),
+  onGenerationProgress(callback) {
+    const listener = (
+      _event: unknown,
+      progress: import("../shared/generation-progress.js").GenerationProgress,
+    ) => callback(progress);
+    ipcRenderer.on("generation:progress", listener);
+    return () => ipcRenderer.removeListener("generation:progress", listener);
+  },
+  analyzeImport: (rows) => ipcRenderer.invoke("import:analyze", rows),
+  selectCustomerImportFile: () => ipcRenderer.invoke("customer-import:select"),
+  testMail: () => ipcRenderer.invoke("mail:test"),
+  checkUpdate: () => ipcRenderer.invoke("update:check"),
+  installUpdate: () => ipcRenderer.invoke("update:install"),
+  onChange(callback) {
+    const listener = () => callback();
+    ipcRenderer.on("changed", listener);
+    return () => {
+      ipcRenderer.removeListener("changed", listener);
+    };
+  },
+  onUpdate(callback) {
+    const listener = (_event: unknown, info: UpdateInfo) => callback(info);
+    ipcRenderer.on("update", listener);
+    return () => {
+      ipcRenderer.removeListener("update", listener);
+    };
+  },
+};
+contextBridge.exposeInMainWorld("intelmail", bridge);

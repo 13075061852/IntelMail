@@ -1,0 +1,3 @@
+.mail-link { display:inline-block; max-width:min(100%, 36rem); color:#345ecb; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; text-decoration:underline; text-decoration-color:rgba(52,94,203,.35); text-underline-offset:2px; }
+.mail-link:hover { color:#1f46a8; text-decoration-color:currentColor; }
+.mail-text-line { display:inline; }

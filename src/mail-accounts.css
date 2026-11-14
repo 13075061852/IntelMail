@@ -1,0 +1,258 @@
+.mail-accounts-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+.mail-accounts-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.mail-accounts-heading h2 svg {
+  color: var(--muted);
+}
+.mail-accounts-heading p,
+.mail-type-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+  margin: 7px 0 16px;
+}
+.mail-account-footer {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hair);
+}
+.mail-kind-tabs {
+  display: flex;
+  gap: 20px;
+  border-bottom: 1px solid var(--line);
+  margin-top: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mail-kind-tabs::-webkit-scrollbar {
+  display: none;
+}
+.mail-kind-tabs button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 10px 0;
+  color: var(--muted);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  font-size: 12px;
+  font-weight: 500;
+}
+.mail-kind-tabs button[aria-selected="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.mail-kind-tabs button:hover {
+  color: var(--accent);
+}
+.mail-account-list,
+.mail-account-editor,
+.mail-type-content {
+  padding-top: 18px;
+}
+.mail-type-content .gmail-connect {
+  margin: 0;
+}
+.mail-account-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 16px 0;
+}
+.mail-account-fields > label {
+  align-items: stretch;
+}
+.mail-account-fields .checkbox-label {
+  grid-column: 1/-1;
+  align-items: center;
+}
+.mail-account-editor h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 14px 0 0;
+}
+.mail-guide {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #fbfcff;
+  padding: 12px 14px;
+  margin: 0 0 16px;
+  font-size: 11.5px;
+  color: #43566f;
+  line-height: 1.75;
+}
+.mail-guide strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: #2f5f9e;
+}
+.mail-guide ol {
+  margin: 0;
+  padding-left: 18px;
+}
+.mail-guide-links {
+  display: flex;
+  gap: 14px;
+  margin-top: 8px;
+  font-size: 11px;
+}
+.mail-guide-links a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.mail-guide-links a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.mail-accounts-empty {
+  text-align: left;
+  padding: 16px 2px 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mail-accounts-empty p {
+  margin: 0 0 10px;
+}
+.settings-page .mail-accounts .gmail-connect {
+  margin: 0;
+  flex-shrink: 1;
+}
+.mail-accounts .gmail-card {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+}
+.mail-accounts .gmail-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  min-height: 60px;
+  padding: 12px 16px;
+}
+.mail-accounts .gmail-card-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.mail-accounts .gmail-card-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: #f1f4f8;
+  color: #4b6b91;
+}
+.mail-accounts .gmail-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.mail-accounts .gmail-card-text strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.mail-accounts .gmail-card-text span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.mail-accounts .gmail-card-badge {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #e8f7f0;
+  color: #16805c;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.mail-accounts .gmail-card-footer {
+  display: flex;
+  align-items: center;
+  padding: 10px 16px;
+  border-top: 1px solid var(--hair);
+  background: #fafbfd;
+}
+.mail-accounts .gmail-card .gmail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+.mail-accounts .gmail-card .gmail-actions .button,
+.mail-accounts .gmail-card .gmail-actions .text-button {
+  min-height: 32px;
+  font-size: 12px;
+}
+.mail-accounts .gmail-card .gmail-pending {
+  font-size: 12px;
+}
+.mail-accounts .gmail-card .mail-test-status {
+  margin: 0 16px 12px;
+}
+.mail-account-row {
+  margin-bottom: 10px;
+}
+.mail-account-row:last-of-type {
+  margin-bottom: 0;
+}
+.mail-test-status {
+  margin-bottom: 0;
+}
+.settings-page > .page-heading,
+.settings-page > .demo-settings {
+  max-width: 1000px;
+}
+.mail-accounts .qq-setup {
+  font-size: 11px;
+  line-height: 1.8;
+}
+.settings-page .settings-main .form-grid > label {
+  align-items: stretch;
+}
+.settings-page .settings-main .form-grid > .checkbox-label {
+  align-items: center;
+}
+@media (max-width: 640px) {
+  .mail-accounts .gmail-card-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mail-accounts .gmail-card-badge {
+    align-self: flex-start;
+  }
+  .mail-account-fields {
+    grid-template-columns: 1fr;
+  }
+  .mail-accounts-heading {
+    flex-wrap: wrap;
+  }
+  .mail-kind-tabs {
+    gap: 14px;
+  }
+}

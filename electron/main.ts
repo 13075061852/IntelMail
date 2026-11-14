@@ -1,0 +1,586 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  shell,
+  Notification,
+  nativeImage,
+  net,
+  session as electronSession,
+} from "electron";
+import { join, dirname } from "node:path";
+import { z } from "zod";
+import { fileURLToPath } from "node:url";
+import { prepareMailAccount } from "./mail-accounts.js";
+import { mailAccount } from "../shared/mail-accounts.js";
+import { CodexGmailService } from "./codex-gmail.js";
+import { GoogleGmailService } from "./google-gmail.js";
+import { QQMailService } from "./qq-mail.js";
+import { MailboxSync } from "./mailbox-sync.js";
+import { Store } from "./store.js";
+import { Composer } from "./agent.js";
+import { Mailer } from "./mailer.js";
+import { MailDrafts } from "./mail-drafts.js";
+import { CustomerImportWatcher } from "./customer-import.js";
+import { SenderIcons } from "./sender-icons.js";
+import { setupUpdater } from "./updater.js";
+import { applyCommand } from "../shared/domain.js";
+import type { InboxMessage } from "../shared/gmail.js";
+import {
+  commandSchema,
+  idsSchema,
+  translationRequestSchema,
+  authActionSchema,
+  providerBalanceRequestSchema,
+  gmailActionSchema,
+  gmailMessageIdSchema,
+  gmailDeleteBatchSchema,
+  gmailReadStateSchema,
+  gmailReadStateBatchSchema,
+  mailDraftActionSchema,
+  importRowsSchema,
+  senderIconRequestSchema,
+} from "../shared/validation.js";
+import { ModelAuthService } from "./model-auth.js";
+import { ProviderBalanceService } from "./provider-balance.js";
+const root = dirname(fileURLToPath(import.meta.url));
+const dev = !app.isPackaged && process.argv.includes("--dev");
+let window: BrowserWindow | null = null;
+let store: Store;
+let mailer: Mailer;
+let mailDrafts: MailDrafts;
+let customerImport: CustomerImportWatcher;
+let senderIcons: SenderIcons;
+const hasSendingMail = () =>
+  store.get().customers.some((c) => c.status === "sending") ||
+  !!store.get().mailDrafts?.some((d) => d.status === "sending");
+let modelAuth: ModelAuthService;
+let codexGmail: CodexGmailService;
+let googleGmail: GoogleGmailService;
+let qqMail: QQMailService;
+let mailbox: MailboxSync;
+let mailNotification: Notification | undefined;
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance", () => {
+    if (window?.isMinimized()) window.restore();
+    window?.focus();
+  });
+  app
+    .whenReady()
+    .then(() => {
+      // Windows resolves the taskbar icon from the AUMID's registered shortcut.
+      // In a packaged build the NSIS shortcut provides it; in dev an unmatched
+      // AUMID makes Windows fall back to the electron.exe atom icon, so keep the
+      // default identity there and let the window icon stand in.
+      if (process.platform === "win32" && app.isPackaged)
+        app.setAppUserModelId("com.intelmail.desktop.mail");
+      store = new Store(app.getPath("userData"), () =>
+        window?.webContents.send("changed"),
+      );
+      customerImport = new CustomerImportWatcher(store, () =>
+        window?.webContents.send("changed"),
+      );
+      customerImport.start(store.get().settings.customerImportPath);
+      senderIcons = new SenderIcons(
+        join(app.getPath("userData"), "sender-icons"),
+      );
+      modelAuth = new ModelAuthService(
+        store,
+        (flow) => window?.webContents.send("auth", flow),
+        (url) => shell.openExternal(url),
+      );
+      const balances = new ProviderBalanceService(
+        modelAuth.vault,
+        (input, init) => net.fetch(input, init),
+      );
+      const composer = new Composer(store, app.getPath("userData"), modelAuth, {
+        onProgress: (progress) =>
+          window?.webContents.send("generation:progress", progress),
+      });
+      const resolveSystemProxy = async (url: string) => {
+        await electronSession.defaultSession.forceReloadProxyConfig();
+        return electronSession.defaultSession.resolveProxy(url);
+      };
+      googleGmail = new GoogleGmailService(store, () => {
+        void mailbox?.refresh();
+        window?.webContents.send("changed");
+      });
+      codexGmail = new CodexGmailService(
+        store,
+        join(app.getPath("userData"), "codex-gmail-workspace"),
+        resolveSystemProxy,
+        () => {
+          mailbox?.connectionChanged();
+          window?.webContents.send("changed");
+        },
+      );
+      qqMail = new QQMailService(
+        store,
+        () => {
+          mailbox?.connectionChanged();
+          window?.webContents.send("changed");
+        },
+        () => {
+          void mailbox?.refresh();
+        },
+      );
+      const activeMailboxSource = () => {
+        const provider = store.get().settings.inboxProvider;
+        return provider === "qq-imap"
+          ? qqMail
+          : provider === "google-api"
+            ? googleGmail
+            : codexGmail;
+      };
+      const mailboxSource = {
+        status: () => activeMailboxSource().status(),
+        inbox: (limit: number) => activeMailboxSource().inbox(limit),
+        sent: (limit: number) => activeMailboxSource().sent(limit),
+        readMessage: (id: string) => activeMailboxSource().readMessage(id),
+        setUnread: (id: string, unread: boolean) =>
+          activeMailboxSource().setUnread(id, unread),
+        setUnreadMany: (ids: string[], unread: boolean) =>
+          activeMailboxSource().setUnreadMany(ids, unread),
+        deleteMessage: (id: string) => activeMailboxSource().deleteMessage(id),
+        // Only providers that batch expose it, so MailboxSync can fall back.
+        get deleteMessages() {
+          const source = activeMailboxSource() as {
+            deleteMessages?: (ids: string[]) => Promise<{ ids: string[] }>;
+          };
+          const batch = source.deleteMessages;
+          return batch ? (ids: string[]) => batch.call(source, ids) : undefined;
+        },
+        supportsPush: () => activeMailboxSource().supportsPush?.() ?? false,
+      };
+      mailbox = new MailboxSync(
+        mailboxSource,
+        (snapshot) => {
+          window?.webContents.send("gmail:mailbox", snapshot);
+          if (!snapshot.account || snapshot.newCount === 0) {
+            mailNotification?.close();
+            mailNotification = undefined;
+          }
+        },
+        (count) => {
+          if (!Notification.isSupported()) return;
+          mailNotification?.close();
+          mailNotification = new Notification({
+            title: "IntelMail · 新邮件",
+            body: `收到 ${count} 封新邮件，点击查看收件箱。`,
+            silent: true,
+          });
+          mailNotification.on("click", () => {
+            if (window?.isMinimized()) window.restore();
+            window?.focus();
+            window?.webContents.send("gmail:open");
+          });
+          mailNotification.show();
+        },
+        {
+          cache: {
+            read: (account, id) => {
+              const stored = store.mailBody(account, id);
+              if (!stored) return undefined;
+              try {
+                return JSON.parse(stored) as InboxMessage;
+              } catch {
+                return undefined;
+              }
+            },
+            write: (account, id, message) => {
+              store.saveMailBody(account, id, JSON.stringify(message));
+            },
+          },
+        },
+      );
+      mailbox.start();
+      // Restore the selected inbox provider after the BrowserWindow exists.
+      // QQ uses the saved encrypted SMTP authorization code for IMAP too.
+      const restoreMailbox = async (attempt = 1): Promise<void> => {
+        try {
+          const settings = store.get().settings;
+          if (settings.inboxProvider === "qq-imap") {
+            if (store.secret("qq-mail:account")) await qqMail.connect();
+            return;
+          }
+          if (settings.inboxProvider === "google-api") {
+            if (store.secret("google-gmail-api:token"))
+              await googleGmail.connect();
+            return;
+          }
+          await codexGmail.detect();
+          const saved =
+            settings.mailTransport === "codex-gmail" &&
+            !!store.secret("codex-gmail:account");
+          if (!saved) return;
+          const state = codexGmail.status();
+          if (state.connected || state.flow === "authorizing") return;
+          if (!state.codexAvailable) throw new Error("Codex 尚未就绪");
+          await codexGmail.connect();
+        } catch {
+          if (attempt >= 5) return;
+          const delay = [3000, 8000, 20000, 45000][attempt - 1] || 45000;
+          setTimeout(() => void restoreMailbox(attempt + 1), delay);
+        }
+      };
+      mailer = new Mailer(store, resolveSystemProxy, codexGmail);
+      mailer.start();
+      mailDrafts = new MailDrafts(store, mailboxSource, (id) =>
+        mailbox.peek(id),
+      );
+      const updates = setupUpdater(
+        (info) => window?.webContents.send("update", info),
+        () => {
+          if (hasSendingMail()) throw new Error("正在发送邮件，请稍后安装");
+          store.mutate((s) => {
+            s.queuePaused = true;
+          });
+        },
+      );
+      electronSession.defaultSession.setPermissionRequestHandler(
+        (_wc, _permission, callback) => callback(false),
+      );
+      electronSession.defaultSession.webRequest.onHeadersReceived(
+        (details, callback) => {
+          const csp = `default-src 'self'; script-src 'self'${dev ? " 'unsafe-inline'" : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'${dev ? " ws://127.0.0.1:5173" : ""}; object-src 'none'; base-uri 'none'; frame-src 'self'`;
+          callback({
+            responseHeaders: {
+              ...details.responseHeaders,
+              "Content-Security-Policy": [csp],
+            },
+          });
+        },
+      );
+      // A multi-resolution .ico keeps the window/taskbar icon crisp at any
+      // display scale; the PNG stays as the fallback for non-Windows builds.
+      const appIconPath = join(
+        app.getAppPath(),
+        process.platform === "win32" ? "build/icon.ico" : "build/icon.png",
+      );
+      const appIcon = nativeImage.createFromPath(appIconPath);
+      const windowIcon = appIcon.isEmpty() ? undefined : appIcon;
+      window = new BrowserWindow({
+        width: 1440,
+        height: 930,
+        minWidth: 800,
+        minHeight: 600,
+        title: "IntelMail",
+        icon: windowIcon,
+        titleBarStyle: "hidden",
+        titleBarOverlay: {
+          color: "#f6f8fc",
+          symbolColor: "#63718a",
+          height: 32,
+        },
+        backgroundColor: "#f6f8fc",
+        autoHideMenuBar: true,
+        webPreferences: {
+          preload: join(root, "preload.cjs"),
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          webSecurity: true,
+          spellcheck: false,
+        },
+      });
+      const renderer = join(root, "../../dist/index.html");
+      const trusted = (url: string) =>
+        dev
+          ? new URL(url).origin === "http://127.0.0.1:5173"
+          : url === new URL(`file:///${renderer.replace(/\\/g, "/")}`).href;
+      window.webContents.on("will-navigate", (event, url) => {
+        if (!trusted(url)) event.preventDefault();
+      });
+      window.webContents.setWindowOpenHandler(({ url }) => {
+        if (/^https:\/\//i.test(url)) void shell.openExternal(url);
+        return { action: "deny" };
+      });
+      const handle = (channel: string, fn: (data: unknown) => unknown) =>
+        ipcMain.handle(channel, (event, data) => {
+          if (
+            event.sender !== window?.webContents ||
+            event.senderFrame !== window.webContents.mainFrame ||
+            !trusted(event.senderFrame.url)
+          )
+            throw new Error("非法请求来源");
+          return fn(data);
+        });
+      handle("state", () => store.get());
+      handle("mail:queue", () => mailer.status());
+      handle("window:modal", (data) => {
+        if (typeof data !== "boolean")
+          throw new Error("Invalid window modal state");
+        // The overlay sits above web content, so it cannot be dimmed by the
+        // dialog backdrop; use the blended colour of that backdrop instead.
+        window?.setTitleBarOverlay({
+          color: data ? "#c9cdd5" : "#f6f8fc",
+          symbolColor: data ? "#5f6b7d" : "#63718a",
+        });
+      });
+      handle("auth:list", () => modelAuth.snapshot());
+      handle("auth:balance", (data) => {
+        const { providerId, refresh } =
+          providerBalanceRequestSchema.parse(data);
+        return balances.get(providerId, refresh, store.get().demo);
+      });
+      handle("auth:action", (data) =>
+        modelAuth.action(authActionSchema.parse(data)),
+      );
+      handle("command", async (data) => {
+        const c = commandSchema.parse(data);
+        if ((c.type === "demo" || c.type === "clearDemo") && hasSendingMail())
+          throw new Error("正在发送邮件，请稍后切换工作区");
+        if (
+          c.type === "queue" &&
+          store.get().settings.mailTransport === "codex-gmail" &&
+          !codexGmail.status().connected
+        )
+          throw new Error("请先连接 Gmail");
+        if (c.type === "settings") {
+          if (
+            c.settings.mailTransport === "codex-gmail" &&
+            !codexGmail.status().connected
+          )
+            throw new Error("请先连接 Gmail");
+          if (c.apiKey) throw new Error("请通过“登录配置”保存 API Key");
+          const currentSettings = store.get().settings;
+          if (
+            ["provider", "model", "baseUrl"].some(
+              (key) =>
+                currentSettings[key as keyof typeof currentSettings] !==
+                c.settings[key as keyof typeof c.settings],
+            )
+          )
+            await modelAuth.validateSettings(c.settings);
+          c.settings.apiKeySet =
+            (await modelAuth.vault.read(c.settings.provider))?.type ===
+            "api_key";
+          if (hasSendingMail())
+            throw new Error("正在发送邮件，请稍后修改邮箱账户");
+        }
+        const before = store.get();
+        const next = applyCommand(before, c);
+        // Approval can queue a mail, and every queued mail belongs to the
+        // sending identity that approved it.
+        if (c.type === "queue" || c.type === "approve") {
+          const sender =
+            next.settings.mailTransport === "codex-gmail"
+              ? codexGmail.status().email
+              : next.settings.smtpUser;
+          for (const customer of next.customers)
+            if (c.ids.includes(customer.id) && customer.status === "queued")
+              customer.senderAccount = sender;
+        }
+        if (c.type === "settings") {
+          if (
+            c.smtpPassword ||
+            [
+              "smtpHost",
+              "smtpPort",
+              "smtpUser",
+              "smtpSecure",
+              "mailTransport",
+            ].some(
+              (key) =>
+                before.settings[key as keyof typeof before.settings] !==
+                c.settings[key as keyof typeof c.settings],
+            )
+          )
+            next.queuePaused = true;
+          prepareMailAccount(
+            store,
+            before.settings,
+            next.settings,
+            c.smtpPassword,
+          );
+          next.settings.apiKeySet = c.settings.apiKeySet;
+          if (
+            mailAccount(before.settings).id !== mailAccount(next.settings).id ||
+            before.settings.mailTransport !== next.settings.mailTransport
+          ) {
+            qqMail.disconnect();
+            if (next.settings.mailTransport !== "codex-gmail")
+              codexGmail.close();
+            next.settings.inboxProvider =
+              next.settings.mailTransport === "codex-gmail"
+                ? "codex-gmail"
+                : undefined;
+            next.queuePaused = true;
+          }
+        }
+        store.save(next);
+        return next;
+      });
+      handle("generate", (data) => composer.generate(idsSchema.parse(data)));
+      handle("generation:progress", () => composer.generationProgress());
+      handle("draft:translate", (data) => {
+        const request = translationRequestSchema.parse(data);
+        return composer.translateDraft(request.customerId, request.version);
+      });
+      handle("reply:translate", (data) => {
+        const request = z
+          .object({
+            subject: z.string().max(2000),
+            body: z.string().min(1).max(50000),
+          })
+          .parse(data);
+        return composer.translateReply(request.subject, request.body);
+      });
+      handle("import:analyze", (data) =>
+        composer.analyzeImport(importRowsSchema.parse(data)),
+      );
+      handle("customer-import:select", async () => {
+        if (!window) throw new Error("窗口尚未准备好");
+        const picked = await dialog.showOpenDialog(window, {
+          properties: ["openFile"],
+          filters: [{ name: "固定格式客户名单", extensions: ["xlsx"] }],
+        });
+        if (picked.canceled || !picked.filePaths[0])
+          return {
+            path: store.get().settings.customerImportPath ?? "",
+            imported: 0,
+          };
+        const path = picked.filePaths[0];
+        store.mutate((s) => {
+          s.settings.customerImportPath = path;
+        });
+        customerImport.setPath(path);
+        const imported = await customerImport.import();
+        return { path, imported };
+      });
+      handle("mail:drafts", () => mailDrafts.list());
+      handle("mail:draft-action", (data) => {
+        const action = mailDraftActionSchema.parse(data);
+        if (action.type === "save") return mailDrafts.save(action);
+        if (action.type === "reply")
+          return mailDrafts.reply(action.messageId, action.account);
+        if (action.type === "approve")
+          return mailDrafts.approve(action.id, action.version);
+        if (action.type === "send-now") {
+          const saved = mailDrafts.save({
+            type: "save",
+            account: action.account,
+            ...(action.id ? { id: action.id } : {}),
+            ...(action.version !== undefined
+              ? { version: action.version }
+              : {}),
+            to: action.to,
+            subject: action.subject,
+            body: action.body,
+          });
+          mailDrafts.approve(saved.id, saved.version);
+          return mailer.sendDraft(saved.id, saved.version);
+        }
+        return mailer.sendDraft(action.id, action.version);
+      });
+      handle("gmail:status", () => activeMailboxSource().status());
+      handle("gmail:action", async (data) => {
+        const action = gmailActionSchema.parse(data);
+        if (
+          hasSendingMail() &&
+          [
+            "connect-codex",
+            "connect-qq",
+            "connect-google",
+            "disconnect",
+          ].includes(action.type)
+        )
+          throw new Error("正在发送邮件，请稍后再切换邮箱连接");
+        if (action.type === "connect-codex") {
+          if (store.get().settings.inboxProvider === "qq-imap")
+            qqMail.disconnect();
+          store.mutate((s) => {
+            s.settings.inboxProvider = "codex-gmail";
+          });
+          return codexGmail.connect();
+        }
+        if (action.type === "connect-google") {
+          codexGmail.close();
+          qqMail.disconnect();
+          store.mutate((s) => {
+            s.settings.inboxProvider = "google-api";
+          });
+          return googleGmail.connect();
+        }
+        if (action.type === "connect-qq") {
+          codexGmail.close();
+          googleGmail.close();
+          store.mutate((s) => {
+            s.settings.inboxProvider = "qq-imap";
+          });
+          return qqMail.connect();
+        }
+        if (action.type === "verify") {
+          await activeMailboxSource().verify();
+          return;
+        }
+        if (action.type === "cancel") {
+          codexGmail.cancel();
+          return;
+        }
+        if (action.type === "disconnect") {
+          if (store.get().settings.inboxProvider === "qq-imap")
+            qqMail.disconnect();
+          else if (store.get().settings.inboxProvider === "google-api")
+            googleGmail.disconnect();
+          else codexGmail.disconnect();
+          // Leaving the account drops cached bodies so mail content does not linger.
+          store.clearMailBodies();
+          mailbox?.connectionChanged();
+        }
+      });
+      handle("gmail:mailbox", () => mailbox.snapshot());
+      handle("gmail:sync", () => mailbox.refresh());
+      handle("gmail:dismiss-new", () => mailbox.dismissNew());
+      handle("gmail:inbox", async () => (await mailbox.refresh()).messages);
+      handle("gmail:sent", async () => activeMailboxSource().sent(20));
+      handle("gmail:more", () => mailbox.loadMore());
+      handle("gmail:sender-icons", (data) =>
+        senderIcons.list(senderIconRequestSchema.parse(data)),
+      );
+      handle("gmail:read", (data) =>
+        mailbox.read(gmailMessageIdSchema.parse(data)),
+      );
+      handle("gmail:delete", (data) =>
+        mailbox.delete(gmailMessageIdSchema.parse(data)),
+      );
+      handle("gmail:delete-many", (data) =>
+        mailbox.deleteMany(gmailDeleteBatchSchema.parse(data)),
+      );
+      handle("gmail:set-unread", (data) => {
+        const { id, unread } = gmailReadStateSchema.parse(data);
+        return mailbox.setUnread(id, unread);
+      });
+      handle("gmail:set-unread-many", (data) => {
+        const { ids, unread } = gmailReadStateBatchSchema.parse(data);
+        return mailbox.setUnreadMany(ids, unread);
+      });
+      handle("mail:test", () => mailer.test());
+      handle("update:check", () => updates.check());
+      handle("update:install", () => updates.install());
+      window.on("closed", () => {
+        window = null;
+      });
+      if (dev) void window.loadURL("http://127.0.0.1:5173");
+      else void window.loadFile(renderer);
+      void restoreMailbox();
+    })
+    .catch((error) => {
+      console.error(error);
+      app.quit();
+    });
+  app.on("window-all-closed", () => app.quit());
+  app.on("before-quit", () => {
+    modelAuth?.cancel();
+    mailbox?.stop();
+    mailNotification?.close();
+    codexGmail?.close();
+    mailer?.stop();
+    customerImport?.stop();
+  });
+  app.on("will-quit", () => {
+    store?.close();
+  });
+}

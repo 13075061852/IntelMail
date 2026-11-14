@@ -1,0 +1,210 @@
+import { z } from "zod";
+import { customerInput } from "./domain.js";
+const text = z.string().max(30000);
+export const importRowsSchema = z
+  .array(z.record(z.string().max(300), z.string().max(30000)))
+  .min(1)
+  .max(10000);
+const ids = z.array(z.string().max(100)).min(1).max(1000);
+export const settingsSchema = z.object({
+  mailTransport: z.enum(["smtp", "codex-gmail"]).optional(),
+  inboxProvider: z.enum(["codex-gmail", "qq-imap"]).optional(),
+  provider: z
+    .string()
+    .min(1)
+    .max(100)
+    .regex(/^[a-z0-9-]+$/),
+  model: z.string().trim().min(1).max(200),
+  baseUrl: z.string().url().or(z.literal("")),
+  apiKeySet: z.boolean(),
+  smtpHost: z
+    .string()
+    .max(253)
+    .regex(/^[a-zA-Z0-9.-]*$/),
+  smtpPort: z.number().int().min(1).max(65535),
+  smtpUser: z.string().email().or(z.literal("")),
+  smtpSecure: z.boolean(),
+  smtpPasswordSet: z.boolean(),
+  generationConcurrency: z.number().int().min(1).max(5).default(3),
+  intervalSeconds: z.number().int().min(10).max(86400),
+  dailyLimit: z.number().int().min(1).max(100000),
+  customerImportPath: z.string().max(1000).optional(),
+});
+export const commandSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("import"),
+    customers: z.array(customerInput).min(1).max(10000),
+  }),
+  z.object({
+    type: z.literal("customer-edit"),
+    id: z.string().min(1).max(100),
+    customer: customerInput,
+  }),
+  z.object({ type: z.literal("customer-delete"), ids }),
+  z.object({
+    type: z.literal("edit"),
+    id: z.string(),
+    subject: z.string().trim().min(1).max(300),
+    body: text.min(1),
+  }),
+  z.object({ type: z.literal("approve"), ids }),
+  z.object({ type: z.literal("queue"), ids }),
+  z.object({ type: z.literal("cancel"), ids }),
+  z.object({ type: z.literal("block"), ids }),
+  z.object({ type: z.literal("reject"), ids, feedback: text.trim().min(1) }),
+  z.object({
+    type: z.literal("company"),
+    company: z.object({
+      name: z.string().trim().min(1).max(200),
+      website: z.string().url().or(z.literal("")),
+      contactName: z.string().trim().min(1).max(100),
+      phone: z.string().max(100),
+      address: z.string().max(200),
+      products: text.min(1),
+      advantages: text,
+      signature: text,
+      language: z.string().max(100),
+      attachBusinessCard: z.boolean().optional(),
+      cardImage: z
+        .string()
+        .max(2_000_000)
+        .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/)
+        .optional(),
+    }),
+  }),
+  z.object({
+    type: z.literal("settings"),
+    settings: settingsSchema,
+    apiKey: z.string().max(10000).optional(),
+    smtpPassword: z.string().max(10000).optional(),
+  }),
+  z.object({ type: z.literal("pause"), paused: z.boolean() }),
+  z.object({ type: z.literal("demo") }),
+  z.object({ type: z.literal("clearDemo") }),
+]);
+export const gmailActionSchema = z.object({
+  type: z.enum([
+    "cancel",
+    "disconnect",
+    "verify",
+    "connect-codex",
+    "connect-qq",
+    "connect-google",
+  ]),
+});
+export const gmailMessageIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/);
+/** Sender hostnames only: never addresses, subjects or mail content. */
+export const senderIconRequestSchema = z
+  .array(z.string().trim().min(3).max(253))
+  .max(40);
+export const gmailReadStateSchema = z
+  .object({ id: gmailMessageIdSchema, unread: z.boolean() })
+  .strict();
+export const gmailDeleteBatchSchema = z
+  .array(gmailMessageIdSchema)
+  .min(1)
+  .max(200);
+export const gmailReadStateBatchSchema = z
+  .object({
+    ids: z.array(gmailMessageIdSchema).min(1).max(200),
+    unread: z.boolean(),
+  })
+  .strict();
+export const mailDraftActionSchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("save"),
+      account: z.string().email(),
+      id: z.string().uuid().optional(),
+      version: z.number().int().positive().optional(),
+      to: z
+        .string()
+        .trim()
+        .max(320)
+        .refine((v) => !/[\r\n]/.test(v)),
+      subject: z
+        .string()
+        .max(300)
+        .refine((v) => !/[\r\n]/.test(v)),
+      body: z.string().max(30000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("reply"),
+      account: z.string().email(),
+      messageId: gmailMessageIdSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.enum(["approve", "send"]),
+      id: z.string().uuid(),
+      version: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      // Manual replies and new mails go out in one step; only AI drafts
+      // wait for the approval queue.
+      type: z.literal("send-now"),
+      account: z.string().email(),
+      id: z.string().uuid().optional(),
+      version: z.number().int().positive().optional(),
+      to: z
+        .string()
+        .trim()
+        .max(320)
+        .refine((v) => !/[\r\n]/.test(v)),
+      subject: z
+        .string()
+        .max(300)
+        .refine((v) => !/[\r\n]/.test(v)),
+      body: z.string().max(30000),
+    })
+    .strict(),
+]);
+export const idsSchema = ids;
+export const translationRequestSchema = z.object({
+  customerId: z.string().min(1).max(100),
+  version: z.number().int().min(1),
+});
+const providerId = z
+  .string()
+  .min(1)
+  .max(100)
+  .regex(/^[a-z0-9-]+$/);
+export const providerBalanceRequestSchema = z.object({
+  providerId,
+  refresh: z.boolean().default(false),
+});
+export const authActionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("login"),
+    providerId,
+    method: z.enum(["oauth", "api_key"]),
+  }),
+  z.object({
+    type: z.literal("respond"),
+    flowId: z.string().uuid(),
+    promptId: z.string().uuid(),
+    value: z.string().max(16000),
+  }),
+  z.object({ type: z.literal("cancel"), flowId: z.string().uuid() }),
+  z.object({ type: z.literal("logout"), providerId }),
+  z.object({
+    type: z.literal("switch"),
+    providerId,
+    accountId: z.string().uuid(),
+  }),
+  z.object({
+    type: z.literal("remove"),
+    providerId,
+    accountId: z.string().uuid(),
+  }),
+  z.object({
+    type: z.literal("open"),
+    flowId: z.string().uuid(),
+    url: z.string().url().max(16000),
+  }),
+]);
