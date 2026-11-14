@@ -28,6 +28,9 @@ const browser: Bridge = {
     throw new Error("请在 IntelMail 桌面端编辑和发送邮件");
   },
   getGmail: async () => ({ configured: false, connected: false, flow: "idle" }),
+  googleCredential: async () => {
+    throw new Error("请在 IntelMail 桌面端导入 Google 授权文件");
+  },
   getMailbox: async () => emptyMailbox(),
   syncMailbox: async () => {
     throw new Error("浏览器预览不能同步真实邮箱");

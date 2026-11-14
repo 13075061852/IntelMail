@@ -78,3 +78,44 @@ export function parseGooglePush(
 export function showGoogleAccountList(count: number, connected: boolean) {
   return count > (connected ? 1 : 0);
 }
+
+/** Installed-app and web client downloads both carry these two fields. */
+export function parseOAuthClient(
+  text: string | undefined,
+): { client_id: string; client_secret: string } | undefined {
+  if (!text) return;
+  let cfg: any;
+  try {
+    cfg = JSON.parse(text);
+  } catch {
+    return;
+  }
+  const block = cfg?.installed ?? cfg?.web ?? cfg;
+  const client_id = String(block?.client_id ?? "");
+  const client_secret = String(block?.client_secret ?? "");
+  if (!client_id || !client_secret) return;
+  return { client_id, client_secret };
+}
+
+/** Push needs a service account; absent or malformed keys simply mean polling. */
+export function parsePubsubKey(text: string | undefined):
+  | {
+      projectId: string;
+      credentials: { client_email: string; private_key: string };
+    }
+  | undefined {
+  if (!text) return;
+  let cfg: any;
+  try {
+    cfg = JSON.parse(text);
+  } catch {
+    return;
+  }
+  const client_email = String(cfg?.client_email ?? "");
+  const private_key = String(cfg?.private_key ?? "");
+  if (!client_email || !private_key) return;
+  return {
+    projectId: String(cfg.project_id || "my-project-intelmail"),
+    credentials: { client_email, private_key },
+  };
+}

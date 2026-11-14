@@ -5,6 +5,7 @@ const bridge: Bridge = {
   getMailDrafts: () => ipcRenderer.invoke("mail:drafts"),
   mailDraftAction: (action) => ipcRenderer.invoke("mail:draft-action", action),
   getGmail: () => ipcRenderer.invoke("gmail:status"),
+  googleCredential: (kind) => ipcRenderer.invoke("gmail:credential", { kind }),
   getMailbox: () => ipcRenderer.invoke("gmail:mailbox"),
   syncMailbox: () => ipcRenderer.invoke("gmail:sync"),
   loadMoreMail: () => ipcRenderer.invoke("gmail:more"),

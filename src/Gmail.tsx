@@ -19,6 +19,7 @@ import {
   Trash2,
   Repeat,
   Plus,
+  FileJson,
 } from "lucide-react";
 import { api, isDesktop } from "./bridge";
 import { Dialog } from "./Dialog";
@@ -145,6 +146,23 @@ export function GmailConnect({
       setBusy(false);
     }
   }
+  async function importCredential(kind: "oauth" | "pubsub") {
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await api.googleCredential(kind);
+      if (!result.canceled)
+        setMessage(
+          kind === "oauth"
+            ? "已导入 Google OAuth 客户端，可以添加账号了"
+            : "已配置实时推送",
+        );
+    } catch (e) {
+      setMessage(friendly(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   const pending = status.flow === "authorizing";
   const isQQ = provider
     ? provider === "qq"
@@ -204,7 +222,18 @@ export function GmailConnect({
   );
   const actions = (
     <div className="gmail-actions">
-      {!pending && isGoogle && (
+      {!pending && isGoogle && !status.oauthConfigured && (
+        <button
+          type="button"
+          className="button"
+          disabled={busy || !isDesktop}
+          onClick={() => void importCredential("oauth")}
+        >
+          <FileJson size={14} />
+          导入 OAuth 客户端 JSON
+        </button>
+      )}
+      {!pending && isGoogle && status.oauthConfigured && (
         <button
           type="button"
           className="button primary"
@@ -281,6 +310,21 @@ export function GmailConnect({
       )}
     </div>
   );
+  const pushNote = isGoogle &&
+    status.oauthConfigured &&
+    !status.pushConfigured && (
+      <p className="google-setup-note">
+        未配置实时推送，收件箱每分钟同步一次。
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy || !isDesktop}
+          onClick={() => void importCredential("pubsub")}
+        >
+          配置实时推送
+        </button>
+      </p>
+    );
   const googleCards = isGoogle && (
     <div className="google-account-stack" aria-label="Google 邮箱账号">
       {googleAccounts.map((account) => (
@@ -350,22 +394,37 @@ export function GmailConnect({
           </div>
         </article>
       ))}
-      <div className="google-account-add">
-        <button
-          type="button"
-          className="button primary"
-          disabled={busy || !isDesktop}
-          onClick={() => action("connect-google-account")}
-        >
-          <Plus size={14} /> 添加 Google 账号
-        </button>
-      </div>
+      {!!googleAccounts.length && (
+        <div className="google-account-add">
+          {status.oauthConfigured ? (
+            <button
+              type="button"
+              className="button primary"
+              disabled={busy || !isDesktop}
+              onClick={() => action("connect-google-account")}
+            >
+              <Plus size={14} /> 添加 Google 账号
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="button"
+              disabled={busy || !isDesktop}
+              onClick={() => void importCredential("oauth")}
+            >
+              <FileJson size={14} /> 导入 OAuth 客户端 JSON
+            </button>
+          )}
+        </div>
+      )}
+      {!!googleAccounts.length && pushNote}
     </div>
   );
   if (embedded && isGoogle)
     return (
       <section className="google-account-panel">
         {googleCards}
+        {googleAccounts.length > 0 && pushNote}
         {!googleAccounts.length && (
           <div className="gmail-card offline google-empty-card">
             <div className="gmail-card-head">
@@ -380,6 +439,7 @@ export function GmailConnect({
               </div>
               {actions}
             </div>
+            {pushNote}
           </div>
         )}
         {notice}

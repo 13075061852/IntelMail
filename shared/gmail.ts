@@ -15,6 +15,10 @@ export type GmailStatus = {
   error?: string;
   /** Every authorized Google mailbox, in sign-in order. */
   googleAccounts?: GoogleAccountStatus[];
+  /** OAuth client JSON is available for authorizing new mailboxes. */
+  oauthConfigured?: boolean;
+  /** Pub/Sub push is available; otherwise the inbox polls. */
+  pushConfigured?: boolean;
 };
 export type GmailAction = {
   type:

@@ -10,6 +10,7 @@ import {
   session as electronSession,
 } from "electron";
 import { join, dirname } from "node:path";
+import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import { prepareMailAccount } from "./mail-accounts.js";
@@ -147,6 +148,9 @@ else {
               ...account,
               active: false,
             })),
+            // Setup state belongs to the Google tab, not the active provider.
+            oauthConfigured: google.oauthConfigured,
+            pushConfigured: google.pushConfigured,
           };
         },
         inbox: (limit: number) => activeMailboxSource().inbox(limit),
@@ -518,6 +522,31 @@ else {
         return mailer.sendDraft(action.id, action.version);
       });
       handle("gmail:status", () => mailboxSource.status());
+      handle("gmail:credential", async (data) => {
+        const { kind } = z
+          .object({ kind: z.enum(["oauth", "pubsub"]) })
+          .parse(data);
+        if (!window) throw new Error("窗口尚未准备好");
+        const picked = await dialog.showOpenDialog(window, {
+          title:
+            kind === "oauth"
+              ? "选择 Google OAuth 客户端 JSON"
+              : "选择 Pub/Sub 服务账号密钥 JSON",
+          properties: ["openFile"],
+          filters: [{ name: "JSON 凭据", extensions: ["json"] }],
+        });
+        const path = picked.filePaths[0];
+        if (picked.canceled || !path) return { canceled: true };
+        // Credentials are small; refuse anything unexpectedly large.
+        if (statSync(path).size > 200_000)
+          throw new Error(
+            "这个 JSON 文件过大，请选择 Google Cloud 下载的凭据文件",
+          );
+        const text = readFileSync(path, "utf8");
+        if (kind === "oauth") googleGmail.importOAuthClient(text);
+        else googleGmail.importPubsubKey(text);
+        return { canceled: false, status: googleGmail.status() };
+      });
       handle("gmail:action", async (data) => {
         const action = gmailActionSchema.parse(data);
         if (

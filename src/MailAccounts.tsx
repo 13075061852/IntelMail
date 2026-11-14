@@ -396,14 +396,6 @@ export function MailAccounts({
             ))
           ) : (
             <div className="mail-accounts-empty">
-              <p>
-                尚未保存
-                {kind === "qq"
-                  ? " QQ 邮箱"
-                  : kind === "fastmail"
-                    ? " Fastmail 账户"
-                    : " SMTP 账户"}
-              </p>
               <button
                 className="button"
                 type="button"

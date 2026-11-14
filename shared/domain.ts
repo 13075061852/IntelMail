@@ -159,6 +159,11 @@ export interface Bridge {
     action: import("./outgoing.js").MailDraftAction,
   ): Promise<import("./outgoing.js").MailDraft>;
   getGmail(): Promise<import("./gmail.js").GmailStatus>;
+  /** Import Google OAuth client or Pub/Sub service account JSON locally. */
+  googleCredential(kind: "oauth" | "pubsub"): Promise<{
+    canceled: boolean;
+    status?: import("./gmail.js").GmailStatus;
+  }>;
   getMailbox(): Promise<import("./gmail.js").MailboxSnapshot>;
   syncMailbox(): Promise<import("./gmail.js").MailboxSnapshot>;
   loadMoreMail(): Promise<import("./gmail.js").MailboxSnapshot>;

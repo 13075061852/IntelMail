@@ -225,6 +225,16 @@
 .google-empty-card {
   margin: 0;
 }
+.google-setup-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.google-setup-note .text-button {
+  margin-left: 6px;
+  font-size: 12px;
+}
 .mail-accounts .gmail-card .gmail-actions {
   display: flex;
   align-items: center;

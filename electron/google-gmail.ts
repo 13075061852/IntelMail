@@ -19,19 +19,36 @@ import {
   normalizeGoogleEmail,
   parseGoogleAccounts,
   parseGooglePush,
+  parseOAuthClient,
+  parsePubsubKey,
 } from "../shared/google-mailbox.js";
+import {
+  BUILTIN_OAUTH_CLIENT,
+  BUILTIN_PUBSUB_KEY,
+} from "../shared/google-builtin-credentials.js";
 
 const SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/gmail.modify",
   "https://www.googleapis.com/auth/gmail.send",
 ];
-const OAUTH_FILE =
+const OAUTH_SECRET = "google-oauth-client";
+const PUBSUB_SECRET = "google-pubsub-key";
+/** Files used by earlier installs; still read so they keep working. */
+const LEGACY_OAUTH_FILE =
   "C:\\Users\\32911\\Desktop\\client_secret_886384108212-8s0h5vc5adep9p9se5nesko3ko3gonhl.apps.googleusercontent.com.json";
-const PUBSUB_FILE =
+const LEGACY_PUBSUB_FILE =
   "C:\\Users\\32911\\Desktop\\my-project-intelmail-d83768a5adc9.json";
-const PROJECT = "my-project-intelmail";
+const DEFAULT_PROJECT = "my-project-intelmail";
 const SUBSCRIPTION = "intelmail-gmail-pull";
+
+function readTextFile(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return;
+  }
+}
 /** Gmail watch expires after 7 days; renew well before that. */
 const WATCH_RENEW_MS = 6 * 60 * 60 * 1000;
 const WATCH_LIFETIME_MS = 6 * 24 * 60 * 60 * 1000;
@@ -97,6 +114,77 @@ export class GoogleGmailService {
     // Saved mailboxes are visible immediately, whichever provider is active.
     this.loadSaved();
   }
+  /** Credentials imported in the app win over machine-specific legacy files. */
+  private oauthConfig() {
+    const saved = parseOAuthClient(this.store.secret(OAUTH_SECRET));
+    if (saved) return saved;
+    const fromEnv = process.env.INTELMAIL_GOOGLE_OAUTH_CLIENT;
+    if (fromEnv) {
+      const fields = parseOAuthClient(readTextFile(fromEnv));
+      if (fields) return fields;
+    }
+    // Built in, so a new computer needs no file import at all.
+    const builtin = parseOAuthClient(BUILTIN_OAUTH_CLIENT);
+    if (builtin) return builtin;
+    const legacy = parseOAuthClient(readTextFile(LEGACY_OAUTH_FILE));
+    // Portable installs can ignore the old hard-coded files entirely.
+    if (legacy && process.env.INTELMAIL_GOOGLE_NO_LEGACY !== "1") return legacy;
+    throw new GmailFailure(
+      "尚未配置 Google OAuth 客户端，请先导入 Google Cloud 下载的客户端 JSON",
+    );
+  }
+  oauthConfigured() {
+    try {
+      this.oauthConfig();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  /** Push is optional; without a service account the inbox simply polls. */
+  private pubsubConfig(): {
+    projectId: string;
+    keyFilename?: string;
+    credentials?: { client_email: string; private_key: string };
+  } | void {
+    const saved = parsePubsubKey(this.store.secret(PUBSUB_SECRET));
+    if (saved) return saved;
+    const override = process.env.INTELMAIL_GOOGLE_PUBSUB_KEY;
+    if (override) {
+      const file = parsePubsubKey(readTextFile(override));
+      if (file) return { projectId: file.projectId, keyFilename: override };
+    }
+    const builtin = parsePubsubKey(BUILTIN_PUBSUB_KEY);
+    if (builtin) return builtin;
+    // Portable installs can ignore the old hard-coded files entirely.
+    if (process.env.INTELMAIL_GOOGLE_NO_LEGACY === "1") return;
+    const path = LEGACY_PUBSUB_FILE;
+    const file = parsePubsubKey(readTextFile(path));
+    if (file) return { projectId: file.projectId, keyFilename: path };
+  }
+  pushConfigured() {
+    return !!this.pubsubConfig();
+  }
+  /** Store only the two OAuth fields; unrelated download metadata is dropped. */
+  importOAuthClient(text: string) {
+    const fields = parseOAuthClient(text);
+    if (!fields)
+      throw new GmailFailure(
+        "这不是有效的 OAuth 客户端 JSON，请选择从 Google Cloud 下载的 client_secret 文件",
+      );
+    this.store.setSecret(OAUTH_SECRET, JSON.stringify(fields));
+    this.error = undefined;
+    this.changed();
+    return true;
+  }
+  importPubsubKey(text: string) {
+    if (!parsePubsubKey(text))
+      throw new GmailFailure(
+        "这不是有效的服务账号密钥 JSON，请选择 Pub/Sub 读取服务账号的密钥文件",
+      );
+    this.store.setSecret(PUBSUB_SECRET, text);
+    return true;
+  }
   status(): GmailStatus {
     const active = this.active();
     return {
@@ -115,6 +203,8 @@ export class GoogleGmailService {
           ? { watchExpiresAt: new Date(account.watchExpiresAt).toISOString() }
           : {}),
       })),
+      oauthConfigured: this.oauthConfigured(),
+      pushConfigured: this.pushConfigured(),
     };
   }
   supportsPush() {
@@ -127,8 +217,7 @@ export class GoogleGmailService {
     this.onChange?.();
   }
   private clientFor(credentials: object): any {
-    const cfg = JSON.parse(readFileSync(OAUTH_FILE, "utf8"));
-    const installed = cfg.installed || cfg.web;
+    const installed = this.oauthConfig();
     const client = new google.auth.OAuth2(
       installed.client_id,
       installed.client_secret,
@@ -144,7 +233,13 @@ export class GoogleGmailService {
     if (existing) return existing;
     const token = parseJson(this.store.secret(googleTokenSecret(key)));
     if (!token) return;
-    const client = this.clientFor(token);
+    let client;
+    try {
+      client = this.clientFor(token);
+    } catch {
+      // Without an OAuth client the saved token cannot be used yet; keep it.
+      return;
+    }
     client.on("tokens", (tokens: object) =>
       this.store.setSecret(
         googleTokenSecret(key),
@@ -406,12 +501,12 @@ export class GoogleGmailService {
   }
   private async watch(email: string) {
     const account = this.accounts.get(normalizeGoogleEmail(email));
-    if (!account) return;
+    if (!account || !this.pubsubConfig()) return;
     try {
       const result = await account.gmail.users.watch({
         userId: "me",
         requestBody: {
-          topicName: `projects/${PROJECT}/topics/gmail-mailbox-events`,
+          topicName: `projects/${this.pubsubConfig()?.projectId ?? DEFAULT_PROJECT}/topics/gmail-mailbox-events`,
           labelIds: ["INBOX"],
         },
       });
@@ -445,7 +540,9 @@ export class GoogleGmailService {
   }
   private async startPull() {
     if (this.subscription) return;
-    this.pubsub = new PubSub({ projectId: PROJECT, keyFilename: PUBSUB_FILE });
+    const config = this.pubsubConfig();
+    if (!config) return;
+    this.pubsub = new PubSub(config as any);
     this.subscription = this.pubsub.subscription(SUBSCRIPTION);
     this.subscription.on("message", async (msg: any) => {
       let routed = false;
