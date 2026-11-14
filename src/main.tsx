@@ -351,6 +351,9 @@ function App() {
   const sendIds = chosen
     .filter((c) => c.status === "approved" && !c.blocked)
     .map((c) => c.id);
+  const cancelIds = chosen
+    .filter((c) => c.status === "queued")
+    .map((c) => c.id);
   // Queued or sending customers can only be removed after their mail is cancelled.
   const deletable = chosen.filter((c) => !inFlight(c.status));
   const deleteTargets = (customerDelete ?? [])
@@ -822,60 +825,83 @@ function App() {
                   <div className="selection-bar">
                     <span>已选 {selected.length} 项</span>
                     <div>
-                      {approveIds.length > 0 && (
-                        <button
-                          disabled={busy}
-                          onClick={() => void approve(approveIds)}
-                        >
-                          <CheckCheck size={15} />
-                          批准 {approveIds.length}
-                        </button>
-                      )}
-                      {sendIds.length > 0 && (
-                        <button
-                          disabled={busy}
-                          onClick={() => setModal("send")}
-                        >
-                          <Send size={14} />
-                          发送 {sendIds.length}
-                        </button>
-                      )}
-                      <button
-                        disabled={busy}
-                        onClick={() =>
-                          generate(
-                            chosen
-                              .filter(
-                                (c) =>
-                                  ![
-                                    "queued",
-                                    "sending",
-                                    "sent",
-                                    "uncertain",
-                                  ].includes(c.status),
+                      {page === "queue" ? (
+                        cancelIds.length > 0 && (
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              void run(
+                                () =>
+                                  api.command({
+                                    type: "cancel",
+                                    ids: cancelIds,
+                                  }),
+                                "已取消排队",
+                              ).then((ok) => ok && setSelected([]))
+                            }
+                          >
+                            <XCircle size={14} />
+                            取消排队 {cancelIds.length}
+                          </button>
+                        )
+                      ) : (
+                        <>
+                          {approveIds.length > 0 && (
+                            <button
+                              disabled={busy}
+                              onClick={() => void approve(approveIds)}
+                            >
+                              <CheckCheck size={15} />
+                              批准 {approveIds.length}
+                            </button>
+                          )}
+                          {sendIds.length > 0 && (
+                            <button
+                              disabled={busy}
+                              onClick={() => setModal("send")}
+                            >
+                              <Send size={14} />
+                              发送 {sendIds.length}
+                            </button>
+                          )}
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              generate(
+                                chosen
+                                  .filter(
+                                    (c) =>
+                                      ![
+                                        "queued",
+                                        "sending",
+                                        "sent",
+                                        "uncertain",
+                                      ].includes(c.status),
+                                  )
+                                  .map((c) => c.id),
                               )
-                              .map((c) => c.id),
-                          )
-                        }
-                      >
-                        <Sparkles size={14} />
-                        研究与写信
-                      </button>
-                      <button
-                        className="selection-delete"
-                        disabled={busy || !deletable.length}
-                        title={
-                          deletable.length < chosen.length
-                            ? "排队或发送中的客户不能删除，请先取消发送"
-                            : "批量删除客户"
-                        }
-                        onClick={() =>
-                          setCustomerDelete(deletable.map((c) => c.id))
-                        }
-                      >
-                        <Trash2 size={14} />
-                        删除 {deletable.length}
-                      </button>
+                            }
+                          >
+                            <Sparkles size={14} />
+                            研究与写信
+                          </button>
+                          <button
+                            className="selection-delete"
+                            disabled={busy || !deletable.length}
+                            title={
+                              deletable.length < chosen.length
+                                ? "排队或发送中的客户不能删除，请先取消发送"
+                                : "批量删除客户"
+                            }
+                            onClick={() =>
+                              setCustomerDelete(deletable.map((c) => c.id))
+                            }
+                          >
+                            <Trash2 size={14} />
+                            删除 {deletable.length}
+                          </button>
+                        </>
+                      )}
                       <button
                         className="icon-button"
                         aria-label="取消选择"
