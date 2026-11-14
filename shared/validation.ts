@@ -90,6 +90,7 @@ export const gmailActionSchema = z.object({
     "connect-codex",
     "connect-qq",
     "connect-google",
+    "connect-google-account",
   ]),
 });
 export const gmailMessageIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/);

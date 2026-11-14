@@ -16,7 +16,9 @@ export type GmailAction = {
     | "verify"
     | "connect-codex"
     | "connect-qq"
-    | "connect-google";
+    | "connect-google"
+    /** Same OAuth client, but sign in again so another mailbox can be chosen. */
+    | "connect-google-account";
 };
 export type MailboxSnapshot = {
   revision: number;

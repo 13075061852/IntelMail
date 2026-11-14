@@ -167,6 +167,17 @@ export function GmailConnect({
                 : "使用 Codex Gmail 插件连接"}
         </button>
       )}
+      {isGoogle && !pending && (
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy || !isDesktop}
+          title="重新授权，可换成另一个 Gmail 账号"
+          onClick={() => action("connect-google-account")}
+        >
+          {connected ? "切换 Google 账号" : "使用其他 Google 账号"}
+        </button>
+      )}
       {!status.connected && !provider && !pending && (
         <button
           type="button"

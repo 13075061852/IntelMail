@@ -484,6 +484,7 @@ else {
             "connect-codex",
             "connect-qq",
             "connect-google",
+            "connect-google-account",
             "disconnect",
           ].includes(action.type)
         )
@@ -496,13 +497,18 @@ else {
           });
           return codexGmail.connect();
         }
-        if (action.type === "connect-google") {
+        if (
+          action.type === "connect-google" ||
+          action.type === "connect-google-account"
+        ) {
           codexGmail.close();
           qqMail.disconnect();
+          const fresh = action.type === "connect-google-account";
+          if (fresh) await googleGmail.disconnect();
           store.mutate((s) => {
             s.settings.inboxProvider = "google-api";
           });
-          return googleGmail.connect();
+          return googleGmail.connect(fresh);
         }
         if (action.type === "connect-qq") {
           codexGmail.close();

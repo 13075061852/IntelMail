@@ -91,9 +91,15 @@ export class GoogleGmailService {
     });
     this.gmail = google.gmail({ version: "v1", auth: this.client });
   }
-  async connect() {
+  async connect(fresh = false) {
     this.error = undefined;
+    // A stored refresh token would silently reconnect the previous mailbox.
+    if (fresh) {
+      this.store.deleteSecret(TOKEN_SECRET);
+      this.store.deleteSecret(HISTORY_SECRET);
+    }
     this.loadClient();
+    if (fresh) this.client!.credentials = {};
     if (!this.client.credentials?.refresh_token) {
       const code = await new Promise<string>((resolve, reject) => {
         const server = createServer((req, res) => {
