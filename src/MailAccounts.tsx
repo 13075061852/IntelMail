@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Mail, Plus, ArrowLeft, Check } from "lucide-react";
+import { Mail, Plus, ArrowLeft } from "lucide-react";
 import type { MailAccount, Settings } from "../shared/domain";
 import { mailAccount, savedMailAccounts } from "../shared/mail-accounts";
 import { GmailConnect } from "./Gmail";
@@ -132,41 +132,40 @@ export function MailAccounts({
       </div>
       {kind === "google" ? (
         <div className="mail-type-content">
-          <GmailConnect provider="google" embedded />
-          <div className="google-sending">
-            {settings.mailTransport === "google-api" ? (
-              <span className="google-sending-state">
-                <Check size={14} />
-                当前用 Google 账号收发邮件
-              </span>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="button"
-                  disabled={locked}
-                  onClick={async () => {
-                    setMessage("");
-                    setPending(true);
-                    try {
-                      await save(
-                        { ...settings, mailTransport: "google-api" },
-                        undefined,
-                        undefined,
-                      );
-                    } finally {
-                      setPending(false);
-                    }
-                  }}
-                >
+          <GmailConnect
+            provider="google"
+            embedded
+            extra={
+              <div className="google-sending">
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={settings.mailTransport === "google-api"}
+                    disabled={locked || pending}
+                    onChange={async (e) => {
+                      const on = e.target.checked;
+                      setMessage("");
+                      setPending(true);
+                      try {
+                        await save(
+                          {
+                            ...settings,
+                            mailTransport: on ? "google-api" : "smtp",
+                          },
+                          undefined,
+                          undefined,
+                        );
+                      } finally {
+                        setPending(false);
+                      }
+                    }}
+                  />
                   用 Google 账号收发邮件
-                </button>
-                <span className="google-sending-hint">
-                  切换后发送中心会用当前选中的 Google 账号发信。
-                </span>
-              </>
-            )}
-          </div>
+                </label>
+              </div>
+            }
+          />
         </div>
       ) : kind === "codex" ? (
         <div className="mail-type-content">

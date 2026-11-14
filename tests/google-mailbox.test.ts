@@ -6,6 +6,7 @@ import {
   googleTokenSecret,
   parseGoogleAccounts,
   parseGooglePush,
+  showGoogleAccountList,
 } from "../shared/google-mailbox.js";
 
 test("each mailbox gets its own secret row", () => {
@@ -50,4 +51,12 @@ test("push notifications are routed by the mailbox they name", () => {
   );
   assert.equal(parseGooglePush(btoa("{}")), undefined);
   assert.equal(parseGooglePush("garbage"), undefined);
+});
+
+test("one connected mailbox is not repeated as a list row", () => {
+  assert.equal(showGoogleAccountList(1, true), false);
+  assert.equal(showGoogleAccountList(2, true), true);
+  // Saved but not active: the row is the only place the address appears.
+  assert.equal(showGoogleAccountList(1, false), true);
+  assert.equal(showGoogleAccountList(0, false), false);
 });

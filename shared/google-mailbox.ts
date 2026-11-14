@@ -73,3 +73,8 @@ export function parseGooglePush(
         : undefined;
   return { email, ...(historyId ? { historyId } : {}) };
 }
+
+/** The active mailbox is already named in the card header, so one row is noise. */
+export function showGoogleAccountList(count: number, connected: boolean) {
+  return count > (connected ? 1 : 0);
+}

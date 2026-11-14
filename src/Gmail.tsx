@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { showGoogleAccountList } from "../shared/google-mailbox";
 import {
   Mail,
   MailOpen,
@@ -97,9 +98,11 @@ export function useMailbox() {
 export function GmailConnect({
   provider,
   embedded = false,
+  extra,
 }: {
   provider?: "qq" | "codex" | "google";
   embedded?: boolean;
+  extra?: ReactNode;
 } = {}) {
   const { status, error: loadError } = useGmail();
   const [busy, setBusy] = useState(false),
@@ -178,17 +181,6 @@ export function GmailConnect({
               : "使用 Codex Gmail 插件连接"}
         </button>
       )}
-      {isGoogle && !pending && googleAccounts.length > 0 && (
-        <button
-          type="button"
-          className="text-button"
-          disabled={busy || !isDesktop}
-          title="重新连接已保存的 Google 账号，重新订阅收件箱推送"
-          onClick={() => action("connect-google")}
-        >
-          重新连接已保存账号
-        </button>
-      )}
       {!status.connected && !provider && !pending && (
         <button
           type="button"
@@ -244,42 +236,44 @@ export function GmailConnect({
       {message || status.error || loadError}
     </div>
   );
-  const accountList = isGoogle && googleAccounts.length > 0 && (
-    <ul className="google-accounts" aria-label="已连接的 Google 账号">
-      {googleAccounts.map((account) => (
-        <li
-          key={account.email}
-          className={account.active ? "active" : ""}
-          aria-current={account.active ? "true" : undefined}
-        >
-          <Mail size={14} aria-hidden="true" />
-          <span className="google-account-email" title={account.email}>
-            {account.email}
-          </span>
-          {account.active ? (
-            <span className="google-account-tag">使用中</span>
-          ) : (
+  // A single connected mailbox is already named in the card header.
+  const accountList = isGoogle &&
+    showGoogleAccountList(googleAccounts.length, connected) && (
+      <ul className="google-accounts" aria-label="已连接的 Google 账号">
+        {googleAccounts.map((account) => (
+          <li
+            key={account.email}
+            className={account.active ? "active" : ""}
+            aria-current={account.active ? "true" : undefined}
+          >
+            <Mail size={14} aria-hidden="true" />
+            <span className="google-account-email" title={account.email}>
+              {account.email}
+            </span>
+            {account.active ? (
+              <span className="google-account-tag">使用中</span>
+            ) : (
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy}
+                onClick={() => action("switch-google-account", account.email)}
+              >
+                切换
+              </button>
+            )}
             <button
               type="button"
               className="text-button"
               disabled={busy}
-              onClick={() => action("switch-google-account", account.email)}
+              onClick={() => action("disconnect-google-account", account.email)}
             >
-              切换
+              断开
             </button>
-          )}
-          <button
-            type="button"
-            className="text-button"
-            disabled={busy}
-            onClick={() => action("disconnect-google-account", account.email)}
-          >
-            断开
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
+          </li>
+        ))}
+      </ul>
+    );
   if (embedded)
     return (
       <section className={`gmail-card ${connected ? "connected" : "offline"}`}>
@@ -292,7 +286,6 @@ export function GmailConnect({
               <strong>
                 {connected && status.email ? status.email : providerName}
               </strong>
-              <span>{connected ? providerName : "尚未连接"}</span>
             </div>
           </div>
           {connected ? (
@@ -302,6 +295,7 @@ export function GmailConnect({
           )}
         </div>
         {accountList}
+        {extra}
         {connected && <div className="gmail-card-footer">{actions}</div>}
         {notice}
       </section>
