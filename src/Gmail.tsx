@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { showGoogleAccountList } from "../shared/google-mailbox";
 import {
   Mail,
   MailOpen,
@@ -107,18 +106,31 @@ export function GmailConnect({
   const { status, error: loadError } = useGmail();
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
+  const [confirm, setConfirm] = useState<
+    | { type: GmailAction["type"]; email?: string; title: string; body: string }
+    | undefined
+  >();
   async function action(type: GmailAction["type"], email?: string) {
-    if (
-      type === "disconnect-google-account" &&
-      email &&
-      !window.confirm(`断开 ${email}？本地保存的授权会被删除。`)
-    )
+    if (type === "disconnect-google-account" && email) {
+      setConfirm({
+        type,
+        email,
+        title: "断开 Google 账号",
+        body: `断开 ${email}？本地保存的授权会被删除。`,
+      });
       return;
-    if (
-      type === "disconnect" &&
-      !window.confirm("断开后将暂停发送队列，不会删除邮箱中的邮件。")
-    )
+    }
+    if (type === "disconnect") {
+      setConfirm({
+        type,
+        title: "断开邮箱",
+        body: "断开后将暂停发送队列，不会删除邮箱中的邮件。",
+      });
       return;
+    }
+    await performAction(type, email);
+  }
+  async function performAction(type: GmailAction["type"], email?: string) {
     setBusy(true);
     setMessage("");
     try {
@@ -152,6 +164,39 @@ export function GmailConnect({
       ? "QQ 邮箱"
       : "Codex Gmail";
   const googleAccounts = isGoogle ? (status.googleAccounts ?? []) : [];
+  const notice = (message || status.error || loadError) && (
+    <div className="mail-test-status" role="status">
+      {message || status.error || loadError}
+    </div>
+  );
+  const confirmDialog = confirm && (
+    <Dialog title={confirm.title} close={() => setConfirm(undefined)}>
+      <div className="dialog-body">
+        <p>{confirm.body}</p>
+      </div>
+      <footer className="dialog-actions">
+        <button
+          type="button"
+          className="button"
+          onClick={() => setConfirm(undefined)}
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          className="button danger"
+          disabled={busy}
+          onClick={() => {
+            const next = confirm;
+            setConfirm(undefined);
+            void performAction(next.type, next.email);
+          }}
+        >
+          断开
+        </button>
+      </footer>
+    </Dialog>
+  );
   const actions = (
     <div className="gmail-actions">
       {!pending && isGoogle && (
@@ -231,48 +276,111 @@ export function GmailConnect({
       )}
     </div>
   );
-  const notice = (message || status.error || loadError) && (
-    <div className="mail-test-status" role="status">
-      {message || status.error || loadError}
+  const googleCards = isGoogle && (
+    <div className="google-account-stack" aria-label="Google 邮箱账号">
+      {googleAccounts.map((account) => (
+        <article
+          key={account.email}
+          className={`gmail-card google-account-card ${account.active ? "connected" : "offline"}`}
+        >
+          <div className="gmail-card-head">
+            <div className="gmail-card-identity">
+              <span className="gmail-card-icon" aria-hidden="true">
+                <Mail size={16} />
+              </span>
+              <div className="gmail-card-text">
+                <strong>{account.email}</strong>
+              </div>
+            </div>
+            {account.active ? (
+              <span className="gmail-card-badge">当前账号</span>
+            ) : (
+              <span className="gmail-card-badge inactive">已保存</span>
+            )}
+          </div>
+          <div className="gmail-card-footer google-account-actions">
+            {account.active ? (
+              <>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={busy}
+                  onClick={() => action("verify")}
+                >
+                  测试连接
+                </button>
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() =>
+                    action("disconnect-google-account", account.email)
+                  }
+                >
+                  断开账号
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="button primary"
+                  disabled={busy}
+                  onClick={() => action("switch-google-account", account.email)}
+                >
+                  切换到此账号
+                </button>
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() =>
+                    action("disconnect-google-account", account.email)
+                  }
+                >
+                  断开账号
+                </button>
+              </>
+            )}
+          </div>
+          {account.active && extra}
+        </article>
+      ))}
+      <div className="google-account-add">
+        <button
+          type="button"
+          className="button primary"
+          disabled={busy || !isDesktop}
+          onClick={() => action("connect-google-account")}
+        >
+          <Plus size={14} /> 添加 Google 账号
+        </button>
+      </div>
     </div>
   );
-  // A single connected mailbox is already named in the card header.
-  const accountList = isGoogle &&
-    showGoogleAccountList(googleAccounts.length, connected) && (
-      <ul className="google-accounts" aria-label="已连接的 Google 账号">
-        {googleAccounts.map((account) => (
-          <li
-            key={account.email}
-            className={account.active ? "active" : ""}
-            aria-current={account.active ? "true" : undefined}
-          >
-            <Mail size={14} aria-hidden="true" />
-            <span className="google-account-email" title={account.email}>
-              {account.email}
-            </span>
-            {account.active ? (
-              <span className="google-account-tag">使用中</span>
-            ) : (
-              <button
-                type="button"
-                className="text-button"
-                disabled={busy}
-                onClick={() => action("switch-google-account", account.email)}
-              >
-                切换
-              </button>
-            )}
-            <button
-              type="button"
-              className="text-button"
-              disabled={busy}
-              onClick={() => action("disconnect-google-account", account.email)}
-            >
-              断开
-            </button>
-          </li>
-        ))}
-      </ul>
+  if (embedded && isGoogle)
+    return (
+      <section className="google-account-panel">
+        {googleCards}
+        {!googleAccounts.length && (
+          <div className="gmail-card offline google-empty-card">
+            <div className="gmail-card-head">
+              <div className="gmail-card-identity">
+                <span className="gmail-card-icon">
+                  <Mail size={16} />
+                </span>
+                <div className="gmail-card-text">
+                  <strong>Google Gmail</strong>
+                  <span>还没有连接账号</span>
+                </div>
+              </div>
+              {actions}
+            </div>
+          </div>
+        )}
+        {notice}
+        {confirmDialog}
+      </section>
     );
   if (embedded)
     return (
@@ -294,10 +402,9 @@ export function GmailConnect({
             actions
           )}
         </div>
-        {accountList}
-        {extra}
         {connected && <div className="gmail-card-footer">{actions}</div>}
         {notice}
+        {confirmDialog}
       </section>
     );
   return (
@@ -323,9 +430,10 @@ export function GmailConnect({
           <span>{status.email}</span>
         </p>
       )}
-      {accountList}
-      {actions}
+      {isGoogle ? googleCards : null}
+      {!isGoogle && actions}
       {notice}
+      {confirmDialog}
       {!isDesktop && (
         <p className="gmail-hint">
           浏览器预览不会读取真实邮箱，请打开 IntelMail 桌面端。
