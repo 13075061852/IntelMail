@@ -7,7 +7,7 @@ export const importRowsSchema = z
   .max(10000);
 const ids = z.array(z.string().max(100)).min(1).max(1000);
 export const settingsSchema = z.object({
-  mailTransport: z.enum(["smtp", "codex-gmail"]).optional(),
+  mailTransport: z.enum(["smtp", "codex-gmail", "google-api"]).optional(),
   inboxProvider: z.enum(["codex-gmail", "qq-imap", "google-api"]).optional(),
   provider: z
     .string()

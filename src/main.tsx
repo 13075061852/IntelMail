@@ -293,7 +293,8 @@ function App() {
   const all = state.customers;
   const reviewCount = all.filter((c) => c.status === "review").length;
   const senderAccount =
-    state.settings.mailTransport === "codex-gmail"
+    state.settings.mailTransport === "codex-gmail" ||
+    state.settings.mailTransport === "google-api"
       ? mailbox.account || ""
       : state.settings.smtpUser || "";
   const base =
@@ -1026,7 +1027,8 @@ function App() {
                         customer={active}
                         company={state.company}
                         senderEmail={
-                          state.settings.mailTransport === "codex-gmail"
+                          state.settings.mailTransport === "codex-gmail" ||
+                          state.settings.mailTransport === "google-api"
                             ? mailbox.account || ""
                             : state.settings.smtpUser
                         }

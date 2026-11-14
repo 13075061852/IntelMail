@@ -8,6 +8,7 @@ import { latest, log } from "../shared/domain.js";
 import type { Store } from "./store.js";
 import { GmailFailure, type GmailMail } from "./mail-types.js";
 import type { CodexGmailService } from "./codex-gmail.js";
+import type { GoogleGmailService } from "./google-gmail.js";
 import { validateReadyDraft } from "./mail-drafts.js";
 import {
   BUSINESS_CARD_CID,
@@ -27,6 +28,7 @@ export class Mailer {
     private store: Store,
     private resolveProxy: SystemProxyResolver,
     private codexGmail?: CodexGmailService,
+    private googleGmail?: GoogleGmailService,
   ) {
     const last = store.get().audit.find((a) => a.action === "提交发送");
     if (last)
@@ -61,6 +63,21 @@ export class Mailer {
     s = this.store.get().settings,
     mode: "send" | "test" = "send",
   ) {
+    if (s.mailTransport === "google-api") {
+      const google = this.googleGmail;
+      const email = google?.status().email;
+      if (!google || !email || !google.status().connected)
+        throw new Error("请先连接 Google 邮箱");
+      return {
+        transport: {
+          verify: () => google.verify(),
+          sendMail: (mail: GmailMail) => google.send(mail),
+          close: () => {},
+        },
+        from: email,
+        route: { kind: "direct" as const, label: "Google Gmail API" },
+      };
+    }
     if (s.mailTransport === "codex-gmail") {
       const gmail = this.codexGmail;
       const email = gmail?.status().email;
@@ -132,18 +149,30 @@ export class Mailer {
     const initial = this.store.get();
     const gmail = this.codexGmail;
     const codexIdentity = gmail?.status();
+    const googleIdentity =
+      initial.settings.mailTransport === "google-api"
+        ? this.googleGmail?.status()
+        : undefined;
     const useCodex =
+      !googleIdentity &&
       !!codexIdentity?.connected &&
       !!codexIdentity.email &&
       (initial.settings.mailTransport === "codex-gmail" ||
         !initial.settings.smtpUser);
     const identity = useCodex
       ? codexIdentity
-      : {
-          connected: !!initial.settings.smtpUser && !!this.store.secret("smtp"),
-          email: initial.settings.smtpUser,
-          connectionRevision: undefined,
-        };
+      : googleIdentity
+        ? {
+            connected: googleIdentity.connected && !!googleIdentity.email,
+            email: googleIdentity.email,
+            connectionRevision: googleIdentity.connectionRevision,
+          }
+        : {
+            connected:
+              !!initial.settings.smtpUser && !!this.store.secret("smtp"),
+            email: initial.settings.smtpUser,
+            connectionRevision: undefined,
+          };
     if (!identity?.connected || !identity.email)
       throw new Error("请先连接邮箱");
     if (initial.demo) throw new Error("请退出示例工作区后再发送真实邮件");
@@ -190,7 +219,7 @@ export class Mailer {
         JSON.stringify(current.settings) !== JSON.stringify(initial.settings) ||
         !status?.connected ||
         status.email !== draft.account ||
-        (useCodex &&
+        ((useCodex || !!googleIdentity) &&
           status.connectionRevision !== identity.connectionRevision) ||
         !row ||
         row.version !== version ||

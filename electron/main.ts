@@ -242,7 +242,7 @@ else {
           setTimeout(() => void restoreMailbox(attempt + 1), delay);
         }
       };
-      mailer = new Mailer(store, resolveSystemProxy, codexGmail);
+      mailer = new Mailer(store, resolveSystemProxy, codexGmail, googleGmail);
       mailer.start();
       mailDrafts = new MailDrafts(store, mailboxSource, (id) =>
         mailbox.peek(id),
@@ -355,12 +355,23 @@ else {
           !codexGmail.status().connected
         )
           throw new Error("请先连接 Gmail");
+        if (
+          c.type === "queue" &&
+          store.get().settings.mailTransport === "google-api" &&
+          !googleGmail.status().connected
+        )
+          throw new Error("请先连接 Google 邮箱");
         if (c.type === "settings") {
           if (
             c.settings.mailTransport === "codex-gmail" &&
             !codexGmail.status().connected
           )
             throw new Error("请先连接 Gmail");
+          if (
+            c.settings.mailTransport === "google-api" &&
+            !googleGmail.status().connected
+          )
+            throw new Error("请先连接 Google 邮箱");
           if (c.apiKey) throw new Error("请通过“登录配置”保存 API Key");
           const currentSettings = store.get().settings;
           if (
@@ -385,7 +396,9 @@ else {
           const sender =
             next.settings.mailTransport === "codex-gmail"
               ? codexGmail.status().email
-              : next.settings.smtpUser;
+              : next.settings.mailTransport === "google-api"
+                ? googleGmail.status().email
+                : next.settings.smtpUser;
           for (const customer of next.customers)
             if (c.ids.includes(customer.id) && customer.status === "queued")
               customer.senderAccount = sender;
@@ -420,10 +433,14 @@ else {
             qqMail.disconnect();
             if (next.settings.mailTransport !== "codex-gmail")
               codexGmail.close();
+            if (next.settings.mailTransport !== "google-api")
+              void googleGmail.close();
             next.settings.inboxProvider =
               next.settings.mailTransport === "codex-gmail"
                 ? "codex-gmail"
-                : undefined;
+                : next.settings.mailTransport === "google-api"
+                  ? "google-api"
+                  : undefined;
             next.queuePaused = true;
           }
         }

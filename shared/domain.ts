@@ -97,7 +97,7 @@ export type MailAccount = {
 };
 export type Settings = {
   mailAccounts?: MailAccount[];
-  mailTransport?: "smtp" | "codex-gmail";
+  mailTransport?: "smtp" | "codex-gmail" | "google-api";
   inboxProvider?: "codex-gmail" | "qq-imap" | "google-api";
   provider: string;
   model: string;
@@ -270,6 +270,7 @@ export function queueable(state: AppState, c: Customer, d?: Draft) {
   const s = state.settings;
   return (
     s.mailTransport === "codex-gmail" ||
+    s.mailTransport === "google-api" ||
     (!!s.smtpHost && !!s.smtpUser && !!s.smtpPasswordSet)
   );
 }

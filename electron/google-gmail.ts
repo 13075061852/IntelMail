@@ -6,6 +6,8 @@ import { google, type gmail_v1 } from "googleapis";
 import { PubSub } from "@google-cloud/pubsub";
 import type { Store } from "./store.js";
 import { log } from "../shared/domain.js";
+import { GmailFailure, type GmailMail } from "./mail-types.js";
+import { encodeGmailMessage } from "./google-send.js";
 import type { GmailStatus, InboxMessage } from "../shared/gmail.js";
 import {
   GOOGLE_ACCOUNTS_SECRET,
@@ -596,6 +598,29 @@ export class GoogleGmailService {
   async setUnreadMany(ids: string[], unread: boolean) {
     for (const id of ids) await this.setUnread(id, unread);
     return { ids, unread };
+  }
+  /** Send through the active mailbox, using the Gmail API message endpoint. */
+  async send(mail: GmailMail) {
+    const account = this.active();
+    if (!account) throw new Error("请先连接 Google 邮箱");
+    if (normalizeGoogleEmail(mail.from) !== account.email || !this.connected)
+      throw new GmailFailure(
+        `发件账号与当前 Google 账号不一致（${account.email}），请先在设置中切换`,
+        401,
+      );
+    const raw = await encodeGmailMessage(mail);
+    const result = await account.gmail.users.messages.send({
+      userId: "me",
+      requestBody: { raw },
+    });
+    if (typeof result.data.id !== "string" || !result.data.id)
+      throw new GmailFailure(
+        "Gmail 未确认发送结果，请核查已发送文件夹，勿直接重试",
+      );
+    return {
+      id: result.data.id,
+      threadId: result.data.threadId ?? undefined,
+    };
   }
   /** Sign out one mailbox; without an address the active mailbox is dropped. */
   async disconnect(email?: string) {
