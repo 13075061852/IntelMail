@@ -8,4 +8,18 @@ release/
 .DS_Store
 release-pack/
 output/installers/
+output/imagegen/
+output/design/
+tmp/
+coverage/
+*.tsbuildinfo
 
+
+# Local business backups, credentials and signing keys
+backups/
+output/backups/
+credentials/
+client_secret_*.json
+*service-account*.json
+*.pfx
+*.p12

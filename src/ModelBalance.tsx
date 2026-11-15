@@ -13,6 +13,8 @@ export function ModelBalance({
   providerId: string;
   accountId: string;
 }) {
+  const isCodex = providerId === "openai-codex";
+  const resource = isCodex ? "额度" : "余额";
   const [value, setValue] = useState<ProviderBalance>();
   const [pending, setPending] = useState(true);
   const [refresh, setRefresh] = useState(0);
@@ -31,7 +33,7 @@ export function ModelBalance({
                 providerId,
                 accountId,
                 status: "error",
-                message: "账号已变化，请刷新余额",
+                message: `账号已变化，请刷新${resource}`,
                 checkedAt: Date.now(),
               }
             : result,
@@ -43,7 +45,7 @@ export function ModelBalance({
             providerId,
             accountId,
             status: "error",
-            message: "余额查询失败，请稍后刷新",
+            message: `${resource}查询失败，请稍后刷新`,
             checkedAt: Date.now(),
           });
       })
@@ -53,27 +55,46 @@ export function ModelBalance({
     return () => {
       live = false;
     };
-  }, [providerId, accountId, refresh]);
+  }, [providerId, accountId, refresh, resource]);
   const supported = value?.status === "ok" || value?.status === "error";
   return (
     <span
       className={`model-balance ${value?.status === "error" ? "balance-error" : ""}`}
+      aria-live="polite"
     >
       {pending ? (
         <span className="model-balance-loading" role="status">
           <Loader2 size={12} className="spin" />
-          余额查询中…
+          {resource}查询中…
         </span>
       ) : (
         <span
           className="model-balance-value"
           title={
             value?.status === "ok"
-              ? `厂商返回余额 · ${new Date(value.checkedAt).toLocaleString()}`
+              ? [
+                  ...(value.quota?.windows.map((window) =>
+                    window.resetsAt
+                      ? `${window.label}重置：${new Date(window.resetsAt).toLocaleString()}`
+                      : `${window.label}重置时间暂不可用`,
+                  ) ?? []),
+                  `更新于 ${new Date(value.checkedAt).toLocaleString()}`,
+                ].join("\n")
               : undefined
           }
         >
-          {value?.status === "ok" ? (
+          {value?.status === "ok" && value.quota ? (
+            [
+              ...value.quota.windows.map(
+                (window) => `${window.label}剩余 ${window.remainingPercent}%`,
+              ),
+              ...(value.quota.unlimitedCredits
+                ? ["积分不限量"]
+                : value.quota.credits !== undefined
+                  ? [`积分 ${value.quota.credits}`]
+                  : []),
+            ].join(" · ")
+          ) : value?.status === "ok" ? (
             <>
               余额{" "}
               {value.amounts
@@ -89,8 +110,8 @@ export function ModelBalance({
         <button
           type="button"
           className="icon-button model-balance-refresh"
-          aria-label="刷新厂商余额"
-          title="刷新余额"
+          aria-label={`刷新厂商${resource}`}
+          title={`刷新${resource}`}
           onClick={() => setRefresh((n) => n + 1)}
         >
           <RefreshCw size={12} />

@@ -42,6 +42,25 @@ function withSignature(body: string, signature: string) {
 }
 export class Composer {
   private running = false;
+  private stopPending = false;
+  private cancelAll = false;
+  private canceledIds = new Set<string>();
+  private activeAborts = new Map<string, () => void>();
+  control(action: "stop-pending" | "cancel", customerId?: string) {
+    if (customerId) {
+      this.canceledIds.add(customerId);
+      this.activeAborts.get(customerId)?.();
+    } else {
+      this.stopPending = true;
+      if (action === "cancel") {
+        this.cancelAll = true;
+        for (const abort of this.activeAborts.values()) abort();
+      }
+    }
+  }
+  isRunning() {
+    return this.running;
+  }
   private tracker = new GenerationTracker((p) =>
     this.dependencies.onProgress?.(p),
   );
@@ -449,6 +468,9 @@ export class Composer {
   }
   async generate(ids: string[]) {
     if (this.running) throw new Error("已有生成任务正在运行");
+    this.stopPending = false;
+    this.cancelAll = false;
+    this.canceledIds.clear();
     const state = this.store.get();
     if (state.demo)
       throw new Error("示例空间不调用在线模型，请使用真实客户工作区");
@@ -521,9 +543,15 @@ export class Composer {
             );
             return;
           }
+          const controller = new AbortController();
+          this.activeAborts.set(id, () =>
+            controller.abort(new Error("任务已取消")),
+          );
           const originalVersion = latest(customer)?.version;
           const startedAt = Date.now();
           try {
+            if (this.cancelAll || this.canceledIds.has(id))
+              throw new Error("任务已取消");
             this.store.mutate((s) => {
               const current = s.customers.find((c) => c.id === id);
               if (current) current.error = undefined;
@@ -535,9 +563,14 @@ export class Composer {
             );
             const evidence = await (
               this.dependencies.collectResearch ?? collectCustomerResearch
-            )(customer, undefined, (message) =>
-              this.tracker.update("fetching", message, id),
+            )(
+              customer,
+              undefined,
+              (message) => this.tracker.update("fetching", message, id),
+              controller.signal,
             );
+            if (this.cancelAll || this.canceledIds.has(id))
+              throw new Error("任务已取消");
             const sources = evidence.sources;
             this.tracker.update(
               "drafting",
@@ -559,9 +592,15 @@ export class Composer {
               }),
               resourceLoader: loader,
             });
+            this.activeAborts.set(id, () => {
+              controller.abort(new Error("任务已取消"));
+              void session.abort();
+            });
             let timer: ReturnType<typeof setTimeout> | undefined;
             let timedOut = false;
             try {
+              if (this.cancelAll || this.canceledIds.has(id))
+                throw new Error("任务已取消");
               timer = setTimeout(() => {
                 timedOut = true;
                 void session.abort();
@@ -601,6 +640,8 @@ export class Composer {
                   session.getLastAssistantText() ?? "",
                 );
               }
+              if (this.cancelAll || this.canceledIds.has(id))
+                throw new Error("任务已取消");
               this.store.mutate((s) => {
                 const c = s.customers.find((c) => c.id === id);
                 if (
@@ -609,7 +650,10 @@ export class Composer {
                   ["queued", "sending", "sent", "uncertain"].includes(
                     c.status,
                   ) ||
-                  latest(c)?.version !== originalVersion
+                  latest(c)?.version !== originalVersion ||
+                  c.email !== customer.email ||
+                  c.name !== customer.name ||
+                  c.website !== customer.website
                 )
                   throw new Error("客户或邮件版本已变化，本次生成未覆盖原内容");
                 // The report is the AI analysis only: fetch caveats stay in data.
@@ -651,12 +695,15 @@ export class Composer {
               });
             } catch (e) {
               // A silent abort is the slowest failure mode; name the reason.
+              if (this.cancelAll || this.canceledIds.has(id))
+                throw new Error("任务已取消");
               if (timedOut)
                 throw new Error(
                   "AI 3 分钟内没有返回结果，已中断本次生成，请重试或换用更快的模型",
                 );
               throw e;
             } finally {
+              this.activeAborts.delete(id);
               clearTimeout(timer);
               session.dispose();
             }
@@ -667,6 +714,7 @@ export class Composer {
               id,
             );
           } catch (e) {
+            this.activeAborts.delete(id);
             failures++;
             this.tracker.result(
               false,
@@ -687,7 +735,7 @@ export class Composer {
         let cursor = 0;
         let fatal: unknown;
         const worker = async () => {
-          while (!fatal) {
+          while (!fatal && !this.stopPending) {
             const index = cursor++;
             if (index >= uniqueIds.length) return;
             try {
@@ -705,6 +753,10 @@ export class Composer {
           ),
         );
         if (fatal) throw fatal;
+        if (this.stopPending) {
+          this.tracker.finish("任务已停止，已完成结果保留");
+          return;
+        }
         if (failures)
           throw new Error(`${failures} 位客户未完成，请查看客户详情`);
         this.tracker.finish();

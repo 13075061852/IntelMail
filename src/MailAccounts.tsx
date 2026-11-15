@@ -3,10 +3,18 @@ import { Mail, Plus, ArrowLeft } from "lucide-react";
 import type { MailAccount, Settings } from "../shared/domain";
 import { mailAccount, savedMailAccounts } from "../shared/mail-accounts";
 import { GmailConnect } from "./Gmail";
+import { MailAccountRow } from "./MailAccountRow";
 import { api } from "./bridge";
 import "./mail-accounts.css";
 
 type Kind = "qq" | "codex" | "google" | "smtp" | "fastmail";
+const providerIcons = {
+  qq: new URL("./assets/mail-providers/qq-mail.png", import.meta.url).href,
+  fastmail: new URL("./assets/mail-providers/fastmail.svg", import.meta.url)
+    .href,
+  codex: new URL("./assets/mail-providers/openai.svg", import.meta.url).href,
+  google: new URL("./assets/mail-providers/gmail.png", import.meta.url).href,
+};
 export function MailAccounts({
   settings,
   save,
@@ -145,17 +153,25 @@ export function MailAccounts({
               setMessage("");
             }}
           >
-            {label}
+            <img
+              className="mail-provider-mark"
+              src={providerIcons[id]}
+              alt=""
+              width={26}
+              height={26}
+              draggable={false}
+            />
+            <span>{label}</span>
           </button>
         ))}
       </div>
       {kind === "google" ? (
         <div className="mail-type-content">
-          <GmailConnect provider="google" embedded />
+          <GmailConnect key="google" provider="google" embedded />
         </div>
       ) : kind === "codex" ? (
         <div className="mail-type-content">
-          <GmailConnect provider="codex" embedded />
+          <GmailConnect key="codex" provider="codex" embedded />
         </div>
       ) : editor ? (
         <div
@@ -340,71 +356,58 @@ export function MailAccounts({
         <div className="mail-account-list">
           {accounts.length ? (
             accounts.map((account) => (
-              <div className="gmail-card mail-account-row" key={account.id}>
-                <div className="gmail-card-head">
-                  <div className="gmail-card-identity">
-                    <span className="gmail-card-icon" aria-hidden="true">
-                      <Mail size={16} />
-                    </span>
-                    <div className="gmail-card-text">
-                      <strong>{account.smtpUser}</strong>
-                      <span>
-                        {account.smtpHost === "smtp.fastmail.com"
-                          ? "Fastmail"
-                          : account.kind === "qq"
-                            ? "QQ 邮箱"
-                            : "SMTP"}
-                      </span>
-                    </div>
-                  </div>
-                  {account.id === activeId && (
-                    <span className="gmail-card-badge">当前使用</span>
-                  )}
-                </div>
-                <div className="gmail-card-footer">
-                  <div className="gmail-actions">
-                    {account.id === activeId ? (
-                      <button
-                        type="button"
-                        className="button"
-                        disabled={locked}
-                        onClick={() => void test()}
-                      >
-                        测试连接
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="button"
-                        disabled={locked}
-                        onClick={() => void activate(account)}
-                      >
-                        切换使用
-                      </button>
-                    )}
+              <MailAccountRow
+                key={account.id}
+                name={account.smtpUser}
+                status={account.id === activeId ? "当前账号" : "已保存"}
+                active={account.id === activeId}
+              >
+                <div className="gmail-actions">
+                  {account.id === activeId ? (
                     <button
                       type="button"
-                      className="text-button"
+                      className="button"
                       disabled={locked}
-                      onClick={() => edit(account)}
+                      onClick={() => void test()}
                     >
-                      编辑
+                      测试连接
                     </button>
-                  </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={locked}
+                      onClick={() => void activate(account)}
+                    >
+                      切换使用
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={locked}
+                    onClick={() => edit(account)}
+                  >
+                    编辑
+                  </button>
                 </div>
-              </div>
+              </MailAccountRow>
             ))
           ) : (
-            <div className="mail-accounts-empty">
+            <MailAccountRow
+              name={kind === "fastmail" ? "Fastmail" : "QQ 邮箱"}
+              status="未连接"
+            >
               <button
-                className="button"
+                className="button primary"
                 type="button"
                 disabled={locked}
                 onClick={() => edit()}
               >
-                添加第一个账户
+                <Plus size={14} />
+                添加账户
               </button>
-            </div>
+            </MailAccountRow>
           )}
         </div>
       )}

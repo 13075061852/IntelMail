@@ -924,22 +924,24 @@ try {
     await expect(page.locator(".mail-account-editor")).toHaveCount(0);
     await expect(
       page
-        .locator(".mail-account-row")
+        .locator(".mail-account-list .mail-connection-row")
         .filter({ hasText: address })
-        .getByText("当前使用", { exact: true }),
+        .getByText("当前账号", { exact: true }),
     ).toBeVisible();
   }
-  await expect(page.locator(".mail-account-row")).toHaveCount(2);
+  await expect(
+    page.locator(".mail-account-list .mail-connection-row"),
+  ).toHaveCount(2);
   await page
-    .locator(".mail-account-row")
+    .locator(".mail-account-list .mail-connection-row")
     .filter({ hasText: "alice@example.com" })
     .getByRole("button", { name: "切换使用", exact: true })
     .click();
   await expect(
     page
-      .locator(".mail-account-row")
+      .locator(".mail-account-list .mail-connection-row")
       .filter({ hasText: "alice@example.com" })
-      .getByText("当前使用", { exact: true }),
+      .getByText("当前账号", { exact: true }),
   ).toBeVisible();
   const accountsState = await page.evaluate(() =>
     (window as any).intelmail.getState(),
@@ -951,7 +953,7 @@ try {
   )
     throw new Error("Account isolation failed");
   await page
-    .locator(".mail-account-row")
+    .locator(".mail-account-list .mail-connection-row")
     .filter({ hasText: "alice@example.com" })
     .getByRole("button", { name: "编辑", exact: true })
     .click();
@@ -960,7 +962,9 @@ try {
   );
   await page.getByRole("button", { name: "返回账户列表", exact: true }).click();
   await page.getByRole("tab", { name: "Codex Gmail", exact: true }).click();
-  await expect(page.locator(".mail-account-row")).toHaveCount(0);
+  await expect(
+    page.locator(".mail-account-list .mail-connection-row"),
+  ).toHaveCount(0);
   if (process.env.INTELMAIL_SETTINGS_SCREENSHOT) {
     await page.screenshot({ path: process.env.INTELMAIL_SETTINGS_SCREENSHOT });
     await page.setViewportSize({ width: 800, height: 900 });

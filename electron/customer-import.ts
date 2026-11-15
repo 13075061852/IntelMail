@@ -13,12 +13,43 @@ export class CustomerImportWatcher {
   private running = false;
   private lastMtime = 0;
   private path = "";
+  private lastAt?: string;
+  private added = 0;
+  private error?: string;
+  status() {
+    return {
+      path: this.path,
+      running: this.running,
+      paused: !!this.store.get().settings.customerImportPaused,
+      lastAt: this.lastAt,
+      added: this.added,
+      error: this.error,
+    };
+  }
+  async control(action: "retry" | "pause" | "resume" | "remove") {
+    if (action === "remove") {
+      this.stop();
+      this.path = "";
+    }
+    this.store.mutate((s) => {
+      s.settings.customerImportPaused = action === "pause";
+      if (action === "remove") s.settings.customerImportPath = "";
+    });
+    if (action === "retry" || action === "resume") {
+      this.lastMtime = 0;
+      await this.import();
+    }
+    return this.status();
+  }
   constructor(
     private store: Store,
     private changed: () => void,
   ) {}
   start(path: string | undefined) {
-    if (path) this.setPath(path);
+    if (path) {
+      this.setPath(path);
+      void this.import();
+    }
   }
   setPath(path: string) {
     const next = path.trim();
@@ -29,13 +60,23 @@ export class CustomerImportWatcher {
     watchFile(this.path, { interval: 3000 }, (current, previous) => {
       if (current.mtimeMs !== previous.mtimeMs) void this.import();
     });
-    void this.import();
   }
   stop() {
     if (this.path) unwatchFile(this.path);
   }
   async import() {
-    if (this.running || !this.path || !existsSync(this.path)) return 0;
+    if (
+      this.running ||
+      !this.path ||
+      this.store.get().settings.customerImportPaused
+    )
+      return 0;
+    if (!existsSync(this.path)) {
+      this.error = "名单文件不存在";
+      this.lastAt = new Date().toISOString();
+      this.changed();
+      return 0;
+    }
     this.running = true;
     try {
       const currentMtime = (await stat(this.path)).mtimeMs;
@@ -66,17 +107,23 @@ export class CustomerImportWatcher {
         rows,
         inferImportMapping(rows).mapping,
       );
-      this.lastMtime = currentMtime;
-      if (!customers.length) return 0;
+      if (!customers.length) throw new Error("文件中没有可导入的客户");
       const before = this.store.get().customers.length;
       const next = applyCommand(this.store.get(), {
         type: "import",
         customers,
       });
       this.store.save(next);
+      this.lastMtime = currentMtime;
+      this.error = undefined;
+      this.lastAt = new Date().toISOString();
+      this.added = Math.max(0, next.customers.length - before);
       this.changed();
-      return Math.max(0, next.customers.length - before);
-    } catch {
+      return this.added;
+    } catch (error) {
+      this.error = error instanceof Error ? error.message : "导入失败";
+      this.lastAt = new Date().toISOString();
+      this.changed();
       return 0;
     } finally {
       this.running = false;

@@ -48,6 +48,7 @@ export class GenerationTracker {
         index,
       })),
       recent: [],
+      retryIds: [],
     };
     this.record("preparing", this.value.message);
   }
@@ -118,7 +119,10 @@ export class GenerationTracker {
     if (customerId && !task) return;
     p.processed++;
     if (ok) p.succeeded++;
-    else p.failed++;
+    else {
+      p.failed++;
+      if (customerId && !skipped) (p.retryIds ??= []).push(customerId);
+    }
     const stage = ok ? "completed" : skipped ? "skipped" : "failed";
     if (task) {
       task.stage = stage;
@@ -133,6 +137,12 @@ export class GenerationTracker {
     const p = this.value;
     if (!p) return;
     p.running = false;
+    p.retryIds = [
+      ...new Set([
+        ...(p.retryIds ?? []),
+        ...p.pending.map((t) => t.customerId),
+      ]),
+    ];
     p.pending = [];
     this.record(
       error || p.failed ? "failed" : "completed",

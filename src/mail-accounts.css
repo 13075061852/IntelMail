@@ -271,19 +271,9 @@
 .mail-test-status {
   margin-bottom: 0;
 }
-.settings-page > .page-heading,
-.settings-page > .demo-settings {
-  max-width: 1000px;
-}
 .mail-accounts .qq-setup {
   font-size: 11px;
   line-height: 1.8;
-}
-.settings-page .settings-main .form-grid > label {
-  align-items: stretch;
-}
-.settings-page .settings-main .form-grid > .checkbox-label {
-  align-items: center;
 }
 @media (max-width: 640px) {
   .mail-accounts .gmail-card-head {

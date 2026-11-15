@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  defaultWorkflow,
+  suppressed,
+  type CustomerWorkflow,
+  type SendRecord,
+  type ContactRule,
+  type CustomerReply,
+} from "./workspace.js";
 
 export const customerInput = z.object({
   name: z.string().trim().max(200),
@@ -50,6 +58,8 @@ export type Draft = {
   body: string;
   version: number;
   approvedVersion?: number;
+  approvedRecipient?: string;
+  approvedCompany?: Company;
   createdAt: string;
   /** How long this version took to produce, from agent start to saved draft. */
   durationMs?: number;
@@ -57,6 +67,7 @@ export type Draft = {
 };
 export type Customer = CustomerInput & {
   id: string;
+  workflow?: CustomerWorkflow;
   status: Status;
   research?: string;
   /** What the fetch actually returned; kept in data, never shown as research. */
@@ -112,6 +123,7 @@ export type Settings = {
   intervalSeconds: number;
   dailyLimit: number;
   customerImportPath?: string;
+  customerImportPaused?: boolean;
 };
 export type Audit = {
   id: string;
@@ -121,6 +133,9 @@ export type Audit = {
   detail: string;
 };
 export type AppState = {
+  sendRecords?: SendRecord[];
+  customerReplies?: CustomerReply[];
+  contactRules?: ContactRule[];
   approvalLessons?: import("./approval-learning.js").ApprovalLesson[];
   mailDrafts?: import("./outgoing.js").MailDraft[];
   customers: Customer[];
@@ -131,7 +146,26 @@ export type AppState = {
   demo: boolean;
 };
 export type Command =
-  | { type: "import"; customers: CustomerInput[] }
+  | {
+      type: "import";
+      customers: CustomerInput[];
+      overwrite?: ("name" | "website" | "country" | "contact" | "industry")[];
+    }
+  | { type: "customer-workflow"; id: string; workflow: CustomerWorkflow }
+  | {
+      type: "resolve-send";
+      id: string;
+      outcome: "sent" | "not-sent";
+      note: string;
+    }
+  | { type: "follow-up"; id: string }
+  | {
+      type: "contact-rule";
+      email: string;
+      reason: "manual" | "unsubscribe" | "bounce";
+      note: string;
+      remove?: boolean;
+    }
   | { type: "customer-edit"; id: string; customer: CustomerInput }
   | { type: "customer-delete"; ids: string[] }
   | { type: "edit"; id: string; subject: string; body: string }
@@ -148,6 +182,18 @@ export type Command =
   | { type: "demo" }
   | { type: "clearDemo" };
 export interface Bridge {
+  setWindowCloseGuard?(enabled: boolean): Promise<void>;
+  closeWindow?(): Promise<void>;
+  onWindowClose?(callback: () => void): () => void;
+  getStateDelta?(
+    version: number,
+  ): Promise<import("./state-delta.js").StateDelta>;
+  searchMail(
+    request: import("./mail-search.js").MailSearch,
+  ): Promise<import("./mail-search.js").MailSearchResult>;
+  workspace(
+    request: import("./workspace-api.js").WorkspaceRequest,
+  ): Promise<import("./workspace-api.js").WorkspaceResult>;
   getMailDrafts(): Promise<import("./outgoing.js").MailDraft[]>;
   mailDraftAction(
     action: import("./outgoing.js").MailDraftAction,
@@ -261,7 +307,13 @@ const now = () => new Date().toISOString();
  * senders stay out of the queue instead of failing the approval.
  */
 export function queueable(state: AppState, c: Customer, d?: Draft) {
-  if (state.demo || c.blocked || !d || d.approvedVersion !== d.version)
+  if (
+    state.demo ||
+    c.blocked ||
+    suppressed(state, c.email) ||
+    !d ||
+    d.approvedVersion !== d.version
+  )
     return false;
   if (!z.string().email().safeParse(c.email).success) return false;
   const s = state.settings;
@@ -289,6 +341,79 @@ export function log(
 }
 export function applyCommand(original: AppState, command: Command): AppState {
   const s = structuredClone(original);
+  if (command.type === "contact-rule") {
+    const email = command.email.trim().toLowerCase();
+    s.contactRules = (s.contactRules ?? []).filter((r) => r.email !== email);
+    if (!command.remove)
+      s.contactRules.push({
+        email,
+        reason: command.reason,
+        note: command.note,
+        at: now(),
+      });
+    for (const c of s.customers.filter(
+      (c) => c.email.toLowerCase() === email,
+    )) {
+      if (c.status === "sending") throw new Error("邮件正在提交，请稍后修改");
+      c.blocked = !command.remove;
+      if (c.blocked && c.status === "queued") c.status = "approved";
+    }
+    log(
+      s,
+      command.remove ? "解除联系限制" : "禁止联系",
+      `${email} · ${command.reason} · ${command.note}`,
+    );
+    return s;
+  }
+  if (command.type === "customer-workflow") {
+    const c = s.customers.find((c) => c.id === command.id);
+    if (!c) throw new Error("客户不存在");
+    c.workflow = command.workflow;
+    log(s, "客户跟进更新", c.name, c.id);
+    return s;
+  }
+  if (command.type === "resolve-send") {
+    const c = s.customers.find((c) => c.id === command.id);
+    if (!c || !["uncertain", "failed"].includes(c.status))
+      throw new Error("仅可核查异常邮件");
+    if (!command.note.trim()) throw new Error("请填写核查依据");
+    const record = s.sendRecords?.findLast(
+      (r) =>
+        r.customerId === c.id &&
+        r.version === latest(c)?.version &&
+        ["failed", "uncertain"].includes(r.status),
+    );
+    if (record) {
+      record.resolution = {
+        outcome: command.outcome,
+        note: command.note.trim(),
+        at: now(),
+      };
+      record.status = command.outcome === "sent" ? "sent" : "failed";
+    }
+    c.status = command.outcome === "sent" ? "sent" : "review";
+    if (command.outcome === "sent") c.sentAt ??= record?.submittedAt ?? now();
+    c.error = undefined;
+    if (latest(c)) latest(c)!.approvedVersion = undefined;
+    s.queuePaused = true;
+    log(
+      s,
+      "人工核查",
+      `${command.outcome === "sent" ? "确认已发送" : "确认未发送，重新审批"} · ${command.note}`,
+      c.id,
+    );
+    return s;
+  }
+  if (command.type === "follow-up") {
+    const c = s.customers.find((c) => c.id === command.id);
+    if (!c || c.status !== "sent" || c.blocked || suppressed(s, c.email))
+      throw new Error("当前客户不能创建跟进");
+    c.status = "new";
+    c.workflow = { ...defaultWorkflow, ...c.workflow, nextFollowUp: "" };
+    c.error = undefined;
+    log(s, "创建跟进", "下一轮邮件需要重新生成和审批", c.id);
+    return s;
+  }
   if (command.type === "clearDemo") {
     if (!s.demo) throw new Error("真实工作区不可通过此操作清空");
     return {
@@ -354,7 +479,12 @@ export function applyCommand(original: AppState, command: Command): AppState {
           "contact",
           "industry",
         ] as const)
-          if (!existing[key] && c[key]) existing[key] = c[key];
+          if (
+            (!existing[key] || command.overwrite?.includes(key)) &&
+            c[key] &&
+            !["queued", "sending"].includes(existing.status)
+          )
+            existing[key] = c[key];
         const signature = (row: Record<string, string>) =>
           JSON.stringify(
             Object.entries(row).sort(([a], [b]) => a.localeCompare(b)),
@@ -387,7 +517,7 @@ export function applyCommand(original: AppState, command: Command): AppState {
         status: "new",
         sources: [],
         drafts: [],
-        blocked: false,
+        blocked: suppressed(s, c.email),
       };
       added.push(customer);
       if (customer.email) seen.set(customer.email.toLowerCase(), customer);
@@ -402,6 +532,27 @@ export function applyCommand(original: AppState, command: Command): AppState {
     if (["queued", "sending"].includes(c.status))
       throw new Error("这封邮件正在排队或发送中，请先取消再修改资料");
     const next = customerInput.parse(command.customer);
+    if (
+      ["sent", "uncertain"].includes(c.status) &&
+      latest(c) &&
+      !s.sendRecords?.some((r) => r.customerId === c.id)
+    ) {
+      const draft = latest(c)!;
+      (s.sendRecords ??= []).push({
+        legacy: true,
+        id: c.messageId || `legacy-${c.id}`,
+        customerId: c.id,
+        version: draft.version,
+        to: c.email,
+        from: c.senderAccount || "",
+        subject: draft.subject,
+        body: draft.body,
+        submittedAt: c.sentAt || "",
+        sentAt: c.sentAt,
+        status: c.status as "sent" | "uncertain",
+        providerMessageId: c.providerMessageId,
+      });
+    }
     const email = next.email.toLowerCase();
     if (
       email &&
@@ -411,6 +562,16 @@ export function applyCommand(original: AppState, command: Command): AppState {
       )
     )
       throw new Error("这个邮箱已被其他客户使用");
+    if (c.email.toLowerCase() !== email) {
+      const draft = latest(c);
+      if (draft) {
+        draft.approvedVersion = undefined;
+        draft.approvedRecipient = undefined;
+      }
+      if (["approved", "review", "rejected"].includes(c.status))
+        c.status = "review";
+      c.blocked = c.blocked || suppressed(s, next.email);
+    }
     c.name = next.name;
     c.email = next.email;
     c.website = next.website;
@@ -457,6 +618,8 @@ export function applyCommand(original: AppState, command: Command): AppState {
       if (!["review", "rejected"].includes(c.status) || !d || c.blocked)
         throw new Error(`${c.name} 无法审批`);
       d.approvedVersion = d.version;
+      d.approvedRecipient = c.email.toLowerCase();
+      d.approvedCompany = structuredClone(s.company);
       c.status = "approved";
       // An approved outreach waits in the send center; no second queue click.
       if (queueable(s, c, d)) c.status = "queued";
@@ -466,6 +629,9 @@ export function applyCommand(original: AppState, command: Command): AppState {
         throw new Error("该客户尚无有效邮箱，资料已保留，但不能发送邮件");
       if (
         c.blocked ||
+        suppressed(s, c.email) ||
+        (d?.approvedRecipient !== undefined &&
+          d.approvedRecipient !== c.email.toLowerCase()) ||
         c.status !== "approved" ||
         !d ||
         d.approvedVersion !== d.version
@@ -473,6 +639,7 @@ export function applyCommand(original: AppState, command: Command): AppState {
         throw new Error(`${c.name} 尚未批准`);
       if (
         s.settings.mailTransport !== "codex-gmail" &&
+        s.settings.mailTransport !== "google-api" &&
         (!s.settings.smtpHost ||
           !s.settings.smtpUser ||
           !s.settings.smtpPasswordSet)
@@ -491,6 +658,15 @@ export function applyCommand(original: AppState, command: Command): AppState {
     } else if (command.type === "block") {
       if (c.status === "sending") throw new Error("邮件正在提交，暂时不能更改");
       c.blocked = !c.blocked;
+      const email = c.email.toLowerCase();
+      s.contactRules = (s.contactRules ?? []).filter((r) => r.email !== email);
+      if (c.blocked && email)
+        s.contactRules.push({
+          email,
+          reason: "manual",
+          note: "客户禁止联系",
+          at: now(),
+        });
       if (c.blocked && c.status === "queued") c.status = "approved";
     }
     log(s, command.type, c.name, c.id);

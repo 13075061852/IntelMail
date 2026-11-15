@@ -1,3 +1,4 @@
+import type { MailSearch, MailSearchResult } from "../shared/mail-search.js";
 import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser } from "mailparser";
 import type { Store } from "./store.js";
@@ -295,6 +296,44 @@ export class QQMailService {
     });
   }
 
+  async search(input: MailSearch): Promise<MailSearchResult> {
+    if (!this.connected) throw new GmailFailure("请先连接邮箱");
+    return this.withMailbox(input.folder, async (client) => {
+      const result = await client.search(
+        {
+          all: true,
+          ...(input.text ? { text: input.text } : {}),
+          ...(input.from ? { from: input.from } : {}),
+          ...(input.to ? { to: input.to } : {}),
+          ...(input.after
+            ? { since: new Date(`${input.after}T00:00:00`) }
+            : {}),
+          ...(input.before
+            ? { before: new Date(`${input.before}T00:00:00`) }
+            : {}),
+        },
+        { uid: true },
+      );
+      const ceiling = input.cursor ? Number(input.cursor) : Infinity;
+      if (!(ceiling > 0)) throw new Error("分页已失效，请重新搜索");
+      const available = (Array.isArray(result) ? result : [])
+        .filter((uid) => uid < ceiling)
+        .sort((a, b) => b - a);
+      const ids = available.slice(0, 50);
+      if (!ids.length) return { messages: [] };
+      const rows = await client.fetchAll(
+        ids,
+        { uid: true, envelope: true, flags: true, internalDate: true },
+        { uid: true },
+      );
+      return {
+        messages: rows
+          .sort((a, b) => b.uid - a.uid)
+          .map((row) => this.metadata(row, input.folder)),
+        cursor: available.length > ids.length ? String(ids.at(-1)) : undefined,
+      };
+    });
+  }
   async inbox(limit = 20): Promise<InboxMessage[]> {
     if (!this.connected) throw new GmailFailure("请先连接 QQ 邮箱");
     return this.listFolder("inbox", limit);
@@ -309,6 +348,7 @@ export class QQMailService {
     return {
       id: messageId(folder, row.uid),
       from: accountFromEnvelope(row.envelope?.from),
+      inReplyTo: row.envelope?.inReplyTo,
       subject: row.envelope?.subject || "（无主题）",
       date: dateValue(row.internalDate || row.envelope?.date),
       snippet: "",

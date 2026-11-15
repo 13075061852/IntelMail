@@ -1,0 +1,308 @@
+/* Settings-only styles keep the rest of the workspace unchanged. */
+.settings-page {
+  --settings-content-width: 1120px;
+  --settings-border: #e2e7ee;
+  --settings-muted: #778293;
+  background: #f5f7fa;
+  padding: 0 36px 40px;
+}
+.settings-page > .settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: var(--settings-content-width);
+  margin-inline: auto;
+  min-width: 0;
+}
+.settings-content > form,
+.settings-content > .demo-settings {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.settings-page .workspace-panel .section-title h2 {
+  margin: 0;
+}
+.settings-page .workspace-panel > .action-row {
+  margin-bottom: 0;
+}
+.settings-side > .workspace-panel {
+  min-width: 0;
+}
+.settings-side .workspace-panel .action-row {
+  gap: 8px;
+}
+.settings-side .workspace-panel .action-row > .button {
+  flex: 1 1 auto;
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+.settings-side .workspace-panel .save-state {
+  display: block;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.settings-side .workspace-panel .mail-connection-row {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.settings-page .settings-content > .settings-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 32px 0 8px;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+}
+.settings-heading h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 650;
+  letter-spacing: -0.7px;
+  color: #19283c;
+}
+.settings-heading .settings-save {
+  min-height: 38px;
+  padding: 0 18px;
+  border-radius: 8px;
+  font-size: 12px;
+  flex-shrink: 0;
+  box-shadow: none;
+}
+.settings-page .settings-layout {
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 20px;
+}
+.settings-page .settings-main,
+.settings-page .settings-side {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.settings-page .settings-section {
+  margin: 0;
+  padding: 24px;
+  border: 1px solid var(--settings-border);
+  border-radius: 12px;
+  box-shadow: 0 2px 4px #1c2b4003;
+}
+.settings-page .section-title {
+  min-height: 28px;
+  gap: 10px;
+  margin: 0 0 20px;
+  color: #5d7495;
+}
+.settings-page .section-title h2,
+.settings-page .mail-accounts-heading h2 {
+  font-size: 15px;
+  font-weight: 600;
+  color: #24334a;
+}
+.settings-page .model-settings .section-title > .text-button {
+  border: 1px solid #dce5f1;
+  border-radius: 7px;
+  padding: 6px 10px;
+  color: #3567b1;
+  font-size: 11px;
+}
+.settings-page .settings-main .form-grid {
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+.settings-page .settings-main .form-grid > label {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  color: #46546a;
+}
+.settings-page .select-trigger,
+.settings-page .model-picker-trigger,
+.settings-page input:not([type="checkbox"]) {
+  min-height: 40px;
+  border-radius: 8px;
+  border-color: #dce3ec;
+  font-size: 12px;
+  background: #fff;
+}
+.settings-page .select-trigger:disabled,
+.settings-page .model-picker-trigger:disabled {
+  background: #f6f8fb;
+  opacity: 0.65;
+}
+.settings-page .model-account-summary {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid #edf0f5;
+}
+.settings-page .auth-status {
+  padding: 3px 9px;
+}
+.settings-page .mail-kind-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 5px;
+  border: 0;
+  border-radius: 10px;
+  background: #f3f5f8;
+  margin: 0;
+  overflow: visible;
+}
+.settings-page .mail-kind-tabs button {
+  flex-direction: row;
+  gap: 9px;
+  padding: 10px 8px;
+  min-width: 0;
+  min-height: 46px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #657185;
+  background: transparent;
+  font-size: 11px;
+  white-space: normal;
+  line-height: 1.4;
+}
+.settings-page .mail-kind-tabs button:hover:not(:disabled) {
+  background: #e9eef5;
+}
+.settings-page .mail-kind-tabs button[aria-selected="true"] {
+  background: #fff;
+  border-color: #dfe6ef;
+  color: #2463cd;
+  box-shadow: 0 1px 3px #20334c09;
+}
+.mail-provider-mark {
+  display: block;
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  color-scheme: light;
+  flex-shrink: 0;
+}
+.settings-page .mail-type-content,
+.settings-page .mail-account-list {
+  padding-top: 8px;
+}
+.settings-page .mail-account-editor {
+  padding-top: 22px;
+}
+.settings-page .settings-side label {
+  font-size: 12px;
+  gap: 10px;
+  color: #46546a;
+}
+.settings-page .settings-policy-grid {
+  grid-template-columns: 1fr;
+  gap: 0;
+}
+.settings-page .settings-policy-grid label {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 0;
+  border-top: 1px solid #edf0f5;
+}
+.settings-page .settings-policy-grid label:last-child {
+  padding-bottom: 0;
+}
+.settings-number-field {
+  position: relative;
+  display: block;
+  width: 90px;
+  flex-shrink: 0;
+}
+.settings-number-field input {
+  width: 100%;
+  padding: 9px 25px 9px 10px;
+  appearance: textfield;
+}
+.settings-number-field input::-webkit-inner-spin-button,
+.settings-number-field input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+.settings-number-field > span {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #8b95a4;
+  pointer-events: none;
+  font-size: 11px;
+}
+@media (max-width: 1100px) {
+  .settings-page {
+    padding-inline: 24px;
+  }
+  .settings-page .settings-layout {
+    grid-template-columns: minmax(0, 1fr) 270px;
+    gap: 16px;
+  }
+  .settings-page .settings-section {
+    padding: 20px;
+  }
+  .settings-page .mail-kind-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .settings-page .mail-kind-tabs button {
+    flex-direction: row;
+    min-height: 54px;
+    padding: 10px 6px;
+  }
+}
+@media (max-width: 900px) {
+  .settings-page .settings-layout {
+    grid-template-columns: 1fr;
+  }
+  .settings-page .settings-side {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .settings-page .settings-side > .workspace-panel {
+    grid-column: 1 / -1;
+  }
+  .settings-page .google-account-card .gmail-card-head {
+    flex-wrap: wrap;
+  }
+  .settings-page .google-account-actions {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 600px) {
+  .settings-page {
+    padding-inline: 16px;
+  }
+  .settings-page .settings-content > .settings-heading {
+    align-items: flex-start;
+    padding: 24px 0;
+  }
+  .settings-heading h1 {
+    font-size: 23px;
+  }
+  .settings-heading .settings-save {
+    padding-inline: 12px;
+  }
+  .settings-page .settings-side {
+    grid-template-columns: 1fr;
+  }
+  .settings-page .settings-main .form-grid > label {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .settings-page .settings-section {
+    padding: 18px;
+  }
+}
+
+.settings-page .mail-accounts-heading {
+  margin-bottom: 20px;
+}

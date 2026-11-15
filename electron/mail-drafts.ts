@@ -113,6 +113,32 @@ export class MailDrafts {
     });
     return structuredClone(saved);
   }
+  async forward(
+    messageId: string,
+    expectedAccount: string,
+  ): Promise<MailDraft> {
+    const account = this.account(),
+      revision = this.gmail.status().connectionRevision;
+    if (account !== expectedAccount)
+      throw new Error("邮箱已切换，请重新打开邮件");
+    const parent =
+      this.cached?.(messageId) ?? (await this.gmail.readMessage(messageId));
+    if (
+      this.account() !== account ||
+      this.gmail.status().connectionRevision !== revision
+    )
+      throw new Error("邮箱已切换，请重新打开邮件");
+    return this.save({
+      type: "save",
+      account,
+      to: "",
+      subject: `Fwd: ${parent.subject}`.replace(/[\r\n]/g, " ").slice(0, 300),
+      body: `\n\n----- 转发邮件 -----\nFrom: ${parent.from}\nDate: ${parent.date}\nSubject: ${parent.subject}\n\n${parent.body || parent.snippet}`.slice(
+        0,
+        30000,
+      ),
+    });
+  }
   async reply(messageId: string, expectedAccount: string): Promise<MailDraft> {
     const status = this.gmail.status(),
       account = this.account();
@@ -155,6 +181,41 @@ export class MailDrafts {
       log(s, "回复草稿已创建", saved.id);
     });
     return structuredClone(saved);
+  }
+  resolve(action: Extract<MailDraftAction, { type: "resolve" }>): MailDraft {
+    const account = this.account();
+    let saved!: MailDraft;
+    this.store.mutate((s) => {
+      const row = s.mailDrafts?.find(
+        (d) => d.id === action.id && d.account === account,
+      );
+      if (
+        !row ||
+        row.version !== action.version ||
+        !["uncertain", "failed"].includes(row.status)
+      )
+        throw new Error("邮件状态已变化，请重新打开");
+      if (!action.note.trim()) throw new Error("请填写核查依据");
+      (row.resolutions ??= []).push({
+        outcome: action.outcome,
+        note: action.note,
+        at: new Date().toISOString(),
+        version: row.version,
+      });
+      row.status = action.outcome === "sent" ? "sent" : "draft";
+      row.approvedVersion = undefined;
+      row.error = undefined;
+      row.updatedAt = new Date().toISOString();
+      if (action.outcome === "sent") row.sentAt ??= row.updatedAt;
+      s.queuePaused = true;
+      log(
+        s,
+        "手动邮件人工核查",
+        `${row.id} · ${action.outcome} · ${action.note}`,
+      );
+      saved = structuredClone(row);
+    });
+    return saved;
   }
   approve(id: string, version: number): MailDraft {
     const account = this.account();

@@ -1,3 +1,4 @@
+import { navigateSafely, useUnsaved } from "./UnsavedChanges";
 import { useEffect, useRef, useState } from "react";
 import {
   Send,
@@ -33,6 +34,7 @@ export function MailComposer({
   initial?: MailDraft;
   close: () => void;
 }) {
+  const [resolveOpen, setResolveOpen] = useState(false);
   const [draft, setDraft] = useState(initial),
     [to, setTo] = useState(initial?.to || ""),
     [subject, setSubject] = useState(initial?.subject || ""),
@@ -61,8 +63,7 @@ export function MailComposer({
     !!draft && ["sending", "sent", "uncertain"].includes(draft.status);
   const dismiss = () => {
     if (busyRef.current) return;
-    if (dirty && !window.confirm("有尚未保存的修改，确定关闭编辑器？")) return;
-    close();
+    navigateSafely(close);
   };
   async function persist() {
     if (draft && !dirty && draft.status !== "failed") return draft;
@@ -80,6 +81,15 @@ export function MailComposer({
     }
     return value;
   }
+  useUnsaved(dirty && !locked, async () => {
+    try {
+      await persist();
+      return true;
+    } catch (e) {
+      setError(friendly(e));
+      return false;
+    }
+  });
   async function sendNow() {
     if (busyRef.current || locked) return;
     busyRef.current = true;
@@ -119,6 +129,7 @@ export function MailComposer({
             : "写邮件"
       }
       close={dismiss}
+      protectChanges={false}
       className="mail-compose-dialog"
     >
       <div className="mail-compose-content">
@@ -260,6 +271,61 @@ export function MailComposer({
                 </div>
               )}
             </dl>
+            {draft && ["failed", "uncertain"].includes(draft.status) && (
+              <button className="button" onClick={() => setResolveOpen(true)}>
+                核查发送结果
+              </button>
+            )}
+            {resolveOpen && draft && (
+              <Dialog
+                title="核查发送结果"
+                close={() => {
+                  if (!busy) setResolveOpen(false);
+                }}
+              >
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const d = new FormData(e.currentTarget);
+                    setBusy(true);
+                    try {
+                      const result = await api.mailDraftAction({
+                        type: "resolve",
+                        id: draft.id,
+                        version: draft.version,
+                        outcome: String(d.get("outcome")) as
+                          "sent" | "not-sent",
+                        note: String(d.get("note")),
+                      });
+                      setDraft(result);
+                      setResolveOpen(false);
+                      setStage(result.status === "draft" ? "edit" : "result");
+                    } catch (e) {
+                      setError(friendly(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <label>
+                    核查结果
+                    <select name="outcome">
+                      <option value="sent">已确认发送</option>
+                      <option value="not-sent">已确认未发送，返回草稿</option>
+                    </select>
+                  </label>
+                  <label>
+                    核查依据
+                    <textarea name="note" required maxLength={2000} />
+                  </label>
+                  <div className="dialog-footer">
+                    <button className="button primary" disabled={busy}>
+                      保存结果
+                    </button>
+                  </div>
+                </form>
+              </Dialog>
+            )}
             <pre className="mail-review-body">{draft?.body}</pre>
             <div className="mail-compose-bottom">
               <span>

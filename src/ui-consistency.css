@@ -1,0 +1,323 @@
+:root {
+  --control-height: 36px;
+  --body-size: 13px;
+  --field-radius: 8px;
+}
+.settings-page {
+  --settings-border: var(--line);
+  --settings-muted: var(--secondary);
+  background: var(--canvas);
+}
+.button,
+.text-button,
+.settings-page .button,
+.settings-page .text-button {
+  font-size: var(--body-size);
+}
+.button {
+  min-height: var(--control-height);
+  border-radius: var(--field-radius);
+}
+.settings-page .mail-type-tab,
+.settings-page .model-settings select,
+.settings-page .select-trigger {
+  font-size: var(--body-size);
+}
+.page-heading h1 {
+  font-size: 26px;
+  line-height: 1.3;
+}
+.page-heading {
+  gap: 16px;
+}
+.save-state {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.persistent-error {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(640px, 80vw);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  z-index: 1200;
+  white-space: pre-wrap;
+}
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.action-row {
+  margin: 12px 0;
+}
+.inline-check {
+  display: inline-flex;
+  flex-direction: row;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.inline-check input {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  margin: 0;
+}
+.workspace-panel {
+  margin-top: 20px;
+}
+.workspace-import,
+.workflow-panel {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-top: 16px;
+}
+.workflow-panel {
+  padding: 16px 20px;
+}
+.tag {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 5px;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.file-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--secondary);
+  font-size: 12px;
+  margin: 8px 0;
+}
+.send-record {
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.send-record pre {
+  white-space: pre-wrap;
+  font: inherit;
+  line-height: 1.7;
+}
+summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+.import-preview {
+  overflow: auto;
+  max-height: 220px;
+  margin: 16px 0;
+}
+.import-preview td {
+  height: auto;
+  padding: 8px;
+  max-width: 220px;
+  overflow-wrap: anywhere;
+}
+.mail-search-panel {
+  margin: 0;
+  padding: 12px;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.mail-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mail-search-keyword {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--field-radius);
+  background: var(--canvas);
+  color: var(--muted);
+}
+.mail-search-keyword:focus-within {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.mail-search-keyword input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: none;
+}
+.mail-search-keyword input::placeholder {
+  color: var(--muted);
+}
+.mail-search-bar > button {
+  height: 38px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.mail-search-toggle.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+.mail-search-toggle.is-active > svg:last-child {
+  transform: rotate(180deg);
+}
+.mail-search-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+}
+.mail-search-fields[hidden] {
+  display: none;
+}
+.mail-search-fields input {
+  height: 38px;
+  min-width: 0;
+  font-size: 13px;
+}
+.mail-search-results {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.mail-search-results .button {
+  min-height: 30px;
+}
+.mail-search-panel .warning {
+  margin: 12px 0 0;
+}
+.generation-controls {
+  padding: 0 12px;
+}
+.list-pane {
+  min-height: 0;
+  container-type: inline-size;
+}
+.list-toolbar {
+  flex-wrap: wrap;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+.list-toolbar .tabs {
+  flex-wrap: wrap;
+}
+.table-scroll {
+  min-height: 0;
+}
+.customer-data-table th:nth-child(2),
+.customer-data-table td:nth-child(2) {
+  text-align: left;
+}
+.customer-data-table .customer-cell,
+.customer-data-table .customer-cell strong {
+  text-align: left;
+}
+.customer-data-table .customer-cell small {
+  margin-inline: 0;
+}
+.customer-data-table th:nth-last-child(2) {
+  width: 100px;
+}
+.list-pane.with-detail .customer-data-table {
+  table-layout: fixed;
+}
+.list-pane.with-detail .customer-data-table .meta-cell,
+.list-pane.with-detail .customer-data-table th.meta-col {
+  display: table-cell;
+}
+.detail-pane {
+  min-height: 0;
+  flex-shrink: 0;
+}
+.detail-customer > div {
+  min-width: 0;
+  flex: 1;
+}
+.detail-customer h2 {
+  overflow-wrap: anywhere;
+}
+.detail-customer > .status {
+  flex-shrink: 0;
+}
+.detail-tabs {
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+.detail-tabs > button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.detail-tabs button.selected::after {
+  bottom: 0;
+}
+.workflow-panel {
+  margin-top: 0;
+  padding: 16px 22px;
+}
+.workflow-panel > .action-row:first-child {
+  margin-top: 0;
+}
+.mail-search-fields > label {
+  min-width: 0;
+}
+.pane-divider {
+  width: 6px;
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: var(--surface);
+  touch-action: none;
+}
+.pane-divider:hover,
+.pane-divider:focus {
+  background: var(--accent-soft);
+}
+@media (min-width: 1101px) {
+  .content-workspace > .detail-pane {
+    width: clamp(340px, var(--detail-width, 47%), calc(100% - 346px));
+    min-width: 340px;
+  }
+  .list-pane {
+    min-width: 340px;
+  }
+}
+@media (max-width: 1100px) {
+  .pane-divider {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .mail-search-fields {
+    grid-template-columns: repeat(2, minmax(100px, 1fr));
+  }
+}

@@ -1,0 +1,461 @@
+import {
+  ArrowRight,
+  Building2,
+  Check,
+  Clock3,
+  Image as ImageIcon,
+  Loader2,
+  Pencil,
+  Users,
+} from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  businessCardDataUrl,
+  includeBusinessCard,
+} from "../shared/business-card";
+import { type AppState, type Company, type Settings } from "../shared/domain";
+import { api } from "./bridge";
+import { prepareCardImage } from "./card-image";
+import { Dialog } from "./Dialog";
+import { MailAccounts } from "./MailAccounts";
+import { ModelSettings } from "./ModelAuth";
+import { Select } from "./Select";
+import { finishFormSave, useDirtyForm } from "./UnsavedChanges";
+import { WorkspacePanel } from "./WorkspacePanel";
+export function CompanyForm({
+  state,
+  save,
+}: {
+  state: AppState;
+  save: (c: AppState["company"]) => Promise<boolean>;
+}) {
+  const { ref: companyFormRef, dirty } = useDirtyForm();
+  const [preview, setPreview] = useState<Company>(state.company);
+  const [cardOpen, setCardOpen] = useState(false);
+  useEffect(() => setPreview(state.company), [state.company]);
+  const updatePreview = (event: React.FormEvent<HTMLFormElement>) => {
+    const data = new FormData(event.currentTarget);
+    setPreview({
+      ...state.company,
+      ...Object.fromEntries(data),
+      attachBusinessCard: data.get("attachBusinessCard") === "on",
+    } as Company);
+  };
+  const previewEmail = state.settings.smtpUser || "dawson@dawnrisecamp.com";
+  const saveCard = async (image?: string) => {
+    const form = companyFormRef.current;
+    if (!form || !form.reportValidity()) return false;
+    const data = new FormData(form);
+    const ok = await save({
+      ...state.company,
+      ...Object.fromEntries(data),
+      attachBusinessCard: data.get("attachBusinessCard") === "on",
+      cardImage: image,
+    } as Company);
+    finishFormSave(form, ok);
+    return ok;
+  };
+  return (
+    <div className="form-page">
+      <div className="page-heading">
+        <h1>公司与产品</h1>
+        <span className="save-state">{dirty ? "未保存" : "已保存"}</span>
+      </div>
+      <form
+        ref={companyFormRef}
+        onChange={updatePreview}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const form = e.currentTarget;
+          const data = new FormData(form);
+          const ok = await save({
+            ...(Object.fromEntries(data) as unknown as AppState["company"]),
+            attachBusinessCard: data.get("attachBusinessCard") === "on",
+            // The card editor is a dialog, so its image never reaches FormData.
+            ...(state.company.cardImage
+              ? { cardImage: state.company.cardImage }
+              : {}),
+          });
+          finishFormSave(form, ok);
+        }}
+      >
+        <div className="settings-section">
+          <div className="section-title">
+            <Building2 size={18} />
+            <h2>公司资料</h2>
+          </div>
+          <div className="form-grid">
+            <label>
+              公司名称
+              <input name="name" defaultValue={state.company.name} required />
+            </label>
+            <label>
+              网站
+              <input
+                name="website"
+                type="url"
+                defaultValue={state.company.website}
+              />
+            </label>
+            <label>
+              联系人
+              <input
+                name="contactName"
+                defaultValue={state.company.contactName}
+                required
+              />
+            </label>
+            <label>
+              联系电话
+              <input name="phone" defaultValue={state.company.phone} />
+            </label>
+            <label>
+              地址
+              <input name="address" defaultValue={state.company.address} />
+            </label>
+            <label className="full">
+              产品与服务
+              <textarea
+                name="products"
+                rows={4}
+                defaultValue={state.company.products}
+                required
+              />
+            </label>
+            <label className="full">
+              优势与写作约束
+              <textarea
+                name="advantages"
+                rows={3}
+                defaultValue={state.company.advantages}
+              />
+            </label>
+            <label>
+              邮件语言
+              <Select
+                name="language"
+                ariaLabel="邮件语言"
+                defaultValue={state.company.language}
+                options={[
+                  { value: "English", label: "English" },
+                  { value: "简体中文", label: "简体中文" },
+                  { value: "Deutsch", label: "Deutsch" },
+                  { value: "Français", label: "Français" },
+                  { value: "Español", label: "Español" },
+                ]}
+              />
+            </label>
+            <label className="full">
+              签名
+              <textarea
+                name="signature"
+                rows={3}
+                defaultValue={state.company.signature}
+              />
+            </label>
+          </div>
+          <div className="company-card-preview">
+            <div className="section-title">
+              <ImageIcon size={18} />
+              <h2>开发信名片预览</h2>
+              <button
+                type="button"
+                className="text-button card-edit-button"
+                onClick={() => setCardOpen(true)}
+              >
+                <Pencil size={13} />
+                编辑名片
+              </button>
+              <label className="card-attach-toggle">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  name="attachBusinessCard"
+                  defaultChecked={preview.attachBusinessCard !== false}
+                />
+                附带名片
+              </label>
+            </div>
+            <div
+              className={`company-card-frame ${includeBusinessCard(preview) ? "" : "disabled"}`.trim()}
+            >
+              <img
+                src={businessCardDataUrl(preview, previewEmail)}
+                alt={`${preview.name || "公司"}开发信名片预览`}
+              />
+            </div>
+          </div>
+        </div>
+        <button className="button primary" disabled={!dirty}>
+          保存资料
+        </button>
+      </form>
+      {cardOpen && (
+        <Dialog
+          title="编辑名片"
+          close={() => setCardOpen(false)}
+          className="business-card-dialog"
+        >
+          <CardEditor
+            company={preview}
+            from={previewEmail}
+            close={() => setCardOpen(false)}
+            save={async (image) => {
+              const ok = await saveCard(image);
+              if (ok) setCardOpen(false);
+              return ok;
+            }}
+          />
+        </Dialog>
+      )}
+    </div>
+  );
+}
+function CardEditor({
+  company,
+  from,
+  close,
+  save,
+}: {
+  company: Company;
+  from: string;
+  close: () => void;
+  save: (image?: string) => Promise<boolean>;
+}) {
+  const [image, setImage] = useState<string | undefined>(company.cardImage);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const preview = image ?? businessCardDataUrl(company, from);
+  return (
+    <div onClick={(event) => event.stopPropagation()}>
+      <div className="card-image-preview">
+        <img src={preview} alt="名片预览" />
+      </div>
+
+      {error && <p className="card-edit-error">{error}</p>}
+      <div className="dialog-footer">
+        {image && (
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => {
+              setImage(undefined);
+              setError("");
+            }}
+          >
+            恢复内置名片
+          </button>
+        )}
+        <label className="button card-image-pick">
+          <ImageIcon size={14} />
+          {loading ? "正在处理图片…" : image ? "替换图片" : "选择图片"}
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            aria-label="选择名片图片"
+            disabled={loading}
+            onChange={async (event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file) return;
+              setLoading(true);
+              setError("");
+              try {
+                setImage(await prepareCardImage(file));
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "这张图片无法使用");
+              } finally {
+                setLoading(false);
+              }
+            }}
+          />
+        </label>
+        <button type="button" className="button" onClick={close}>
+          取消
+        </button>
+        <button
+          type="button"
+          className="button primary"
+          disabled={loading}
+          onClick={async () => {
+            setLoading(true);
+            try {
+              if (!(await save(image))) setError("保存失败，请重试");
+            } finally {
+              setLoading(false);
+            }
+          }}
+        >
+          保存名片
+        </button>
+      </div>
+    </div>
+  );
+}
+export function SettingsForm({
+  state,
+  save,
+  busy,
+  clearDemo,
+}: {
+  state: AppState;
+  clearDemo: () => void;
+  save: (
+    s: Settings,
+    apiKey?: string,
+    smtpPassword?: string,
+  ) => Promise<boolean>;
+  busy: boolean;
+}) {
+  const s = state.settings;
+  const { ref: formRef, dirty } = useDirtyForm();
+  return (
+    <div className="form-page settings-page">
+      <div className="settings-content">
+        <div className="page-heading settings-heading">
+          <div>
+            <h1>设置</h1>
+            <span className="save-state">{dirty ? "未保存" : "已保存"}</span>
+          </div>
+          <button
+            className="button primary settings-save"
+            type="submit"
+            form="workspace-settings"
+            disabled={busy || !dirty}
+          >
+            {busy ? (
+              <Loader2 size={16} className="spin" />
+            ) : (
+              <Check size={16} />
+            )}
+            {busy ? "正在保存…" : "保存设置"}
+          </button>
+        </div>
+        {state.demo && (
+          <div className="demo-settings">
+            <span>示例空间</span>
+            <button className="button" onClick={clearDemo}>
+              进入真实工作区
+              <ArrowRight size={14} />
+            </button>
+          </div>
+        )}
+        <form
+          id="workspace-settings"
+          ref={formRef}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const d = new FormData(form);
+            const saved = await save(
+              {
+                ...s,
+                provider: String(d.get("provider") || s.provider),
+                model: String(d.get("model") || s.model),
+                baseUrl: d.get("provider")
+                  ? String(d.get("baseUrl") ?? "")
+                  : s.baseUrl,
+                smtpHost: d.has("smtpHost")
+                  ? String(d.get("smtpHost"))
+                  : s.smtpHost,
+                smtpPort: d.has("smtpPort")
+                  ? Number(d.get("smtpPort"))
+                  : s.smtpPort,
+                smtpUser: d.has("smtpUser")
+                  ? String(d.get("smtpUser"))
+                  : s.smtpUser,
+                smtpSecure: s.smtpSecure,
+                intervalSeconds: Number(d.get("intervalSeconds")),
+                dailyLimit: Number(d.get("dailyLimit")),
+                generationConcurrency: Number(d.get("generationConcurrency")),
+              },
+              undefined,
+              String(d.get("smtpPassword") || "") || undefined,
+            );
+            finishFormSave(form, saved);
+            if (saved) {
+              const password = form.elements.namedItem(
+                "smtpPassword",
+              ) as HTMLInputElement | null;
+              if (password) password.value = "";
+            }
+          }}
+        >
+          <div className="settings-layout">
+            <div className="settings-main">
+              <ModelSettings settings={s} />
+              <MailAccounts settings={s} save={save} busy={busy} />
+            </div>
+            <aside className="settings-side">
+              <section className="settings-section settings-analysis">
+                <div className="section-title">
+                  <Users size={18} />
+                  <h2>客户分析</h2>
+                </div>
+                <label>
+                  同时分析客户数
+                  <Select
+                    name="generationConcurrency"
+                    ariaLabel="同时分析客户数"
+                    defaultValue={String(s.generationConcurrency ?? 3)}
+                    options={[1, 2, 3, 4, 5].map((count) => ({
+                      value: String(count),
+                      label: `${count} 个智能体`,
+                    }))}
+                  />
+                </label>
+              </section>
+              <section className="settings-section settings-policy">
+                <div className="section-title">
+                  <Clock3 size={18} />
+                  <h2>发送节奏</h2>
+                </div>
+                <div className="settings-policy-grid">
+                  <label>
+                    <span>发送间隔</span>
+                    <span className="settings-number-field">
+                      <input
+                        name="intervalSeconds"
+                        type="number"
+                        min={10}
+                        required
+                        aria-label="发送间隔（秒）"
+                        defaultValue={s.intervalSeconds}
+                      />
+                      <span>秒</span>
+                    </span>
+                  </label>
+                  <label>
+                    <span>每日上限</span>
+                    <span className="settings-number-field">
+                      <input
+                        name="dailyLimit"
+                        type="number"
+                        min={1}
+                        required
+                        aria-label="每日上限（封）"
+                        defaultValue={s.dailyLimit}
+                      />
+                      <span>封</span>
+                    </span>
+                  </label>
+                </div>
+              </section>
+              <WorkspacePanel
+                state={state}
+                command={async (c) => {
+                  try {
+                    await api.command(c);
+                    return true;
+                  } catch {
+                    return false;
+                  }
+                }}
+              />
+            </aside>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

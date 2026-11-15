@@ -4,6 +4,7 @@ import {
   resolveMailRoute,
   type SystemProxyResolver,
 } from "./mail-network.js";
+import { suppressed } from "../shared/workspace.js";
 import { latest, log } from "../shared/domain.js";
 import type { Store } from "./store.js";
 import { GmailFailure, type GmailMail } from "./mail-types.js";
@@ -187,6 +188,7 @@ export class Mailer {
     )
       throw new Error("请先审核并批准当前版本的草稿");
     validateReadyDraft(draft);
+    if (suppressed(initial, draft.to)) throw new Error("此邮箱已禁止联系");
     const dayStart = new Date();
     dayStart.setHours(0, 0, 0, 0);
     if (
@@ -213,9 +215,14 @@ export class Mailer {
       await transport.verify();
       const current = this.store.get(),
         row = current.mailDrafts?.find((d) => d.id === id);
-      const status = useCodex ? gmail?.status() : identity;
+      const status = useCodex
+        ? gmail?.status()
+        : googleIdentity
+          ? this.googleGmail?.status()
+          : identity;
       if (
         current.demo ||
+        suppressed(current, draft.to) ||
         JSON.stringify(current.settings) !== JSON.stringify(initial.settings) ||
         !status?.connected ||
         status.email !== draft.account ||
@@ -245,16 +252,24 @@ export class Mailer {
           ? { replyMessageId: draft.replyMessageId }
           : {}),
       });
-      if (typeof result?.id !== "string" || !result.id)
+      const resultId =
+        result && typeof result === "object"
+          ? "id" in result
+            ? result.id
+            : "messageId" in result
+              ? result.messageId
+              : undefined
+          : undefined;
+      if (typeof resultId !== "string" || !resultId)
         throw new GmailFailure("提交结果未获确认，请核查邮箱已发送记录");
       this.store.mutate((s) => {
         const target = s.mailDrafts!.find((d) => d.id === id)!;
         target.status = "sent";
         target.sentAt = new Date().toISOString();
         target.updatedAt = target.sentAt;
-        target.providerMessageId = result.id;
+        target.providerMessageId = resultId;
         target.approvedVersion = undefined;
-        log(s, "手动邮件已发送", `${id} · 服务商邮件 ID ${result.id}`);
+        log(s, "手动邮件已发送", `${id} · 服务商邮件 ID ${resultId}`);
       });
     } catch (error) {
       const failure = error as Error & { responseCode?: number; code?: string };
@@ -305,10 +320,29 @@ export class Mailer {
       (a) => a.action === "提交发送" && new Date(a.at) >= dayStart,
     ).length;
     if (submittedToday >= state.settings.dailyLimit) return;
-    const c = state.customers.find((c) => c.status === "queued");
+    const activeSender =
+      state.settings.mailTransport === "codex-gmail"
+        ? this.codexGmail?.status().email
+        : state.settings.mailTransport === "google-api"
+          ? this.googleGmail?.status().email
+          : state.settings.smtpUser;
+    const c = state.customers.find(
+      (c) =>
+        c.status === "queued" &&
+        (!c.senderAccount ||
+          c.senderAccount.toLowerCase() === activeSender?.toLowerCase()),
+    );
     if (!c) return;
     const draft = latest(c);
-    if (c.blocked || !draft || draft.approvedVersion !== draft.version) {
+    const approvedCompany = draft?.approvedCompany ?? state.company;
+    if (
+      c.blocked ||
+      suppressed(state, c.email) ||
+      !draft ||
+      draft.approvedVersion !== draft.version ||
+      (draft.approvedRecipient !== undefined &&
+        draft.approvedRecipient !== c.email.toLowerCase())
+    ) {
       this.store.mutate((s) => {
         const row = s.customers.find((row) => row.id === c.id)!;
         row.status = "review";
@@ -319,6 +353,7 @@ export class Mailer {
     this.running = true;
     let submitted = false;
     let providerMessageId: string | undefined;
+    let threadId: string | undefined;
     const messageId = `<${crypto.randomUUID()}@${state.settings.smtpUser.split("@")[1] || "intelmail.local"}>`;
     try {
       const { transport: t, from } = await this.transport(state.settings);
@@ -329,6 +364,9 @@ export class Mailer {
         JSON.stringify(current.settings) !== JSON.stringify(state.settings) ||
         !pending ||
         pending.blocked ||
+        suppressed(current, pending.email) ||
+        (pending.senderAccount &&
+          pending.senderAccount.toLowerCase() !== from.toLowerCase()) ||
         pending.status !== "queued" ||
         latest(pending)?.version !== draft.version ||
         latest(pending)?.approvedVersion !== draft.version
@@ -340,16 +378,28 @@ export class Mailer {
         const row = s.customers.find((row) => row.id === c.id)!;
         row.status = "sending";
         row.messageId = messageId;
+        (s.sendRecords ??= []).push({
+          id: messageId,
+          customerId: c.id,
+          version: draft.version,
+          to: c.email,
+          from,
+          subject: draft.subject,
+          body: draft.body,
+          company: structuredClone(approvedCompany),
+          submittedAt: new Date().toISOString(),
+          status: "sending",
+        });
         log(s, "提交发送", messageId, c.id);
       });
       submitted = true;
       try {
-        const card = includeBusinessCard(state.company)
+        const card = includeBusinessCard(approvedCompany)
           ? useCodex
-            ? businessCardDataUrl(state.company, from)
+            ? businessCardDataUrl(approvedCompany, from)
             : `cid:${BUSINESS_CARD_CID}`
           : undefined;
-        const html = outreachHtml(draft.body, state.company, card);
+        const html = outreachHtml(draft.body, approvedCompany, card);
         const result: unknown = await t.sendMail({
           from,
           to: c.email,
@@ -358,9 +408,9 @@ export class Mailer {
           text: draft.body,
           html,
           attachments:
-            useCodex || !includeBusinessCard(state.company)
+            useCodex || !includeBusinessCard(approvedCompany)
               ? undefined
-              : [outreachAttachment(state.company, from)],
+              : [outreachAttachment(approvedCompany, from)],
           messageId,
         });
         if (
@@ -370,6 +420,13 @@ export class Mailer {
           typeof result.id === "string"
         )
           providerMessageId = result.id;
+        if (
+          result &&
+          typeof result === "object" &&
+          "threadId" in result &&
+          typeof result.threadId === "string"
+        )
+          threadId = result.threadId;
       } finally {
         t.close();
       }
@@ -378,6 +435,22 @@ export class Mailer {
         row.status = "sent";
         row.senderAccount = from;
         row.sentAt = new Date().toISOString();
+        const record = s.sendRecords?.find((r) => r.id === messageId);
+        if (record) {
+          record.status = "sent";
+          record.sentAt = row.sentAt;
+          record.providerMessageId = providerMessageId;
+          record.threadId = threadId;
+        }
+        row.workflow = {
+          stage: "contacted",
+          tags: [],
+          owner: "",
+          nextFollowUp: "",
+          notes: "",
+          ...row.workflow,
+        };
+        if (row.workflow.stage === "lead") row.workflow.stage = "contacted";
         if (providerMessageId) row.providerMessageId = providerMessageId;
         row.error = undefined;
         log(
@@ -399,6 +472,8 @@ export class Mailer {
       this.store.mutate((s) => {
         const row = s.customers.find((row) => row.id === c.id)!;
         row.status = definite ? "failed" : "uncertain";
+        const record = s.sendRecords?.find((r) => r.id === messageId);
+        if (record) record.status = row.status;
         row.error = definite
           ? `发送失败：${e.message}`
           : "提交结果不确定，请核查邮箱已发送记录，勿直接重试。";

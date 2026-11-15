@@ -24,6 +24,7 @@ export async function publicAddress(host: string) {
 async function download(
   url: URL,
   redirects = 0,
+  signal?: AbortSignal,
 ): Promise<{ text: string; url: URL; status: number }> {
   if (
     url.protocol !== "https:" ||
@@ -32,11 +33,13 @@ async function download(
     (url.port && url.port !== "443")
   )
     throw new Error("客户网站需为标准 HTTPS 公网地址");
+  signal?.throwIfAborted();
   const address = await publicAddress(url.hostname);
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,
       {
+        signal,
         headers: {
           "User-Agent": "IntelMailResearch/0.1",
           Accept: "text/html,text/plain",
@@ -54,7 +57,7 @@ async function download(
             return reject(
               new Error("网站跳转到其他域名，请更新客户网站后重试"),
             );
-          download(next, redirects + 1).then(resolve, reject);
+          download(next, redirects + 1, signal).then(resolve, reject);
           return;
         }
         if (!/text\/(html|plain)/i.test(res.headers["content-type"] || "")) {
@@ -86,11 +89,14 @@ async function download(
     req.on("error", reject);
   });
 }
-export async function research(website: string): Promise<Source[]> {
+export async function research(
+  website: string,
+  signal?: AbortSignal,
+): Promise<Source[]> {
   if (!website.trim()) return [];
   const url = new URL(website);
   const robotsUrl = new URL("/robots.txt", url);
-  const response = await download(robotsUrl);
+  const response = await download(robotsUrl, 0, signal);
   if (response.status !== 404 && response.status !== 200)
     throw new Error("无法确认网站抓取规则");
   const robots = robotsParser(
@@ -99,7 +105,7 @@ export async function research(website: string): Promise<Source[]> {
   );
   if (robots.isAllowed(url.href, "IntelMailResearch") === false)
     throw new Error("网站不允许自动读取");
-  const home = await download(url);
+  const home = await download(url, 0, signal);
   if (home.status !== 200)
     throw new Error(`网站返回 ${home.status}，未绕过访问限制`);
   const sources: Source[] = [];
@@ -143,11 +149,23 @@ export async function research(website: string): Promise<Source[]> {
   );
   if (crawlDelay > 30) return sources;
   for (const link of [...links].slice(0, 2)) {
-    await new Promise((resolve) => setTimeout(resolve, crawlDelay * 1000));
+    signal?.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", abort);
+        resolve();
+      }, crawlDelay * 1000);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
     try {
-      const page = await download(new URL(link));
+      const page = await download(new URL(link), 0, signal);
       if (page.status === 200) extract(page);
     } catch {
+      signal?.throwIfAborted();
       /* The source list contains only pages actually fetched. */
     }
   }

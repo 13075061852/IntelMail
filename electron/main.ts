@@ -1,3 +1,11 @@
+import { StateFeed } from "../shared/state-delta.js";
+import { mailSearchSchema } from "../shared/mail-search.js";
+import {
+  exportBusiness,
+  parseBusiness,
+  restoreBusiness,
+} from "../shared/backup.js";
+import { collectReplies } from "../shared/workspace.js";
 import {
   app,
   BrowserWindow,
@@ -10,7 +18,7 @@ import {
   session as electronSession,
 } from "electron";
 import { join, dirname } from "node:path";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import { prepareMailAccount } from "./mail-accounts.js";
@@ -95,6 +103,13 @@ else {
       const balances = new ProviderBalanceService(
         modelAuth.vault,
         (input, init) => net.fetch(input, init),
+        Date.now,
+        async (providerId) => {
+          const runtime = await modelAuth.runtime();
+          await runtime.getAuth(providerId, {
+            signal: AbortSignal.timeout(10000),
+          });
+        },
       );
       const composer = new Composer(store, app.getPath("userData"), modelAuth, {
         onProgress: (progress) =>
@@ -173,6 +188,11 @@ else {
       mailbox = new MailboxSync(
         mailboxSource,
         (snapshot) => {
+          if (snapshot.account) {
+            const next = store.get();
+            if (collectReplies(next, snapshot.account, snapshot.messages))
+              store.save(next);
+          }
           window?.webContents.send("gmail:mailbox", snapshot);
           if (!snapshot.account || snapshot.newCount === 0) {
             mailNotification?.close();
@@ -325,8 +345,29 @@ else {
             throw new Error("非法请求来源");
           return fn(data);
         });
+      const stateFeed = new StateFeed();
+      handle("state:delta", (version) =>
+        stateFeed.read(
+          store.get(),
+          z.number().int().nonnegative().parse(version),
+        ),
+      );
       handle("state", () => store.get());
       handle("mail:queue", () => mailer.status());
+      let closeGuard = false;
+      handle("window:close-guard", (value) => {
+        closeGuard = z.boolean().parse(value);
+      });
+      handle("window:close", () => {
+        closeGuard = false;
+        window?.close();
+      });
+      window?.on("close", (event) => {
+        if (closeGuard) {
+          event.preventDefault();
+          window?.webContents.send("window:close-request");
+        }
+      });
       handle("window:modal", (data) => {
         if (typeof data !== "boolean")
           throw new Error("Invalid window modal state");
@@ -449,6 +490,89 @@ else {
         if (c.type === "approve") composer.learnApprovals(c.ids);
         return next;
       });
+      let restorePreview: { token: string; value: unknown } | undefined;
+      handle("workspace", async (data) => {
+        const request = z
+          .discriminatedUnion("type", [
+            z.object({ type: z.literal("export") }),
+            z.object({ type: z.literal("backup-preview") }),
+            z.object({
+              type: z.literal("backup-restore"),
+              token: z.string().uuid(),
+            }),
+            z.object({ type: z.literal("import-status") }),
+            z.object({
+              type: z.literal("import-control"),
+              action: z.enum(["retry", "pause", "resume", "remove"]),
+            }),
+            z.object({
+              type: z.literal("generation-control"),
+              action: z.enum(["stop-pending", "cancel"]),
+              customerId: z.string().max(100).optional(),
+            }),
+          ])
+          .parse(data);
+        if (request.type === "generation-control") {
+          composer.control(request.action, request.customerId);
+          return {};
+        }
+        if (request.type === "import-status")
+          return { importStatus: customerImport.status() };
+        if (request.type === "import-control")
+          return { importStatus: await customerImport.control(request.action) };
+        if (!window) throw new Error("窗口尚未准备好");
+        if (request.type === "export") {
+          const chosen = await dialog.showSaveDialog(window, {
+            defaultPath: `IntelMail-${new Date().toISOString().slice(0, 10)}.json`,
+            filters: [{ name: "业务备份", extensions: ["json"] }],
+          });
+          if (chosen.canceled || !chosen.filePath) return { canceled: true };
+          writeFileSync(
+            chosen.filePath,
+            JSON.stringify(exportBusiness(store.get()), null, 2),
+            "utf8",
+          );
+          return { path: chosen.filePath };
+        }
+        if (request.type === "backup-preview") {
+          restorePreview = undefined;
+          const chosen = await dialog.showOpenDialog(window, {
+            properties: ["openFile"],
+            filters: [{ name: "业务备份", extensions: ["json"] }],
+          });
+          if (chosen.canceled || !chosen.filePaths[0])
+            return { canceled: true };
+          if (statSync(chosen.filePaths[0]).size > 100_000_000)
+            throw new Error("备份超过 100 MB，请分批恢复");
+          const value = parseBusiness(
+            JSON.parse(readFileSync(chosen.filePaths[0], "utf8")),
+          );
+          const token = crypto.randomUUID();
+          restorePreview = { token, value };
+          return {
+            preview: {
+              token,
+              customers: value.data.customers.length,
+              messages: value.data.sendRecords?.length ?? 0,
+              createdAt: value.createdAt,
+            },
+          };
+        }
+        if (
+          hasSendingMail() ||
+          composer.isRunning() ||
+          customerImport.status().running
+        )
+          throw new Error("请等待当前任务完成后再恢复");
+        if (!restorePreview || request.token !== restorePreview.token)
+          throw new Error("恢复预览已失效，请重新选择文件");
+        const next = restoreBusiness(store.get(), restorePreview.value);
+        store.backup();
+        store.save(next);
+        store.clearMailBodies();
+        restorePreview = undefined;
+        return {};
+      });
       handle("generate", (data) => composer.generate(idsSchema.parse(data)));
       handle("generation:progress", () => composer.generationProgress());
       handle("draft:translate", (data) => {
@@ -489,7 +613,10 @@ else {
       handle("mail:drafts", () => mailDrafts.list());
       handle("mail:draft-action", (data) => {
         const action = mailDraftActionSchema.parse(data);
+        if (action.type === "resolve") return mailDrafts.resolve(action);
         if (action.type === "save") return mailDrafts.save(action);
+        if (action.type === "forward")
+          return mailDrafts.forward(action.messageId, action.account);
         if (action.type === "reply")
           return mailDrafts.reply(action.messageId, action.account);
         if (action.type === "approve")
@@ -509,7 +636,9 @@ else {
           mailDrafts.approve(saved.id, saved.version);
           return mailer.sendDraft(saved.id, saved.version);
         }
-        return mailer.sendDraft(action.id, action.version);
+        if (action.type === "send")
+          return mailer.sendDraft(action.id, action.version);
+        throw new Error("不支持的邮件操作");
       });
       handle("gmail:status", () => mailboxSource.status());
       handle("gmail:credential", async (data) => {
@@ -641,6 +770,25 @@ else {
       handle("gmail:sync", () => mailbox.refresh());
       handle("gmail:dismiss-new", () => mailbox.dismissNew());
       handle("gmail:inbox", async () => (await mailbox.refresh()).messages);
+      handle("gmail:search", async (data) => {
+        const source = activeMailboxSource(),
+          identity = source.status();
+        const query = mailSearchSchema.parse(data);
+        const result = await source.search(query);
+        if (
+          activeMailboxSource() !== source ||
+          source.status().email !== identity.email ||
+          source.status().connectionRevision !== identity.connectionRevision
+        )
+          throw new Error("邮箱已切换，请重新搜索");
+        mailbox.registerSearch(result.messages);
+        if (identity.email && query.folder === "inbox") {
+          const next = store.get();
+          if (collectReplies(next, identity.email, result.messages))
+            store.save(next);
+        }
+        return result;
+      });
       handle("gmail:sent", async () => activeMailboxSource().sent(20));
       handle("gmail:more", () => mailbox.loadMore());
       handle("gmail:sender-icons", (data) =>

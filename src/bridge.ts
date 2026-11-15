@@ -1,3 +1,4 @@
+import { mergeState } from "../shared/state-delta";
 import {
   applyCommand,
   demoState,
@@ -23,6 +24,12 @@ function load(): AppState {
   }
 }
 const browser: Bridge = {
+  searchMail: async () => {
+    throw new Error("请在桌面端搜索邮件");
+  },
+  workspace: async () => {
+    throw new Error("请在桌面端管理工作区");
+  },
   getMailDrafts: async () => [],
   mailDraftAction: async () => {
     throw new Error("请在 IntelMail 桌面端编辑和发送邮件");
@@ -130,5 +137,26 @@ const browser: Bridge = {
     };
   },
 };
-export const api = window.intelmail ?? browser;
+let stateVersion = 0;
+let cachedState: AppState | undefined;
+let stateQueue: Promise<unknown> = Promise.resolve();
+const desktop = window.intelmail;
+export const api: Bridge = desktop
+  ? {
+      ...desktop,
+      getState: () => {
+        if (!desktop.getStateDelta) return desktop.getState();
+        const next = stateQueue.then(async () => {
+          const delta = await desktop.getStateDelta!(stateVersion);
+          cachedState = mergeState(cachedState, delta);
+          stateVersion = delta.version;
+          return cachedState;
+        });
+        stateQueue = next.catch(() => {
+          stateVersion = 0;
+        });
+        return next;
+      },
+    }
+  : browser;
 export const isDesktop = !!window.intelmail;

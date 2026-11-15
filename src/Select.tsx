@@ -75,7 +75,14 @@ export function Select({
     if (controlled === undefined) setInner(next);
     setOpen(false);
     trigger.current?.focus();
-    if (next !== value) onChange?.(next);
+    if (next !== value) {
+      onChange?.(next);
+      requestAnimationFrame(() =>
+        trigger.current
+          ?.closest("form")
+          ?.dispatchEvent(new Event("change", { bubbles: true })),
+      );
+    }
   }
 
   function openMenu() {
@@ -98,6 +105,10 @@ export function Select({
 
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
     if (event.key === "Escape") {
+      if (open) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       setOpen(false);
       return;
     }

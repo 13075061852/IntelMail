@@ -1,3 +1,8 @@
+import {
+  gmailQuery,
+  type MailSearch,
+  type MailSearchResult,
+} from "../shared/mail-search.js";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
@@ -72,6 +77,9 @@ function message(raw: gmail_v1.Schema$Message): InboxMessage {
     id: String(raw.id),
     from: headers.from || "",
     replyTo: headers["reply-to"] || undefined,
+    inReplyTo: headers["in-reply-to"] || undefined,
+    references: headers.references?.split(/\s+/),
+    threadId: raw.threadId || undefined,
     subject: headers.subject || "（无主题）",
     date:
       headers.date ||
@@ -629,7 +637,14 @@ export class GoogleGmailService {
             userId: "me",
             id: String(item.id),
             format: "metadata",
-            metadataHeaders: ["From", "Reply-To", "Subject", "Date"],
+            metadataHeaders: [
+              "From",
+              "Reply-To",
+              "Subject",
+              "Date",
+              "In-Reply-To",
+              "References",
+            ],
           });
           return message(full.data);
         }),
@@ -637,6 +652,43 @@ export class GoogleGmailService {
       rows.push(...batch);
     }
     return rows;
+  }
+  async search(input: MailSearch): Promise<MailSearchResult> {
+    const gmail = this.gmailOf();
+    const result = await gmail.users.messages.list({
+      userId: "me",
+      labelIds: [input.folder === "sent" ? "SENT" : "INBOX"],
+      q: gmailQuery(input),
+      maxResults: 50,
+      pageToken: input.cursor,
+    });
+    const messages: InboxMessage[] = [];
+    const ids = result.data.messages ?? [];
+    for (let i = 0; i < ids.length; i += 5)
+      messages.push(
+        ...(await Promise.all(
+          ids.slice(i, i + 5).map(async (item) =>
+            message(
+              (
+                await gmail.users.messages.get({
+                  userId: "me",
+                  id: item.id!,
+                  format: "metadata",
+                  metadataHeaders: [
+                    "From",
+                    "Reply-To",
+                    "Subject",
+                    "Date",
+                    "In-Reply-To",
+                    "References",
+                  ],
+                })
+              ).data,
+            ),
+          ),
+        )),
+      );
+    return { messages, cursor: result.data.nextPageToken ?? undefined };
   }
   async inbox(limit = 20) {
     return this.listFolder("INBOX", limit);

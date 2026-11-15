@@ -99,9 +99,11 @@ export function customerResearchCandidates(customer: Customer) {
 
 export async function collectCustomerResearch(
   customer: Customer,
-  fetchWebsite: (url: string) => Promise<Source[]> = research,
+  fetchWebsite: ((url: string) => Promise<Source[]>) | undefined = undefined,
   onProgress?: (message: string) => void,
+  signal?: AbortSignal,
 ): Promise<ResearchEvidence> {
+  const fetchPage = fetchWebsite ?? ((url: string) => research(url, signal));
   const evidence: ResearchEvidence = {
     sources: [],
     attempts: [],
@@ -111,9 +113,10 @@ export async function collectCustomerResearch(
   if (!candidates.length)
     onProgress?.("没有可读取的网站线索，将基于已有客户资料继续分析");
   for (const candidate of candidates) {
+    signal?.throwIfAborted();
     onProgress?.(`正在读取 ${new URL(candidate.url).hostname} 的公开页面`);
     try {
-      const sources = await fetchWebsite(candidate.url);
+      const sources = await fetchPage(candidate.url);
       evidence.attempts.push({
         ...candidate,
         outcome: sources.length
@@ -126,6 +129,7 @@ export async function collectCustomerResearch(
       );
       if (sources.length) break;
     } catch (error) {
+      signal?.throwIfAborted();
       onProgress?.(
         `${new URL(candidate.url).hostname} 读取失败，将尝试其他线索或基于已有资料继续`,
       );

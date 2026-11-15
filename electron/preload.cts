@@ -2,6 +2,17 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { LoginFlow } from "../shared/auth.js";
 import type { Bridge } from "../shared/domain.js";
 const bridge: Bridge = {
+  setWindowCloseGuard: (enabled) =>
+    ipcRenderer.invoke("window:close-guard", enabled),
+  closeWindow: () => ipcRenderer.invoke("window:close"),
+  onWindowClose(callback) {
+    const listener = () => callback();
+    ipcRenderer.on("window:close-request", listener);
+    return () => ipcRenderer.removeListener("window:close-request", listener);
+  },
+  getStateDelta: (version) => ipcRenderer.invoke("state:delta", version),
+  searchMail: (request) => ipcRenderer.invoke("gmail:search", request),
+  workspace: (request) => ipcRenderer.invoke("workspace", request),
   getMailDrafts: () => ipcRenderer.invoke("mail:drafts"),
   mailDraftAction: (action) => ipcRenderer.invoke("mail:draft-action", action),
   getGmail: () => ipcRenderer.invoke("gmail:status"),

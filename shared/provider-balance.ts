@@ -9,6 +9,11 @@ export type ProviderBalance = {
     | "error"
     | "preview";
   amounts?: { currency: string; amount: string }[];
+  quota?: {
+    windows: { label: string; remainingPercent: number; resetsAt?: number }[];
+    credits?: string;
+    unlimitedCredits?: boolean;
+  };
   message?: string;
   checkedAt: number;
 };

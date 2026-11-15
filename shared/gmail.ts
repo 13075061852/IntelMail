@@ -38,6 +38,7 @@ export type GmailAction = {
 };
 export type MailboxSnapshot = {
   revision: number;
+  searchReadStates?: Record<string, boolean>;
   account?: string;
   messages: InboxMessage[];
   syncing: boolean;
@@ -65,6 +66,9 @@ export type InboxMessage = {
   id: string;
   from: string;
   replyTo?: string;
+  inReplyTo?: string;
+  references?: string[];
+  threadId?: string;
   subject: string;
   date: string;
   snippet: string;

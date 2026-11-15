@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   ProviderBalanceService,
   parseProviderBalance,
+  parseCodexQuota,
 } from "../electron/provider-balance.js";
 import { balanceAmount } from "../shared/provider-balance.js";
 import { providerBalanceRequestSchema } from "../shared/validation.js";
@@ -165,7 +166,7 @@ test("subscriptions, unsupported vendors, demo spaces and logged out accounts ma
       expires: 1,
     },
   };
-  assert.equal((await service.get("openai-codex")).status, "subscription");
+  assert.equal((await service.get("anthropic")).status, "subscription");
   active = undefined;
   assert.equal((await service.get("deepseek")).status, "unconfigured");
 });
@@ -210,4 +211,166 @@ test("vendor failures, lack of permissions and malformed responses show errors w
     }).success,
     false,
   );
+});
+
+const codexUsage = {
+  rate_limit: {
+    primary_window: {
+      used_percent: 20,
+      limit_window_seconds: 18000,
+      reset_at: 1900000000,
+    },
+    secondary_window: {
+      used_percent: 35,
+      limit_window_seconds: 604800,
+      reset_at: 1900500000,
+    },
+  },
+};
+const codexAccount = (id = "local-a", access = "secret-access-a") => ({
+  accountId: id,
+  credential: {
+    type: "oauth" as const,
+    access,
+    refresh: "secret-refresh",
+    expires: 9999999999999,
+    accountId: `remote-${id}`,
+  },
+});
+test("Codex quota parses real windows, zero remaining, overage and credits without inventing missing limits", () => {
+  const quota = parseCodexQuota(codexUsage);
+  assert.deepEqual(quota.windows, [
+    { label: "5 小时", remainingPercent: 80, resetsAt: 1900000000000 },
+    { label: "每周", remainingPercent: 65, resetsAt: 1900500000000 },
+  ]);
+  for (const used of [100, 120]) {
+    assert.equal(
+      parseCodexQuota({
+        rate_limit: {
+          primary_window: { used_percent: used, limit_window_seconds: 3600 },
+        },
+      }).windows[0].remainingPercent,
+      0,
+    );
+  }
+  for (const value of [
+    {},
+    { rate_limit: null },
+    { rate_limit: { primary_window: {} } },
+    {
+      rate_limit: {
+        primary_window: { used_percent: "20", limit_window_seconds: 18000 },
+      },
+    },
+  ]) {
+    assert.throws(() => parseCodexQuota(value));
+  }
+  assert.equal(
+    parseCodexQuota({ credits: { unlimited: false, balance: "0" } }).credits,
+    "0",
+  );
+  assert.equal(
+    parseCodexQuota({ credits: { unlimited: true } }).unlimitedCredits,
+    true,
+  );
+});
+test("Codex uses refreshed OAuth token and remote account ID only at fixed usage endpoint and caches safely", async () => {
+  let current = codexAccount();
+  let calls = 0;
+  let prepares = 0;
+  const service = new ProviderBalanceService(
+    { activeAccount: () => current },
+    async (url, options) => {
+      calls++;
+      assert.equal(url, "https://chatgpt.com/backend-api/wham/usage");
+      const headers = new Headers(options?.headers);
+      assert.equal(headers.get("Authorization"), "Bearer refreshed-secret");
+      assert.equal(headers.get("ChatGPT-Account-Id"), "remote-local-a");
+      assert.equal(options?.redirect, "error");
+      return response(codexUsage);
+    },
+    () => 1000,
+    async () => {
+      prepares++;
+      current = codexAccount("local-a", "refreshed-secret");
+    },
+  );
+  const result = await service.get("openai-codex");
+  assert.equal(result.status, "ok");
+  assert.equal(result.accountId, "local-a");
+  assert.equal(result.quota?.windows[0].remainingPercent, 80);
+  assert.equal(result.amounts, undefined);
+  assert.ok(!JSON.stringify(result).includes("secret"));
+  // A token rotation intentionally changes the cache key.
+  await service.get("openai-codex");
+  await service.get("openai-codex");
+  assert.equal(calls, 2);
+  assert.equal(prepares, 2);
+  await service.get("openai-codex", true);
+  assert.equal(calls, 3);
+});
+test("Codex refuses changed accounts during token refresh and reports unavailable quota without fake percentages", async () => {
+  let current = codexAccount();
+  let calls = 0;
+  const service = new ProviderBalanceService(
+    { activeAccount: () => current },
+    async () => {
+      calls++;
+      return response(codexUsage);
+    },
+    () => 1000,
+    async () => {
+      current = codexAccount("local-b");
+    },
+  );
+  assert.equal((await service.get("openai-codex")).status, "error");
+  assert.equal(calls, 0);
+  for (const status of [401, 403, 429, 500]) {
+    const failing = new ProviderBalanceService(
+      { activeAccount: () => codexAccount() },
+      async () => response({ secret: "hidden" }, status),
+    );
+    const result = await failing.get("openai-codex");
+    assert.equal(result.status, "error");
+    assert.equal(result.quota, undefined);
+    assert.ok(!JSON.stringify(result).includes("hidden"));
+  }
+  const missing = new ProviderBalanceService(
+    { activeAccount: () => codexAccount() },
+    async () => response({}),
+  );
+  assert.equal((await missing.get("openai-codex")).status, "error");
+});
+
+test("Codex derives missing account ID from token claims and does not query expired credentials or demo accounts", async () => {
+  const claims = Buffer.from(
+    JSON.stringify({
+      "https://api.openai.com/auth": { chatgpt_account_id: "jwt-account" },
+    }),
+  ).toString("base64url");
+  const active = codexAccount();
+  active.credential.access = `header.${claims}.signature`;
+  delete (active.credential as { accountId?: string }).accountId;
+  let calls = 0;
+  const service = new ProviderBalanceService(
+    { activeAccount: () => active },
+    async (_url, options) => {
+      calls++;
+      assert.equal(
+        new Headers(options?.headers).get("ChatGPT-Account-Id"),
+        "jwt-account",
+      );
+      return response(codexUsage);
+    },
+    () => 1000,
+  );
+  assert.equal(
+    (await service.get("openai-codex", false, true)).status,
+    "preview",
+  );
+  assert.equal(calls, 0);
+  assert.equal((await service.get("openai-codex")).status, "ok");
+  active.credential.expires = 500;
+  assert.equal((await service.get("openai-codex", true)).status, "error");
+  assert.equal(calls, 1);
 });

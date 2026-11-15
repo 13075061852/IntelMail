@@ -121,6 +121,7 @@ export function GenerationProgressPanel({
         className={`generation-progress ${failed ? "has-failure" : ""}`}
         aria-label="研究与写信进度"
       >
+        <GenerationControls progress={progress} />
         <div className="generation-summary">
           {progress.running ? (
             <Loader2 size={17} className="spin" />
@@ -349,5 +350,86 @@ export function GenerationProgressPanel({
         </Dialog>
       )}
     </>
+  );
+}
+
+function GenerationControls({ progress }: { progress: GenerationProgress }) {
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  async function act(action: "stop-pending" | "cancel", customerId?: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await api.workspace({ type: "generation-control", action, customerId });
+    } catch (e) {
+      setError(displayError(e instanceof Error ? e.message : String(e)));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="generation-controls">
+      <div className="action-row">
+        {progress.running ? (
+          <>
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => void act("stop-pending")}
+            >
+              停止后续任务
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => void act("cancel")}
+            >
+              取消本批
+            </button>
+            {progress.active.map((task) => (
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy}
+                key={task.customerId}
+                onClick={() => void act("cancel", task.customerId)}
+              >
+                取消 {task.customerName}
+              </button>
+            ))}
+          </>
+        ) : (
+          !!progress.retryIds?.length && (
+            <button
+              type="button"
+              className="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  await api.generate(progress.retryIds!);
+                } catch (e) {
+                  setError(
+                    displayError(e instanceof Error ? e.message : String(e)),
+                  );
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              重试失败及未完成项（{progress.retryIds.length}）
+            </button>
+          )
+        )}
+      </div>
+      {error && (
+        <div role="alert" className="warning">
+          {error}
+        </div>
+      )}
+    </div>
   );
 }

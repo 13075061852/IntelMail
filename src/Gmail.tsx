@@ -1,3 +1,4 @@
+import { MailSearchPanel } from "./MailSearch";
 import { useEffect, useRef, useState } from "react";
 import {
   Mail,
@@ -26,6 +27,7 @@ import { Dialog } from "./Dialog";
 import { MailComposer } from "./MailComposer";
 import { MailHtml } from "./MailHtml";
 import { SenderBadge } from "./SenderBadge";
+import { MailAccountRow } from "./MailAccountRow";
 import { LinkifiedText } from "./LinkifiedText";
 import type { MailDraft } from "../shared/outgoing";
 import {
@@ -241,9 +243,11 @@ export function GmailConnect({
           onClick={() => action("connect-google-account")}
         >
           <Plus size={14} />
-          {googleAccounts.length
-            ? "添加 Google 账号"
-            : "添加 Google 账号并授权"}
+          {embedded
+            ? "添加账户"
+            : googleAccounts.length
+              ? "添加 Google 账号"
+              : "添加 Google 账号并授权"}
         </button>
       )}
       {!pending && !isGoogle && (
@@ -253,11 +257,15 @@ export function GmailConnect({
           disabled={busy || !isDesktop}
           onClick={() => action(isQQ ? "connect-qq" : "connect-codex")}
         >
-          {connected
-            ? `重新连接 ${isQQ ? "QQ 邮箱" : "Codex Gmail"}`
-            : isQQ
-              ? "连接 QQ 邮箱"
-              : "使用 Codex Gmail 插件连接"}
+          {embedded
+            ? connected
+              ? "重新连接"
+              : "连接账户"
+            : connected
+              ? `重新连接 ${isQQ ? "QQ 邮箱" : "Codex Gmail"}`
+              : isQQ
+                ? "连接 QQ 邮箱"
+                : "使用 Codex Gmail 插件连接"}
         </button>
       )}
       {!status.connected && !provider && !pending && (
@@ -314,7 +322,7 @@ export function GmailConnect({
     status.oauthConfigured &&
     !status.pushConfigured && (
       <p className="google-setup-note">
-        未配置实时推送，收件箱每分钟同步一次。
+        {!embedded && "未配置实时推送，收件箱每分钟同步一次。"}
         <button
           type="button"
           className="text-button"
@@ -328,84 +336,69 @@ export function GmailConnect({
   const googleCards = isGoogle && (
     <div className="google-account-stack" aria-label="Google 邮箱账号">
       {googleAccounts.map((account) => (
-        <article
+        <MailAccountRow
           key={account.email}
-          className={`gmail-card google-account-card ${account.active ? "connected" : "offline"}`}
+          name={account.email}
+          status={account.active ? "当前账号" : "已保存"}
+          active={account.active}
         >
-          <div className="gmail-card-head google-account-row">
-            <div className="gmail-card-identity">
-              <span className="gmail-card-icon" aria-hidden="true">
-                <Mail size={16} />
-              </span>
-              <div className="gmail-card-text">
-                <strong>{account.email}</strong>
-              </div>
-              {account.active ? (
-                <span className="gmail-card-badge">当前账号</span>
-              ) : (
-                <span className="gmail-card-badge inactive">已保存</span>
-              )}
-            </div>
-            <div className="google-account-actions">
-              {account.active ? (
-                <>
-                  <button
-                    type="button"
-                    className="button"
-                    disabled={busy}
-                    onClick={() => action("verify")}
-                  >
-                    测试连接
-                  </button>
-                  <button
-                    type="button"
-                    className="text-button"
-                    disabled={busy}
-                    onClick={() =>
-                      action("disconnect-google-account", account.email)
-                    }
-                  >
-                    断开账号
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="button primary"
-                    disabled={busy}
-                    onClick={() =>
-                      action("switch-google-account", account.email)
-                    }
-                  >
-                    切换到此账号
-                  </button>
-                  <button
-                    type="button"
-                    className="text-button"
-                    disabled={busy}
-                    onClick={() =>
-                      action("disconnect-google-account", account.email)
-                    }
-                  >
-                    断开账号
-                  </button>
-                </>
-              )}
-            </div>
+          <div className="google-account-actions">
+            {account.active ? (
+              <>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={busy}
+                  onClick={() => action("verify")}
+                >
+                  测试连接
+                </button>
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() =>
+                    action("disconnect-google-account", account.email)
+                  }
+                >
+                  断开账号
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={busy}
+                  onClick={() => action("switch-google-account", account.email)}
+                >
+                  切换使用
+                </button>
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() =>
+                    action("disconnect-google-account", account.email)
+                  }
+                >
+                  断开账号
+                </button>
+              </>
+            )}
           </div>
-        </article>
+        </MailAccountRow>
       ))}
       {!!googleAccounts.length && (
         <div className="google-account-add">
           {status.oauthConfigured ? (
             <button
               type="button"
-              className="button primary"
+              className={embedded ? "button" : "button primary"}
               disabled={busy || !isDesktop}
               onClick={() => action("connect-google-account")}
             >
-              <Plus size={14} /> 添加 Google 账号
+              <Plus size={14} /> {embedded ? "添加账户" : "添加 Google 账号"}
             </button>
           ) : (
             <button
@@ -426,23 +419,14 @@ export function GmailConnect({
     return (
       <section className="google-account-panel">
         {googleCards}
-        {googleAccounts.length > 0 && pushNote}
+
         {!googleAccounts.length && (
-          <div className="gmail-card offline google-empty-card">
-            <div className="gmail-card-head">
-              <div className="gmail-card-identity">
-                <span className="gmail-card-icon">
-                  <Mail size={16} />
-                </span>
-                <div className="gmail-card-text">
-                  <strong>Google Gmail</strong>
-                  <span>还没有连接账号</span>
-                </div>
-              </div>
+          <>
+            <MailAccountRow name="Google Gmail API" status="未连接">
               {actions}
-            </div>
+            </MailAccountRow>
             {pushNote}
-          </div>
+          </>
         )}
         {notice}
         {confirmDialog}
@@ -450,25 +434,14 @@ export function GmailConnect({
     );
   if (embedded)
     return (
-      <section className={`gmail-card ${connected ? "connected" : "offline"}`}>
-        <div className="gmail-card-head">
-          <div className="gmail-card-identity">
-            <span className="gmail-card-icon" aria-hidden="true">
-              <Mail size={16} />
-            </span>
-            <div className="gmail-card-text">
-              <strong>
-                {connected && status.email ? status.email : providerName}
-              </strong>
-            </div>
-          </div>
-          {connected ? (
-            <span className="gmail-card-badge">已连接</span>
-          ) : (
-            actions
-          )}
-        </div>
-        {connected && <div className="gmail-card-footer">{actions}</div>}
+      <section className="mail-connection-panel">
+        <MailAccountRow
+          name={connected && status.email ? status.email : providerName}
+          status={connected ? "当前账号" : "未连接"}
+          active={connected}
+        >
+          {actions}
+        </MailAccountRow>
         {notice}
         {confirmDialog}
       </section>
@@ -636,21 +609,32 @@ export function GmailInbox() {
     [folder, setFolder] = useState<"inbox" | "sent">("inbox"),
     [sentMessages, setSentMessages] = useState<InboxMessage[]>([]),
     [sentLoading, setSentLoading] = useState(false);
+  const [searchMessages, setSearchMessages] = useState<InboxMessage[]>();
   const request = useRef(0),
     mounted = useRef(true),
     bodyCache = useRef(new Map<string, InboxMessage>()),
     restoredEntry = useRef(""),
     restoreRequested = useRef("");
   const accountKey = `${status.email || ""}:${status.connectionRevision || 0}`;
+  useEffect(() => {
+    if (snapshot.account !== status.email || !snapshot.searchReadStates) return;
+    setSearchMessages((rows) =>
+      rows?.map((row) => ({
+        ...row,
+        unread: snapshot.searchReadStates?.[row.id] ?? row.unread,
+      })),
+    );
+  }, [snapshot.revision, status.email]);
   const viewKey = `${accountKey}:${folder}`;
   const accountRef = useRef(viewKey);
   accountRef.current = viewKey;
   const messages =
-    status.connected && folder === "sent"
+    searchMessages ??
+    (status.connected && folder === "sent"
       ? sentMessages
       : snapshot.account === status.email && status.connected
         ? snapshot.messages
-        : [];
+        : []);
   const selected =
     selection?.key === viewKey && status.connected ? selection.mail : undefined;
   const selectedUnread = selected
@@ -677,6 +661,7 @@ export function GmailInbox() {
     setError("");
     setFilter("all");
     setFolder("inbox");
+    setSearchMessages(undefined);
     setSentMessages([]);
     setSelectedIds([]);
     setSelectMode(false);
@@ -694,11 +679,14 @@ export function GmailInbox() {
     bodyCache.current.clear();
   }, [folder]);
   async function refresh() {
+    const key = viewKey;
     setError("");
     if (folder === "sent") {
       setSentLoading(true);
       try {
-        setSentMessages(await api.gmailSent());
+        const messages = await api.gmailSent();
+        if (mounted.current && accountRef.current === key)
+          setSentMessages(messages);
       } catch (e) {
         if (mounted.current) setError(friendly(e));
       } finally {
@@ -723,6 +711,7 @@ export function GmailInbox() {
   }
   function openFolder(next: "inbox" | "sent") {
     if (next === folder) return;
+    setSearchMessages(undefined);
     // A mail picked in one folder must not stay in the reader of the other.
     request.current++;
     setSelection(undefined);
@@ -733,11 +722,13 @@ export function GmailInbox() {
     setFolder(next);
     setError("");
     if (next === "sent") {
+      const key = `${accountKey}:sent`;
       setSentLoading(true);
       void api
         .gmailSent()
         .then((rows) => {
-          if (mounted.current) setSentMessages(rows);
+          if (mounted.current && accountRef.current === key)
+            setSentMessages(rows);
         })
         .catch((e) => {
           if (mounted.current) setError(friendly(e));
@@ -857,6 +848,7 @@ export function GmailInbox() {
     }
   }
   async function deleteSelected(ids = selected ? [selected.id] : []) {
+    const key = viewKey;
     if (!ids.length || status.provider === "codex") return;
     const isSent = folder === "sent",
       gone = new Set(ids);
@@ -864,6 +856,8 @@ export function GmailInbox() {
     setDeleting(true);
     try {
       await api.gmailDeleteMany(ids);
+      if (!mounted.current || accountRef.current !== key) return;
+      setSearchMessages((rows) => rows?.filter((row) => !gone.has(row.id)));
       if (selected && gone.has(selected.id)) setSelection(undefined);
       if (isSent)
         setSentMessages((rows) => rows.filter((row) => !gone.has(row.id)));
@@ -929,7 +923,7 @@ export function GmailInbox() {
       setTranslationBusy(false);
     }
   }
-  async function reply() {
+  async function reply(type: "reply" | "forward" = "reply") {
     if (!selected || !status.email || replyBusy) return;
     const key = viewKey,
       serial = request.current;
@@ -937,7 +931,7 @@ export function GmailInbox() {
     setError("");
     try {
       const draft = await api.mailDraftAction({
-        type: "reply",
+        type,
         account: status.email,
         messageId: selected.id,
       });
@@ -1073,6 +1067,17 @@ export function GmailInbox() {
         <div className="gmail-sync-error" role="alert">
           {problem}
         </div>
+      )}
+      {status.connected && (
+        <MailSearchPanel
+          key={viewKey}
+          folder={folder}
+          onResults={(messages) => {
+            setSearchMessages(messages);
+            setSelectedIds([]);
+            setSelection(undefined);
+          }}
+        />
       )}
       {status.connected && (
         <div className={`gmail-mailbox ${selected ? "has-selected" : ""}`}>
@@ -1244,22 +1249,24 @@ export function GmailInbox() {
                 </div>
               )}
             </div>
-            {folder === "inbox" && snapshot.hasMore && (
-              <footer className="gmail-list-footer">
-                <span>已加载 {messages.length} 封</span>
-                <button
-                  className="text-button gmail-load-more"
-                  disabled={snapshot.syncing}
-                  onClick={() => void loadMore()}
-                >
-                  <ChevronDown
-                    size={12}
-                    className={snapshot.syncing ? "spin" : ""}
-                  />
-                  {snapshot.syncing ? "正在加载" : "加载更多"}
-                </button>
-              </footer>
-            )}
+            {searchMessages === undefined &&
+              folder === "inbox" &&
+              snapshot.hasMore && (
+                <footer className="gmail-list-footer">
+                  <span>已加载 {messages.length} 封</span>
+                  <button
+                    className="text-button gmail-load-more"
+                    disabled={snapshot.syncing}
+                    onClick={() => void loadMore()}
+                  >
+                    <ChevronDown
+                      size={12}
+                      className={snapshot.syncing ? "spin" : ""}
+                    />
+                    {snapshot.syncing ? "正在加载" : "加载更多"}
+                  </button>
+                </footer>
+              )}
           </section>
           <article className="gmail-reader" aria-busy={!!loadingId}>
             {selected ? (
@@ -1326,7 +1333,7 @@ export function GmailInbox() {
                       <button
                         className="text-button gmail-reader-reply"
                         disabled={!!loadingId || replyBusy}
-                        onClick={reply}
+                        onClick={() => void reply()}
                       >
                         {replyBusy ? (
                           <Loader2 size={13} className="spin" />
@@ -1334,6 +1341,13 @@ export function GmailInbox() {
                           <Reply size={13} />
                         )}
                         回复
+                      </button>
+                      <button
+                        className="text-button"
+                        disabled={!!loadingId || replyBusy}
+                        onClick={() => void reply("forward")}
+                      >
+                        转发正文
                       </button>
                       <button
                         className="text-button gmail-mark-button"

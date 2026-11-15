@@ -11,10 +11,14 @@ const endpoints: Record<
   string,
   {
     url: string;
-    kind: "deepseek" | "moonshot" | "openrouter";
+    kind: "deepseek" | "moonshot" | "openrouter" | "codex";
     currency?: string;
   }
 > = {
+  "openai-codex": {
+    url: "https://chatgpt.com/backend-api/wham/usage",
+    kind: "codex",
+  },
   deepseek: { url: "https://api.deepseek.com/user/balance", kind: "deepseek" },
   moonshotai: {
     url: "https://api.moonshot.ai/v1/users/me/balance",
@@ -34,6 +38,79 @@ const endpoints: Record<
 };
 function endpointFor(id: string) {
   return Object.hasOwn(endpoints, id) ? endpoints[id] : undefined;
+}
+// Matches Codex's backend RateLimitWindowSnapshot; never infer missing usage as 0%.
+// https://github.com/openai/codex/tree/main/codex-rs/codex-backend-openapi-models/src/models
+export function parseCodexQuota(
+  input: unknown,
+): NonNullable<ProviderBalance["quota"]> {
+  const window = z.object({
+    used_percent: z.number().finite().nonnegative(),
+    limit_window_seconds: z.number().int().positive(),
+    reset_at: z.number().int().nonnegative().optional(),
+  });
+  const data = z
+    .object({
+      rate_limit: z
+        .object({
+          primary_window: window.nullish(),
+          secondary_window: window.nullish(),
+        })
+        .nullish(),
+      credits: z
+        .object({
+          unlimited: z.boolean(),
+          balance: amount.nullish(),
+        })
+        .nullish(),
+    })
+    .parse(input);
+  const windows = [
+    data.rate_limit?.primary_window,
+    data.rate_limit?.secondary_window,
+  ]
+    .filter((entry) => entry != null)
+    .map((entry) => ({
+      label:
+        entry.limit_window_seconds === 604800
+          ? "每周"
+          : entry.limit_window_seconds % 86400 === 0
+            ? `${entry.limit_window_seconds / 86400} 天`
+            : entry.limit_window_seconds % 3600 === 0
+              ? `${entry.limit_window_seconds / 3600} 小时`
+              : `${entry.limit_window_seconds / 60} 分钟`,
+      remainingPercent: Math.max(
+        0,
+        Math.round((100 - entry.used_percent) * 10) / 10,
+      ),
+      resetsAt: entry.reset_at ? entry.reset_at * 1000 : undefined,
+    }));
+  if (
+    !windows.length &&
+    data.credits?.balance == null &&
+    !data.credits?.unlimited
+  )
+    throw new Error("Missing Codex quota");
+  return {
+    windows,
+    credits: data.credits?.balance ?? undefined,
+    unlimitedCredits: data.credits?.unlimited,
+  };
+}
+
+function codexAccountId(credential: {
+  access: string;
+  [key: string]: unknown;
+}): string {
+  if (typeof credential.accountId === "string" && credential.accountId)
+    return credential.accountId;
+  const claims = JSON.parse(
+    Buffer.from(credential.access.split(".")[1], "base64url").toString("utf8"),
+  );
+  return z
+    .string()
+    .min(1)
+    .parse(claims["https://api.openai.com/auth"]?.chatgpt_account_id);
 }
 function subtractCredits(credits: number, usage: number) {
   const parts = (value: number) => {
@@ -144,6 +221,7 @@ export class ProviderBalanceService {
     private vault: Pick<AuthVault, "activeAccount">,
     private request: BalanceFetch = fetch,
     private clock = Date.now,
+    private prepareOAuth?: (providerId: string) => Promise<void>,
   ) {}
   async get(
     providerId: string,
@@ -160,14 +238,16 @@ export class ProviderBalanceService {
       return { ...base, status: "preview", message: "示例空间不查询余额" };
     if (!active)
       return { ...base, status: "unconfigured", message: "请先登录服务商" };
-    if (active.credential.type === "oauth")
+    const codex =
+      providerId === "openai-codex" && active.credential.type === "oauth";
+    if (active.credential.type === "oauth" && !codex)
       return {
         ...base,
         status: "subscription",
         message: "订阅登录，不提供现金余额查询",
       };
     const endpoint = endpointFor(providerId);
-    if (!endpoint)
+    if (!endpoint || (endpoint.kind === "codex" && !codex))
       return {
         ...base,
         status: "unsupported",
@@ -176,7 +256,10 @@ export class ProviderBalanceService {
             ? "自定义接口不支持统一余额查询"
             : "该厂商未接入余额查询",
       };
-    const key = active.credential.key;
+    const key =
+      active.credential.type === "oauth"
+        ? active.credential.access
+        : active.credential.key;
     if (!key)
       return {
         ...base,
@@ -192,12 +275,26 @@ export class ProviderBalanceService {
     const work = (async (): Promise<ProviderBalance> => {
       let result: ProviderBalance;
       try {
+        const headers: Record<string, string> = {
+          Authorization: `Bearer ${key}`,
+          Accept: "application/json",
+        };
+        if (codex) {
+          await this.prepareOAuth?.(providerId);
+          const current = this.vault.activeAccount(providerId);
+          if (
+            current?.accountId !== active.accountId ||
+            current.credential.type !== "oauth"
+          )
+            throw new Error("Account changed");
+          if (current.credential.expires <= this.clock())
+            throw new Error("Expired credential");
+          headers.Authorization = `Bearer ${current.credential.access}`;
+          headers["ChatGPT-Account-Id"] = codexAccountId(current.credential);
+        }
         const response = await this.request(endpoint.url, {
           method: "GET",
-          headers: {
-            Authorization: `Bearer ${key}`,
-            Accept: "application/json",
-          },
+          headers,
           signal: AbortSignal.timeout(10000),
           redirect: "error",
           cache: "no-store",
@@ -205,8 +302,15 @@ export class ProviderBalanceService {
         });
         if (!response.ok) {
           void response.body?.cancel().catch(() => {});
-          const message =
-            response.status === 401
+          const message = codex
+            ? response.status === 401
+              ? "登录已过期，请重新登录"
+              : response.status === 403
+                ? "当前账号无法查询额度"
+                : response.status === 429
+                  ? "额度查询频繁，请稍后刷新"
+                  : "额度服务暂不可用"
+            : response.status === 401
               ? "余额查询凭据无效或已过期"
               : response.status === 403
                 ? providerId === "openrouter"
@@ -226,10 +330,14 @@ export class ProviderBalanceService {
             ...base,
             checkedAt: this.clock(),
             status: "ok",
-            amounts: parseProviderBalance(
-              providerId,
-              await jsonResponse(response),
-            ),
+            ...(codex
+              ? { quota: parseCodexQuota(await jsonResponse(response)) }
+              : {
+                  amounts: parseProviderBalance(
+                    providerId,
+                    await jsonResponse(response),
+                  ),
+                }),
           };
         }
       } catch {
@@ -237,7 +345,9 @@ export class ProviderBalanceService {
           ...base,
           checkedAt: this.clock(),
           status: "error",
-          message: "余额查询失败，请检查网络或稍后刷新",
+          message: codex
+            ? "额度查询失败，请刷新或重新登录"
+            : "余额查询失败，请检查网络或稍后刷新",
         };
       }
       // A late reply may be returned to its original caller, but never changes another account's cache.

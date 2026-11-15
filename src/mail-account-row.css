@@ -1,0 +1,106 @@
+.mail-connection-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+  min-height: 76px;
+  padding: 16px 0;
+}
+.mail-connection-row + .mail-connection-row {
+  border-top: 1px solid #edf0f5;
+}
+.mail-connection-identity {
+  display: flex;
+  align-items: center;
+  flex: 1 1 220px;
+  gap: 10px;
+  min-width: 0;
+}
+.mail-connection-identity > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #24334a;
+  font-size: 13px;
+  font-weight: 500;
+}
+.mail-connection-identity .gmail-card-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: #f1f4f8;
+  color: #607c9e;
+  flex-shrink: 0;
+}
+.mail-connection-status {
+  flex-shrink: 0;
+  color: #8993a2;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.mail-connection-status.active {
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: #eaf6f0;
+  color: #268064;
+}
+.mail-connection-actions,
+.mail-connection-actions .gmail-actions,
+.mail-connection-actions .google-account-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.settings-main .mail-connection-actions .gmail-actions {
+  margin: 0;
+}
+.mail-connection-actions .button,
+.mail-connection-actions .text-button {
+  min-height: 34px;
+  font-size: 12px;
+  white-space: normal;
+}
+.mail-connection-actions .button {
+  box-shadow: none;
+  border-radius: 7px;
+}
+.mail-accounts .mail-account-footer,
+.mail-accounts .google-account-add {
+  margin: 0;
+  padding: 10px 0 0;
+  border: 0;
+}
+.mail-accounts .mail-account-footer .button,
+.mail-accounts .google-account-add .button {
+  min-height: 34px;
+  font-size: 12px;
+  border-radius: 7px;
+  box-shadow: none;
+}
+.mail-accounts .google-account-stack {
+  gap: 0;
+}
+.mail-accounts .google-setup-note {
+  margin-top: 12px;
+}
+.mail-accounts .google-setup-note .text-button {
+  margin-left: 0;
+}
+@media (max-width: 640px) {
+  .mail-connection-identity {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+  }
+  .mail-connection-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .mail-connection-actions .gmail-actions,
+  .mail-connection-actions .google-account-actions {
+    justify-content: flex-start;
+  }
+}

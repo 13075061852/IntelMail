@@ -14,8 +14,21 @@ export type MailDraft = {
   sentAt?: string;
   providerMessageId?: string;
   error?: string;
+  resolutions?: {
+    outcome: "sent" | "not-sent";
+    note: string;
+    at: string;
+    version: number;
+  }[];
 };
 export type MailDraftAction =
+  | {
+      type: "resolve";
+      id: string;
+      version: number;
+      outcome: "sent" | "not-sent";
+      note: string;
+    }
   | {
       type: "save";
       account: string;
@@ -25,7 +38,7 @@ export type MailDraftAction =
       subject: string;
       body: string;
     }
-  | { type: "reply"; account: string; messageId: string }
+  | { type: "reply" | "forward"; account: string; messageId: string }
   | { type: "approve" | "send"; id: string; version: number }
   /** Save, approve and send a hand-written mail in a single step. */
   | {

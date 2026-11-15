@@ -41,6 +41,11 @@ export function ModelPicker({
   }
   function choose(id: string) {
     onChange(id);
+    requestAnimationFrame(() =>
+      trigger.current
+        ?.closest("form")
+        ?.dispatchEvent(new Event("change", { bubbles: true })),
+    );
     close(true);
   }
   function show(last = false) {

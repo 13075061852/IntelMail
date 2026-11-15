@@ -28,12 +28,49 @@ export const settingsSchema = z.object({
   generationConcurrency: z.number().int().min(1).max(5).default(3),
   intervalSeconds: z.number().int().min(10).max(86400),
   dailyLimit: z.number().int().min(1).max(100000),
+  customerImportPaused: z.boolean().optional(),
   customerImportPath: z.string().max(1000).optional(),
+});
+export const workflowSchema = z.object({
+  stage: z.enum([
+    "lead",
+    "contacted",
+    "replied",
+    "interested",
+    "won",
+    "closed",
+  ]),
+  tags: z.array(z.string().trim().min(1).max(50)).max(30),
+  owner: z.string().max(100),
+  nextFollowUp: z.string().regex(/^$|^\d{4}-\d{2}-\d{2}$/),
+  notes: z.string().max(10000),
 });
 export const commandSchema = z.discriminatedUnion("type", [
   z.object({
+    type: z.literal("customer-workflow"),
+    id: z.string().min(1),
+    workflow: workflowSchema,
+  }),
+  z.object({
+    type: z.literal("resolve-send"),
+    id: z.string().min(1),
+    outcome: z.enum(["sent", "not-sent"]),
+    note: z.string().trim().min(1).max(2000),
+  }),
+  z.object({ type: z.literal("follow-up"), id: z.string().min(1) }),
+  z.object({
+    type: z.literal("contact-rule"),
+    email: z.string().email(),
+    reason: z.enum(["manual", "unsubscribe", "bounce"]),
+    note: z.string().max(2000),
+    remove: z.boolean().optional(),
+  }),
+  z.object({
     type: z.literal("import"),
     customers: z.array(customerInput).min(1).max(10000),
+    overwrite: z
+      .array(z.enum(["name", "website", "country", "contact", "industry"]))
+      .optional(),
   }),
   z.object({
     type: z.literal("customer-edit"),
@@ -117,6 +154,15 @@ export const gmailReadStateBatchSchema = z
 export const mailDraftActionSchema = z.discriminatedUnion("type", [
   z
     .object({
+      type: z.literal("resolve"),
+      id: z.string().uuid(),
+      version: z.number().int().positive(),
+      outcome: z.enum(["sent", "not-sent"]),
+      note: z.string().trim().min(1).max(2000),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal("save"),
       account: z.string().email(),
       id: z.string().uuid().optional(),
@@ -135,7 +181,7 @@ export const mailDraftActionSchema = z.discriminatedUnion("type", [
     .strict(),
   z
     .object({
-      type: z.literal("reply"),
+      type: z.enum(["reply", "forward"]),
       account: z.string().email(),
       messageId: gmailMessageIdSchema,
     })

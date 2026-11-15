@@ -83,7 +83,7 @@ export function ModelSettings({ settings }: { settings: Settings }) {
     <section className="settings-section model-settings">
       <div className="section-title">
         <Sparkles size={18} />
-        <h2>模型</h2>
+        <h2>模型配置</h2>
         <button
           type="button"
           className="text-button"

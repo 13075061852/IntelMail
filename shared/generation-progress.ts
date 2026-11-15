@@ -31,6 +31,7 @@ export type GenerationPendingCustomer = {
   index: number;
 };
 export type GenerationProgress = {
+  retryIds?: string[];
   concurrency: number;
   active: GenerationCustomerProgress[];
   pending: GenerationPendingCustomer[];

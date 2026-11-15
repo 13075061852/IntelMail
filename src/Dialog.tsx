@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 // Stacked dialogs must not release the dimmed title bar early.
 let openDialogs = 0;
+const dialogStack: symbol[] = [];
 function markDialog(open: boolean) {
   openDialogs += open ? 1 : -1;
   void api.setWindowModal(openDialogs > 0);
@@ -13,23 +14,45 @@ export function Dialog({
   close,
   children,
   className = "",
+  protectChanges = true,
 }: {
   title: string;
   close: () => void;
   children: ReactNode;
   className?: string;
+  protectChanges?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null),
     closeRef = useRef(close),
-    titleId = useId();
-  closeRef.current = close;
+    titleId = useId(),
+    token = useRef(Symbol()),
+    dirty = useRef(false);
+  const dismiss = () => {
+    if (
+      ref.current?.querySelector(
+        'button:disabled[type="submit"],button.primary:disabled',
+      )
+    )
+      return;
+    if (
+      protectChanges &&
+      dirty.current &&
+      !window.confirm("放弃未保存的修改？")
+    )
+      return;
+    close();
+  };
+  closeRef.current = dismiss;
   useEffect(() => {
     markDialog(true);
+    dialogStack.push(token.current);
     const previous = document.activeElement as HTMLElement;
     ref.current?.querySelector<HTMLElement>("input, textarea, button")?.focus();
     function key(event: KeyboardEvent) {
+      if (dialogStack.at(-1) !== token.current) return;
       if (event.key === "Escape") {
-        event.stopPropagation();
+        event.stopImmediatePropagation();
+        event.preventDefault();
         closeRef.current();
       }
       if (event.key !== "Tab") return;
@@ -56,6 +79,8 @@ export function Dialog({
     document.addEventListener("keydown", key);
     return () => {
       document.removeEventListener("keydown", key);
+      const index = dialogStack.indexOf(token.current);
+      if (index >= 0) dialogStack.splice(index, 1);
       if (previous?.isConnected) previous.focus();
       markDialog(false);
     };
@@ -64,11 +89,14 @@ export function Dialog({
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) close();
+        if (event.target === event.currentTarget) closeRef.current();
       }}
     >
       <div
         ref={ref}
+        onChangeCapture={() => {
+          dirty.current = true;
+        }}
         className={`dialog ${className}`}
         role="dialog"
         aria-modal="true"
@@ -80,7 +108,7 @@ export function Dialog({
             type="button"
             className="icon-button"
             aria-label="关闭弹窗"
-            onClick={close}
+            onClick={() => closeRef.current()}
           >
             <X size={18} />
           </button>

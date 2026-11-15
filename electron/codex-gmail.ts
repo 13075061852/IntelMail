@@ -1,3 +1,8 @@
+import {
+  gmailQuery,
+  type MailSearch,
+  type MailSearchResult,
+} from "../shared/mail-search.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readdir, stat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -372,6 +377,10 @@ export function codexMessage(raw: any, full = false): InboxMessage {
   const message: InboxMessage = {
     id,
     from: String(raw.from_ || header("from")),
+    inReplyTo:
+      String(raw.in_reply_to || header("in-reply-to") || "") || undefined,
+    references: header("references").split(/\s+/).filter(Boolean),
+    threadId: typeof raw.thread_id === "string" ? raw.thread_id : undefined,
     replyTo: String(raw.reply_to || header("reply-to") || "") || undefined,
     subject: String(raw.subject || header("subject") || "（无主题）"),
     date: String(raw.email_ts || header("date") || ""),
@@ -697,6 +706,28 @@ export class CodexGmailService {
       return result.emails
         .slice(0, size)
         .map((mail: any) => codexMessage(mail));
+    });
+  }
+  async search(input: MailSearch): Promise<MailSearchResult> {
+    return this.use(async (session) => {
+      await this.checkProfile(session);
+      const result = await this.invoke(
+        "search_emails",
+        {
+          query: gmailQuery(input),
+          label_ids: [input.folder === "sent" ? "SENT" : "INBOX"],
+          max_results: 200,
+        },
+        session.read,
+      );
+      if (!Array.isArray(result.emails))
+        throw new GmailFailure("插件邮件列表格式不受支持");
+      return {
+        messages: result.emails
+          .slice(0, 200)
+          .map((mail: any) => codexMessage(mail)),
+        limited: result.emails.length >= 200,
+      };
     });
   }
   async inbox(limit = 20) {

@@ -46,6 +46,14 @@ export const mailboxLimits = [20, 50, 100, 200] as const;
 export const defaultMailboxLimit = mailboxLimits[0];
 /** RAM-only metadata cache. One shared poller for every page; no auto-send or model calls. */
 export class MailboxSync {
+  private externalMessages = new Map<string, InboxMessage>();
+  registerSearch(messages: InboxMessage[]) {
+    this.connectionChanged();
+    for (const message of messages)
+      this.externalMessages.set(message.id, message);
+    while (this.externalMessages.size > 2000)
+      this.externalMessages.delete(this.externalMessages.keys().next().value!);
+  }
   private state = emptyMailbox();
   private key = "";
   private accountEmail = "";
@@ -93,6 +101,9 @@ export class MailboxSync {
   }
   private publish() {
     this.state.revision++;
+    this.state.searchReadStates = Object.fromEntries(
+      [...this.externalMessages].map(([id, message]) => [id, message.unread]),
+    );
     this.state.updatingIds = [...this.mutations.keys()];
     this.state.newCount = this.pendingNew.size;
     this.state.limit = this.limit;
@@ -143,6 +154,7 @@ export class MailboxSync {
     this.pendingNew.clear();
     this.mutations.clear();
     this.cachedBodies.clear();
+    this.externalMessages.clear();
     this.failures = 0;
     if (sameAccount) {
       this.state = {
@@ -267,7 +279,11 @@ export class MailboxSync {
   }
   private applyLabels(ids: string[], unread: boolean) {
     const keys = new Set(ids);
-    for (const id of ids) this.labels.set(id, ++this.labelRevision);
+    for (const id of ids) {
+      this.labels.set(id, ++this.labelRevision);
+      const row = this.externalMessages.get(id);
+      if (row) this.externalMessages.set(id, { ...row, unread });
+    }
     this.state.messages = this.state.messages.map((row) =>
       keys.has(row.id) ? { ...row, unread } : row,
     );
@@ -317,6 +333,8 @@ export class MailboxSync {
   }
   private updateLabel(id: string, unread: boolean) {
     this.labels.set(id, ++this.labelRevision);
+    const external = this.externalMessages.get(id);
+    if (external) this.externalMessages.set(id, { ...external, unread });
     this.state.messages = this.state.messages.map((row) =>
       row.id === id ? { ...row, unread } : row,
     );
@@ -388,6 +406,7 @@ export class MailboxSync {
   }
   /** True when the id belongs to the mail the reader is currently showing. */
   private loaded(id: string) {
+    if (this.externalMessages.has(id)) return true;
     return (
       this.known.has(id) || this.state.messages.some((row) => row.id === id)
     );
