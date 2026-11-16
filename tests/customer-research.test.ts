@@ -115,6 +115,9 @@ test("prompt requires sparse-evidence personalization, uncertainty, and no false
   );
   assert.match(customerOutreachSystemPrompt, /Do not claim you searched/);
   assert.match(customerOutreachSystemPrompt, /conditional suggestion/);
+  assert.match(customerOutreachSystemPrompt, /never research notes/);
+  assert.match(customerOutreachSystemPrompt, /I could not find your website/);
+  assert.match(customerOutreachSystemPrompt, /liveProductCatalog/);
 });
 test("Composer generates review-only drafts for sparse prospects and fetch failures, passing individualized context", async () => {
   const dir = await mkdtemp(join(tmpdir(), "intelmail-sparse-research-"));

@@ -33,6 +33,9 @@ type Options = {
   cache?: {
     read(account: string, id: string): InboxMessage | undefined;
     write(account: string, id: string, message: InboxMessage): void;
+    /** Durable list metadata makes the inbox usable while its first refresh runs. */
+    readMailbox?(account: string): InboxMessage[] | undefined;
+    writeMailbox?(account: string, messages: InboxMessage[]): void;
   };
 };
 export function mailTimestamp(value: string): number {
@@ -169,10 +172,23 @@ export class MailboxSync {
       this.baseline = false;
       this.newest = 0;
       this.limit = defaultMailboxLimit;
+      // Render the last known list immediately after an app restart. A fresh
+      // sync still starts in the background, so this cache never substitutes
+      // for checking the server or receiving new-mail notifications.
+      const cached = account
+        ? (this.cache?.readMailbox?.(account) ?? []).slice(0, this.limit)
+        : [];
+      for (const row of cached) {
+        this.known.add(row.id);
+        this.newest = Math.max(this.newest, mailTimestamp(row.date));
+      }
+      this.baseline = cached.length > 0;
       this.state = {
         ...emptyMailbox(),
         revision: this.state.revision,
         account: account || undefined,
+        messages: cached,
+        hasMore: cached.length >= this.limit,
         pollSeconds: this.pollMs / 1000,
         limit: this.limit,
       };
@@ -230,6 +246,7 @@ export class MailboxSync {
           this.pendingNew.delete(this.pendingNew.values().next().value!);
         this.baseline = true;
         this.state.messages = messages;
+        this.cache?.writeMailbox?.(this.accountEmail, messages);
         // A full window means the provider may hold older mail beyond it.
         this.state.hasMore = messages.length >= this.limit;
         this.state.lastSyncedAt = new Date(this.now()).toISOString();

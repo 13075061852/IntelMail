@@ -3,6 +3,7 @@ import {
   type MailSearch,
   type MailSearchResult,
 } from "../shared/mail-search.js";
+import { cleanMailTemplateMarkers } from "../shared/mail-template.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readdir, stat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -260,6 +261,7 @@ export function cleanPlainMailText(value: string) {
 // Presentational attributes and scoped CSS keep table-based mail layouts intact.
 const mailAttributes = new Set([
   "href",
+  "src",
   "title",
   "alt",
   "colspan",
@@ -299,13 +301,13 @@ function cleanMailCss(value: string) {
   return css.slice(0, 20000);
 }
 export function sanitizeMailHtml(value: string) {
-  const $ = load(value);
+  const $ = load(cleanMailTemplateMarkers(value));
   const headCss = $("head style")
     .map((_, node: any) => String($(node).text()))
     .get()
     .join("\n");
   $(
-    "script,iframe,object,embed,noscript,svg,head,meta,link,base,form,input,button,textarea,select,img,[hidden]",
+    "script,iframe,object,embed,noscript,svg,head,meta,link,base,form,input,button,textarea,select,[hidden]",
   ).remove();
   $("*").each((_, node: any) => {
     for (const name of Object.keys(node.attribs ?? {})) {
@@ -315,7 +317,17 @@ export function sanitizeMailHtml(value: string) {
         continue;
       }
       const raw = String($(node).attr(name) ?? "");
-      if (key === "style") {
+      if (key === "src") {
+        // The reader initially blocks remote sources. Retaining only ordinary
+        // HTTPS images lets the user opt in to a faithful rich-mail layout
+        // without allowing active formats or local file access.
+        if (
+          !/^(https:\/\/|data:image\/(?:png|jpe?g|gif|webp);base64,)/i.test(
+            raw.trim(),
+          )
+        )
+          $(node).removeAttr(name);
+      } else if (key === "style") {
         const css = cleanMailCss(raw);
         if (css) $(node).attr("style", css);
         else $(node).removeAttr(name);
@@ -340,7 +352,7 @@ export function sanitizeMailHtml(value: string) {
   return scoped ? `<style>${scoped}</style>${body}` : body;
 }
 export function cleanHtmlMailText(value: string) {
-  const $ = load(value);
+  const $ = load(cleanMailTemplateMarkers(value));
   $("script,style,iframe,object,noscript,svg,head,img,[hidden]").remove();
   $("a").each((_, node) => {
     const link = $(node).attr("href") || "";

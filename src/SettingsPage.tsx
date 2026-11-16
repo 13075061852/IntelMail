@@ -22,6 +22,8 @@ import { ModelSettings } from "./ModelAuth";
 import { Select } from "./Select";
 import { finishFormSave, useDirtyForm } from "./UnsavedChanges";
 import { WorkspacePanel } from "./WorkspacePanel";
+type ProductCatalog = Awaited<ReturnType<typeof api.getProductCatalog>>;
+
 export function CompanyForm({
   state,
   save,
@@ -32,6 +34,21 @@ export function CompanyForm({
   const { ref: companyFormRef, dirty } = useDirtyForm();
   const [preview, setPreview] = useState<Company>(state.company);
   const [cardOpen, setCardOpen] = useState(false);
+  const [catalog, setCatalog] = useState<ProductCatalog>();
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const loadCatalog = async () => {
+    setCatalogLoading(true);
+    setCatalogError("");
+    try {
+      setCatalog(await api.getProductCatalog());
+    } catch (error) {
+      setCatalogError(error instanceof Error ? error.message : "产品目录读取失败");
+    } finally {
+      setCatalogLoading(false);
+    }
+  };
   useEffect(() => setPreview(state.company), [state.company]);
   const updatePreview = (event: React.FormEvent<HTMLFormElement>) => {
     const data = new FormData(event.currentTarget);
@@ -56,9 +73,9 @@ export function CompanyForm({
     return ok;
   };
   return (
-    <div className="form-page">
+    <div className="form-page company-page">
       <div className="page-heading">
-        <h1>公司与产品</h1>
+        <h1>公司资料</h1>
         <span className="save-state">{dirty ? "未保存" : "已保存"}</span>
       </div>
       <form
@@ -154,6 +171,63 @@ export function CompanyForm({
               />
             </label>
           </div>
+          {catalog && false && <section className="company-product-catalog" aria-label="实时产品目录">
+            <div className="section-title">
+              <Building2 size={18} />
+              <div>
+                <h2>实时产品目录</h2>
+                <p>直接读取 DawnriseCamp 产品接口，开发信生成时使用同一来源。</p>
+              </div>
+              <button
+                type="button"
+                className="text-button"
+                disabled={catalogLoading}
+                onClick={() => void loadCatalog()}
+              >
+                {catalogLoading ? "正在更新…" : "刷新目录"}
+              </button>
+            </div>
+            {catalogError ? (
+              <p className="warning" role="alert">{catalogError}</p>
+            ) : catalogLoading && !catalog ? (
+              <div className="catalog-loading" role="status">
+                <Loader2 size={16} className="spin" /> 正在读取产品目录…
+              </div>
+            ) : catalog?.products.length ? (
+              <>
+                <div className="catalog-meta">
+                  <span>{catalog!.products.length} 款产品</span>
+                  <span>{catalog!.categories.length} 个分类</span>
+                  <time dateTime={catalog!.fetchedAt}>
+                    更新于 {new Date(catalog!.fetchedAt).toLocaleString("zh-CN")}
+                  </time>
+                </div>
+                <input
+                  className="catalog-search"
+                  aria-label="搜索产品目录"
+                  placeholder="搜索产品名称…"
+                  value={catalogQuery}
+                  onChange={(event) => setCatalogQuery(event.target.value)}
+                />
+                <div className="catalog-categories">
+                  {catalog!.categories.map((category) => (
+                    <span key={category}>{category}</span>
+                  ))}
+                </div>
+                <div className="catalog-products">
+                  {catalog!.products
+                    .filter((product) =>
+                      product.toLowerCase().includes(catalogQuery.trim().toLowerCase()),
+                    )
+                    .map((product) => (
+                      <span key={product}>{product}</span>
+                    ))}
+                </div>
+              </>
+            ) : (
+              <p className="muted">产品目录暂未返回产品。</p>
+            )}
+          </section>}
           <div className="company-card-preview">
             <div className="section-title">
               <ImageIcon size={18} />

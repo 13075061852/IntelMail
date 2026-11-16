@@ -30,6 +30,7 @@ export class Mailer {
     private resolveProxy: SystemProxyResolver,
     private codexGmail?: CodexGmailService,
     private googleGmail?: GoogleGmailService,
+    private onQueueComplete?: () => void,
   ) {
     const last = store.get().audit.find((a) => a.action === "提交发送");
     if (last)
@@ -50,12 +51,28 @@ export class Mailer {
   /** Live counters for 发送中心; read-only, never changes queue behaviour. */
   status(): MailQueueStatus {
     const state = this.store.get();
+    const activeSender =
+      state.settings.mailTransport === "codex-gmail"
+        ? this.codexGmail?.status().email
+        : state.settings.mailTransport === "google-api"
+          ? this.googleGmail?.status().email
+          : state.settings.smtpUser;
+    // The send-center list is scoped to the active sending account. Keep its
+    // counter scoped the same way so another account's retained queue never
+    // appears as a phantom queued message.
+    const queued = activeSender
+      ? state.customers.filter(
+          (customer) =>
+            customer.status === "queued" &&
+            customer.senderAccount?.toLowerCase() === activeSender.toLowerCase(),
+        ).length
+      : 0;
     return {
-      nextAt: this.running ? 0 : this.nextAt,
+      nextAt: this.running || queued === 0 ? 0 : this.nextAt,
       intervalSeconds: state.settings.intervalSeconds,
       dailySent: submittedToday(state),
       dailyLimit: state.settings.dailyLimit,
-      queued: state.customers.filter((c) => c.status === "queued").length,
+      queued,
       paused: state.queuePaused,
       sending: this.running,
     };
@@ -462,6 +479,21 @@ export class Mailer {
           c.id,
         );
       });
+      // Only notify when this account's scheduled queue has actually drained.
+      // Queued mail belonging to another saved sender must not suppress it.
+      const queueDrained = !this.store.get().customers.some(
+        (row) =>
+          row.status === "queued" &&
+          (!row.senderAccount ||
+            row.senderAccount.toLowerCase() === from.toLowerCase()),
+      );
+      if (queueDrained) {
+        try {
+          this.onQueueComplete?.();
+        } catch {
+          /* Notification failures must never affect delivery. */
+        }
+      }
     } catch (error) {
       const e = error as Error & { responseCode?: number; code?: string };
       // Once DATA may have reached the provider, never auto-resubmit on a timeout.

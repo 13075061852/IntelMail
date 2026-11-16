@@ -34,6 +34,9 @@ import { Mailer } from "./mailer.js";
 import { MailDrafts } from "./mail-drafts.js";
 import { CustomerImportWatcher } from "./customer-import.js";
 import { SenderIcons } from "./sender-icons.js";
+import { fetchDawnriseProductCatalog } from "./product-catalog.js";
+import { discoverLeads } from "./lead-discovery.js";
+import { LeadJobService } from "./lead-jobs.js";
 import { applyCommand } from "../shared/domain.js";
 import type { InboxMessage } from "../shared/gmail.js";
 import {
@@ -111,9 +114,38 @@ else {
           });
         },
       );
+      const showDesktopNotification = (
+        title: string,
+        body: string,
+        onClick?: () => void,
+      ) => {
+        if (!Notification.isSupported()) return undefined;
+        const notification = new Notification({ title, body, silent: false });
+        if (onClick) notification.on("click", onClick);
+        notification.show();
+        return notification;
+      };
+      const notifiedGenerationJobs = new Set<string>();
       const composer = new Composer(store, app.getPath("userData"), modelAuth, {
-        onProgress: (progress) =>
-          window?.webContents.send("generation:progress", progress),
+        productCatalog: fetchDawnriseProductCatalog,
+        onProgress: (progress) => {
+          window?.webContents.send("generation:progress", progress);
+          if (!progress.running && !notifiedGenerationJobs.has(progress.jobId)) {
+            notifiedGenerationJobs.add(progress.jobId);
+            while (notifiedGenerationJobs.size > 100)
+              notifiedGenerationJobs.delete(
+                notifiedGenerationJobs.values().next().value!,
+              );
+            showDesktopNotification(
+              "IntelMail · 邮件撰写完成",
+              `已完成 ${progress.processed} 封：成功 ${progress.succeeded}，失败或跳过 ${progress.failed}。`,
+              () => {
+                if (window?.isMinimized()) window.restore();
+                window?.focus();
+              },
+            );
+          }
+        },
       });
       const resolveSystemProxy = async (url: string) => {
         await electronSession.defaultSession.forceReloadProxyConfig();
@@ -202,17 +234,15 @@ else {
         (count) => {
           if (!Notification.isSupported()) return;
           mailNotification?.close();
-          mailNotification = new Notification({
-            title: "IntelMail · 新邮件",
-            body: `收到 ${count} 封新邮件，点击查看收件箱。`,
-            silent: true,
-          });
-          mailNotification.on("click", () => {
-            if (window?.isMinimized()) window.restore();
-            window?.focus();
-            window?.webContents.send("gmail:open");
-          });
-          mailNotification.show();
+          mailNotification = showDesktopNotification(
+            "IntelMail · 新邮件",
+            `收到 ${count} 封新邮件，点击查看收件箱。`,
+            () => {
+              if (window?.isMinimized()) window.restore();
+              window?.focus();
+              window?.webContents.send("gmail:open");
+            },
+          );
         },
         {
           cache: {
@@ -227,6 +257,13 @@ else {
             },
             write: (account, id, message) => {
               store.saveMailBody(account, id, JSON.stringify(message));
+            },
+            readMailbox: (account) => {
+              const stored = store.mailboxSnapshot(account);
+              return stored as InboxMessage[] | undefined;
+            },
+            writeMailbox: (account, messages) => {
+              store.saveMailboxSnapshot(account, messages);
             },
           },
         },
@@ -272,7 +309,22 @@ else {
           setTimeout(() => void restoreMailbox(attempt + 1), delay);
         }
       };
-      mailer = new Mailer(store, resolveSystemProxy, codexGmail, googleGmail);
+      mailer = new Mailer(
+        store,
+        resolveSystemProxy,
+        codexGmail,
+        googleGmail,
+        () =>
+          showDesktopNotification(
+            "IntelMail · 邮件发送完成",
+            "发送队列中的邮件已全部发送完成。",
+            () => {
+              if (window?.isMinimized()) window.restore();
+              window?.focus();
+              window?.webContents.send("gmail:open");
+            },
+          ),
+      );
       mailer.start();
       mailDrafts = new MailDrafts(store, mailboxSource, (id) =>
         mailbox.peek(id),
@@ -282,7 +334,7 @@ else {
       );
       electronSession.defaultSession.webRequest.onHeadersReceived(
         (details, callback) => {
-          const csp = `default-src 'self'; script-src 'self'${dev ? " 'unsafe-inline'" : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'${dev ? " ws://127.0.0.1:5173" : ""}; object-src 'none'; base-uri 'none'; frame-src 'self'`;
+          const csp = `default-src 'self'; script-src 'self'${dev ? " 'unsafe-inline'" : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://dawnrisecamp-api.743122882.workers.dev; font-src 'self'; connect-src 'self'${dev ? " ws://127.0.0.1:5173" : ""}; object-src 'none'; base-uri 'none'; frame-src 'self'`;
           callback({
             responseHeaders: {
               ...details.responseHeaders,
@@ -354,6 +406,46 @@ else {
       );
       handle("state", () => store.get());
       handle("mail:queue", () => mailer.status());
+      handle("company:product-catalog", () => fetchDawnriseProductCatalog());
+      const leadSearchContext = async (): Promise<
+        import("./lead-search.js").LeadSearchContext
+      > => {
+        const settings = store.get().settings;
+        const runtime = await modelAuth.runtime();
+        const model = runtime.getModel(settings.provider, settings.model);
+        if (!model)
+          throw new Error("当前模型不可用，请先在设置中选择一个模型");
+        const { ModelRegistry } = await import(
+          "@earendil-works/pi-coding-agent"
+        );
+        return {
+          runtime,
+          registry: new ModelRegistry(runtime),
+          model,
+          agentDir: join(app.getPath("userData"), "agent"),
+        };
+      };
+      const leadJobs = new LeadJobService(
+        leadSearchContext,
+        (job) => window?.webContents.send("leads:job", job),
+      );
+      handle("leads:start", (data) =>
+        leadJobs.start(
+          data as import("./lead-discovery.js").LeadRequest,
+        ),
+      );
+      handle("leads:status", () => leadJobs.status());
+      handle("leads:cancel", () => leadJobs.cancel());
+      handle("leads:search-status", async () => {
+        const settings = store.get().settings;
+        const runtime = await modelAuth.runtime();
+        const model = runtime.getModel(settings.provider, settings.model);
+        return {
+          provider: settings.provider,
+          model: settings.model,
+          label: model ? `${settings.model}` : "未选择模型",
+        };
+      });
       let closeGuard = false;
       handle("window:close-guard", (value) => {
         closeGuard = z.boolean().parse(value);

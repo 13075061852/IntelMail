@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { cleanMailTemplateMarkers } from "../shared/mail-template";
 
 /**
  * Renders sanitized mail HTML in an isolated, script-free frame.
@@ -48,17 +49,25 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 img { max-width: 100%; height: auto; }
 `;
 
-const policy =
-  "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; " +
-  "font-src data:; media-src 'none'; form-action 'none'; base-uri 'none'";
+function policy(loadRemoteImages: boolean) {
+  return (
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:" +
+    (loadRemoteImages ? " https:" : "") +
+    "; font-src data:; media-src 'none'; form-action 'none'; base-uri 'none'"
+  );
+}
 
-function documentFor(html: string, outgoing: boolean) {
+function documentFor(
+  html: string,
+  outgoing: boolean,
+  loadRemoteImages: boolean,
+) {
   return [
     '<!doctype html><html><head><meta charset="utf-8">',
-    `<meta http-equiv="Content-Security-Policy" content="${policy}">`,
+    `<meta http-equiv="Content-Security-Policy" content="${policy(loadRemoteImages)}">`,
     `<style>${baseCss}</style>`,
     "</head><body>",
-    html,
+    cleanMailTemplateMarkers(html),
     "</body></html>",
   ].join("");
 }
@@ -66,13 +75,19 @@ function documentFor(html: string, outgoing: boolean) {
 export function MailHtml({
   html,
   outgoing = false,
+  loadRemoteImages = false,
 }: {
   html: string;
   outgoing?: boolean;
+  /** Remote images can reveal that the message was opened, so stay opt-in. */
+  loadRemoteImages?: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(0);
-  const doc = useMemo(() => documentFor(html, outgoing), [html, outgoing]);
+  const doc = useMemo(
+    () => documentFor(html, outgoing, loadRemoteImages),
+    [html, outgoing, loadRemoteImages],
+  );
 
   useEffect(() => {
     const node = frame.current;

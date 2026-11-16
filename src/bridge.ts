@@ -89,6 +89,25 @@ const browser: Bridge = {
   onAuth: () => () => {},
   setWindowModal: async () => {},
   getState: async () => load(),
+  startLeadDiscovery: async () => {
+    throw new Error("客户开发仅支持桌面应用");
+  },
+  getLeadJob: async () => undefined,
+  cancelLeadDiscovery: async () => {},
+  onLeadJob: () => () => {},
+  leadSearchStatus: async () => ({
+    provider: "unknown",
+    model: "",
+    label: "仅桌面应用可用",
+  }),
+  onLeadProgress: () => () => {},
+  getProductCatalog: async () => ({
+    sourceUrl: "https://dawnrisecamp-api.743122882.workers.dev/api/bootstrap?lang=en&lite=1",
+    fetchedAt: new Date().toISOString(),
+    categories: [],
+    products: [],
+    items: [],
+  }),
   getMailQueue: async () => {
     const state = load();
     return {

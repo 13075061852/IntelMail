@@ -213,7 +213,7 @@ test("unexpected or writable profile annotations fail closed", async () => {
     await f.cleanup();
   }
 });
-test("Codex inbox and body map to existing UI without executing remote HTML", async () => {
+test("Codex inbox preserves safe remote images without executing scripts", async () => {
   const f = await fixture();
   try {
     await f.service.connect();
@@ -221,7 +221,7 @@ test("Codex inbox and body map to existing UI without executing remote HTML", as
     assert.equal(inbox[0].unread, true);
     const mail = await f.service.readMessage(inbox[0].id);
     assert.equal(mail.body, "Hello");
-    assert.ok(!JSON.stringify(mail).includes("tracker.invalid"));
+    assert.match(mail.htmlBody ?? "", /<img src="https:\/\/tracker\.invalid">/);
     assert.ok(!f.calls.some((c) => c.params?.tool === "gmail.send_email"));
   } finally {
     await f.cleanup();
@@ -409,7 +409,7 @@ test("missing label permission never pretends a message is remotely marked read"
     await f.cleanup();
   }
 });
-test("HTML-only mail retains paragraph breaks without scripts or tracking images", () => {
+test("HTML-only mail retains paragraph breaks and preserves safe images for opt-in rendering", () => {
   const m = codexMessage(
     {
       id: "html1",
@@ -426,7 +426,7 @@ test("HTML-only mail retains paragraph breaks without scripts or tracking images
   );
   assert.match(m.body!, /First\n\nSecond\nThird/);
   assert.match(m.htmlBody!, /First/);
-  assert.ok(!m.htmlBody!.includes("<img"));
+  assert.match(m.htmlBody!, /<img src="https:\/\/tracker\.invalid">/);
   assert.ok(!m.body!.includes("private()"));
   assert.ok(!m.body!.includes("tracker.invalid"));
 });

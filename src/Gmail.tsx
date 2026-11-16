@@ -26,6 +26,7 @@ import { api, isDesktop } from "./bridge";
 import { Dialog } from "./Dialog";
 import { MailComposer } from "./MailComposer";
 import { MailHtml } from "./MailHtml";
+import { cleanMailTemplateMarkers } from "../shared/mail-template";
 import { SenderBadge } from "./SenderBadge";
 import { MailAccountRow } from "./MailAccountRow";
 import { LinkifiedText } from "./LinkifiedText";
@@ -596,6 +597,7 @@ export function GmailInbox() {
     }>(),
     [translationBusy, setTranslationBusy] = useState(false),
     [showOriginal, setShowOriginal] = useState(false),
+    [remoteImagesFor, setRemoteImagesFor] = useState<string>(),
     [confirmDelete, setConfirmDelete] = useState<{
       ids: string[];
       subject?: string;
@@ -718,6 +720,7 @@ export function GmailInbox() {
     setLoadingId("");
     setTranslation(undefined);
     setShowOriginal(false);
+    setRemoteImagesFor(undefined);
     setSelectedIds([]);
     setFolder(next);
     setError("");
@@ -763,6 +766,7 @@ export function GmailInbox() {
     setSelection({ key, mail: cached ? merge(cached) : row });
     setTranslation(undefined);
     setShowOriginal(false);
+    setRemoteImagesFor(undefined);
     setError("");
     if (cached) {
       setLoadingId("");
@@ -951,6 +955,9 @@ export function GmailInbox() {
     error || statusError || (folder === "inbox" ? snapshot.error : "");
   const showingTranslation =
     !!selected && translation?.id === selected.id && !showOriginal;
+  const hasRemoteImages =
+    !!selected?.htmlBody && /<img\b[^>]*\bsrc=["']https:\/\//i.test(selected.htmlBody);
+  const showRemoteImages = remoteImagesFor === selected?.id;
   return (
     <div className="gmail-page">
       <header className="gmail-header">
@@ -1304,6 +1311,16 @@ export function GmailInbox() {
                     <Trash2 size={13} />
                     删除
                   </button>
+                  {selected.htmlBody && hasRemoteImages && !showRemoteImages && (
+                    <button
+                      className="text-button"
+                      disabled={!!loadingId}
+                      title="远程图片可能告知发件人这封邮件已被打开"
+                      onClick={() => setRemoteImagesFor(selected.id)}
+                    >
+                      显示邮件图片
+                    </button>
+                  )}
                   {folder === "inbox" && (
                     <>
                       <button
@@ -1402,10 +1419,13 @@ export function GmailInbox() {
                       </div>
                     ) : showingTranslation ? (
                       <div className="gmail-message-text gmail-translation-text">
-                        <LinkifiedText text={translation!.body} />
+                        <LinkifiedText text={cleanMailTemplateMarkers(translation!.body)} />
                       </div>
                     ) : selected.htmlBody ? (
-                      <MailHtml html={selected.htmlBody} />
+                      <MailHtml
+                        html={selected.htmlBody}
+                        loadRemoteImages={showRemoteImages}
+                      />
                     ) : (
                       <div className="gmail-message-text">
                         {selected.body === undefined ? (
@@ -1413,7 +1433,7 @@ export function GmailInbox() {
                         ) : (
                           <LinkifiedText
                             text={
-                              selected.body || "这封邮件没有可显示的邮件正文。"
+                              cleanMailTemplateMarkers(selected.body) || "这封邮件没有可显示的邮件正文。"
                             }
                           />
                         )}

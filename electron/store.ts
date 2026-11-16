@@ -35,7 +35,7 @@ export class Store {
       throw new Error("数据库版本高于当前程序，请使用更新版本打开");
     }
     this.db.exec(
-      "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS secrets (id TEXT PRIMARY KEY, value BLOB NOT NULL); CREATE TABLE IF NOT EXISTS mail_bodies (account TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY(account,id));",
+      "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS secrets (id TEXT PRIMARY KEY, value BLOB NOT NULL); CREATE TABLE IF NOT EXISTS mail_bodies (account TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY(account,id)); CREATE TABLE IF NOT EXISTS mailbox_snapshots (account TEXT PRIMARY KEY, messages TEXT NOT NULL, saved_at INTEGER NOT NULL);", 
     );
     if (
       !this.db.prepare("SELECT id FROM state WHERE id=1").get() &&
@@ -112,13 +112,17 @@ export class Store {
         }
         for (const record of s.sendRecords ?? [])
           if (record.status === "sending") record.status = "uncertain";
-        for (const c of s.customers)
+        for (const c of s.customers) {
+          // Older workspaces used a manual "待重写" state. Rewrites now start
+          // immediately, so surface them in the research queue on upgrade.
+          if (c.status === "rejected") c.status = "new";
           if (c.status === "sending") {
             c.status = "uncertain";
             c.error =
               "上次退出时正在提交邮件，请核查已发送文件夹，勿直接重试。";
             log(s, "待核查", c.error, c.id);
           }
+        }
         // Importing real customers used to leave the demo flag on, which silently
         // blocked model calls and sending. Such a workspace is no longer a demo.
         if (s.demo && !s.customers.some((c) => c.id.startsWith("demo-"))) {
@@ -319,7 +323,29 @@ export class Store {
       .run(account, account);
   }
   clearMailBodies() {
-    this.db.exec("DELETE FROM mail_bodies");
+    // Disconnect and workspace restore must not leave either content or inbox
+    // metadata from a previous account on disk.
+    this.db.exec("DELETE FROM mail_bodies; DELETE FROM mailbox_snapshots");
+  }
+  /** Last inbox metadata per account; bodies stay in the separate bounded cache. */
+  mailboxSnapshot(account: string): unknown[] | undefined {
+    const row = this.db
+      .prepare("SELECT messages FROM mailbox_snapshots WHERE account=?")
+      .get(account) as { messages: string } | undefined;
+    if (!row) return undefined;
+    try {
+      const messages = JSON.parse(row.messages);
+      return Array.isArray(messages) ? messages : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  saveMailboxSnapshot(account: string, messages: unknown[]) {
+    this.db
+      .prepare(
+        "INSERT INTO mailbox_snapshots(account,messages,saved_at) VALUES(?,?,?) ON CONFLICT(account) DO UPDATE SET messages=excluded.messages,saved_at=excluded.saved_at",
+      )
+      .run(account, JSON.stringify(messages), Date.now());
   }
   secretIds(prefix: string): string[] {
     return (

@@ -63,6 +63,24 @@ const bridge: Bridge = {
   setWindowModal: (active) => ipcRenderer.invoke("window:modal", active),
   getState: () => ipcRenderer.invoke("state"),
   getMailQueue: () => ipcRenderer.invoke("mail:queue"),
+  startLeadDiscovery: (request) => ipcRenderer.invoke("leads:start", request),
+  getLeadJob: () => ipcRenderer.invoke("leads:status"),
+  cancelLeadDiscovery: () => ipcRenderer.invoke("leads:cancel"),
+  onLeadJob(callback) {
+    const listener = (
+      _event: unknown,
+      job: import("../shared/lead-jobs.js").LeadJob,
+    ) => callback(job);
+    ipcRenderer.on("leads:job", listener);
+    return () => ipcRenderer.removeListener("leads:job", listener);
+  },
+  leadSearchStatus: () => ipcRenderer.invoke("leads:search-status"),
+  onLeadProgress(callback) {
+    const listener = (_event: unknown, progress: { phase: string; current: number; total: number; message: string }) => callback(progress);
+    ipcRenderer.on("leads:progress", listener);
+    return () => ipcRenderer.removeListener("leads:progress", listener);
+  },
+  getProductCatalog: () => ipcRenderer.invoke("company:product-catalog"),
   command: (command) => ipcRenderer.invoke("command", command),
   generate: (ids) => ipcRenderer.invoke("generate", ids),
   translateDraft: (customerId, version) =>

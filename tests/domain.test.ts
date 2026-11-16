@@ -118,7 +118,7 @@ test("batch approval rolls back if any item is invalid", () => {
   );
   assert.equal(s.customers[0].status, "review");
 });
-test("reject preserves feedback and clears approval", () => {
+test("reject preserves feedback, clears approval and returns to the rewrite queue", () => {
   let s = draft();
   const id = s.customers[0].id;
   s = applyCommand(s, { type: "approve", ids: [id] });
@@ -127,7 +127,7 @@ test("reject preserves feedback and clears approval", () => {
     ids: [id],
     feedback: "Shorter opening",
   });
-  assert.equal(s.customers[0].status, "rejected");
+  assert.equal(s.customers[0].status, "new");
   assert.equal(latest(s.customers[0])?.feedback, "Shorter opening");
   assert.equal(latest(s.customers[0])?.approvedVersion, undefined);
 });

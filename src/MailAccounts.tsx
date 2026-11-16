@@ -7,7 +7,7 @@ import { MailAccountRow } from "./MailAccountRow";
 import { api } from "./bridge";
 import "./mail-accounts.css";
 
-type Kind = "qq" | "codex" | "google" | "smtp" | "fastmail";
+type Kind = "qq" | "zoho" | "codex" | "google" | "smtp" | "fastmail";
 const providerIcons = {
   qq: new URL("./assets/mail-providers/qq-mail.png", import.meta.url).href,
   fastmail: new URL("./assets/mail-providers/fastmail.svg", import.meta.url)
@@ -29,9 +29,12 @@ export function MailAccounts({
       ? "google"
       : settings.mailTransport === "codex-gmail"
         ? "codex"
-        : settings.smtpHost === "smtp.fastmail.com"
-          ? "fastmail"
-          : "qq",
+        : settings.smtpHost === "smtp.zoho.com" ||
+            settings.smtpHost === "smtppro.zoho.com"
+          ? "zoho"
+          : settings.smtpHost === "smtp.fastmail.com"
+            ? "fastmail"
+            : "qq",
   );
   const [editor, setEditor] = useState<MailAccount>();
   const [password, setPassword] = useState("");
@@ -40,7 +43,12 @@ export function MailAccounts({
   const accounts = savedMailAccounts(settings).filter((a) =>
     kind === "fastmail"
       ? a.smtpHost === "smtp.fastmail.com"
-      : a.kind === kind && a.smtpHost !== "smtp.fastmail.com",
+      : kind === "zoho"
+        ? a.smtpHost === "smtp.zoho.com" || a.smtpHost === "smtppro.zoho.com"
+        : a.kind === kind &&
+          a.smtpHost !== "smtp.fastmail.com" &&
+          a.smtpHost !== "smtp.zoho.com" &&
+          a.smtpHost !== "smtppro.zoho.com",
   );
   const locked = busy || pending;
   const activeId =
@@ -61,7 +69,9 @@ export function MailAccounts({
             ? "smtp.qq.com"
             : kind === "fastmail"
               ? "smtp.fastmail.com"
-              : "",
+              : kind === "zoho"
+                ? "smtp.zoho.com"
+                : "",
         smtpPort: 465,
         smtpSecure: true,
         smtpUser: "",
@@ -136,6 +146,7 @@ export function MailAccounts({
           [
             ["qq", "QQ 邮箱"],
             ["fastmail", "Fastmail"],
+            ["zoho", "Zoho Mail"],
             ["codex", "Codex Gmail"],
             ["google", "Google Gmail API"],
           ] as const
@@ -153,14 +164,18 @@ export function MailAccounts({
               setMessage("");
             }}
           >
-            <img
-              className="mail-provider-mark"
-              src={providerIcons[id]}
-              alt=""
-              width={26}
-              height={26}
-              draggable={false}
-            />
+            {providerIcons[id as keyof typeof providerIcons] ? (
+              <img
+                className="mail-provider-mark"
+                src={providerIcons[id as keyof typeof providerIcons]}
+                alt=""
+                width={26}
+                height={26}
+                draggable={false}
+              />
+            ) : (
+              <Mail className="mail-provider-mark" size={26} aria-hidden="true" />
+            )}
             <span>{label}</span>
           </button>
         ))}
@@ -196,7 +211,7 @@ export function MailAccounts({
           <h3>
             {editor.id
               ? "编辑账户"
-              : `添加${kind === "qq" ? " QQ 邮箱" : kind === "fastmail" ? " Fastmail" : " SMTP 账户"}`}
+              : `添加${kind === "qq" ? " QQ 邮箱" : kind === "fastmail" ? " Fastmail" : kind === "zoho" ? " Zoho Mail" : " SMTP 账户"}`}
           </h3>
           <div className="mail-account-fields">
             <label>
@@ -220,7 +235,7 @@ export function MailAccounts({
             <label>
               {kind === "qq"
                 ? "QQ 邮箱授权码"
-                : kind === "fastmail"
+                : kind === "fastmail" || kind === "zoho"
                   ? "应用专用密码"
                   : "密码 / 授权码"}
               <input
@@ -290,6 +305,20 @@ export function MailAccounts({
               </>
             )}
           </div>
+          {kind === "zoho" && (
+            <div className="mail-guide">
+              <strong>连接 Zoho Mail</strong>
+              <ol>
+                <li>邮箱账号填写完整的 Zoho Mail 地址。</li>
+                <li>在 Zoho Mail 的安全设置中创建“应用专用密码”，不要填写网页登录密码。</li>
+                <li>默认使用 <code>smtp.zoho.com</code>、端口 465 和隐式 TLS；中国数据中心或企业专属域请按 Zoho 管理后台提供的 SMTP 地址调整。</li>
+                <li>保存后可点击“测试连接”。Zoho SMTP 接入仅用于发信，收件箱仍需在 Zoho Mail 中查看。</li>
+              </ol>
+              <a href="https://mail.zoho.com/" target="_blank" rel="noreferrer">
+                打开 Zoho Mail
+              </a>
+            </div>
+          )}
           {kind === "fastmail" && (
             <div className="mail-guide">
               <strong>获取 Fastmail 应用专用密码</strong>
@@ -395,7 +424,7 @@ export function MailAccounts({
             ))
           ) : (
             <MailAccountRow
-              name={kind === "fastmail" ? "Fastmail" : "QQ 邮箱"}
+              name={kind === "fastmail" ? "Fastmail" : kind === "zoho" ? "Zoho Mail" : "QQ 邮箱"}
               status="未连接"
             >
               <button
@@ -411,7 +440,7 @@ export function MailAccounts({
           )}
         </div>
       )}
-      {(kind === "qq" || kind === "smtp" || kind === "fastmail") &&
+      {(kind === "qq" || kind === "smtp" || kind === "fastmail" || kind === "zoho") &&
         !editor &&
         accounts.length > 0 && (
           <div className="mail-account-footer">

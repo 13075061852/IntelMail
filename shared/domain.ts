@@ -124,6 +124,7 @@ export type Settings = {
   dailyLimit: number;
   customerImportPath?: string;
   customerImportPaused?: boolean;
+  /** Outbound customer discovery needs a real search API; scraping is blocked. */
 };
 export type Audit = {
   id: string;
@@ -238,6 +239,28 @@ export interface Bridge {
   setWindowModal(active: boolean): Promise<void>;
   getState(): Promise<AppState>;
   getMailQueue(): Promise<import("./mail-queue.js").MailQueueStatus>;
+  startLeadDiscovery(request: {
+    need: string;
+    country?: string;
+    industry?: string;
+    limit?: number;
+  }): Promise<import("./lead-jobs.js").LeadJob>;
+  getLeadJob(): Promise<import("./lead-jobs.js").LeadJob | undefined>;
+  cancelLeadDiscovery(): Promise<void>;
+  onLeadJob(callback: (job: import("./lead-jobs.js").LeadJob) => void): () => void;
+  leadSearchStatus(): Promise<{
+    provider: string;
+    model: string;
+    label: string;
+  }>;
+  onLeadProgress?(callback: (progress: { phase: string; current: number; total: number; message: string }) => void): () => void;
+  getProductCatalog(): Promise<{
+    sourceUrl: string;
+    fetchedAt: string;
+    categories: string[];
+    products: string[];
+    items: { name: string; category: string; imageUrl?: string }[];
+  }>;
   command(command: Command): Promise<AppState>;
   generate(ids: string[]): Promise<void>;
   translateDraft(
@@ -568,8 +591,7 @@ export function applyCommand(original: AppState, command: Command): AppState {
         draft.approvedVersion = undefined;
         draft.approvedRecipient = undefined;
       }
-      if (["approved", "review", "rejected"].includes(c.status))
-        c.status = "review";
+      if (["approved", "review"].includes(c.status)) c.status = "review";
       c.blocked = c.blocked || suppressed(s, next.email);
     }
     c.name = next.name;
@@ -615,7 +637,7 @@ export function applyCommand(original: AppState, command: Command): AppState {
     if (!c) throw new Error("客户不存在");
     const d = latest(c);
     if (command.type === "approve") {
-      if (!["review", "rejected"].includes(c.status) || !d || c.blocked)
+      if (c.status !== "review" || !d || c.blocked)
         throw new Error(`${c.name} 无法审批`);
       d.approvedVersion = d.version;
       d.approvedRecipient = c.email.toLowerCase();
@@ -651,7 +673,9 @@ export function applyCommand(original: AppState, command: Command): AppState {
       if (!command.feedback.trim()) throw new Error("请填写重写意见");
       d.approvedVersion = undefined;
       d.feedback = command.feedback;
-      c.status = "rejected";
+      // Rejected drafts return directly to the rewrite queue; there is no
+      // intermediate "待重写" status for the user to manage.
+      c.status = "new";
     } else if (command.type === "cancel") {
       if (c.status !== "queued") throw new Error("仅可取消尚未发送的排队邮件");
       c.status = "approved";
@@ -685,7 +709,7 @@ export function demoState(): AppState {
     ["Atelier & Co.", "Sophie Laurent", "法国", "室内设计", "review"],
     ["Arc Spaces", "James Parker", "澳大利亚", "商业空间", "approved"],
     ["Nordic Habitat", "Oliver Jensen", "丹麦", "家具设计", "new"],
-    ["Vela Hospitality", "Isabella Rossi", "意大利", "酒店管理", "rejected"],
+    ["Vela Hospitality", "Isabella Rossi", "意大利", "酒店管理", "new"],
     ["Fieldwork Design", "Noah Williams", "美国", "建筑设计", "new"],
   ];
   s.customers = rows.map(([name, contact, country, industry, status], i) => ({
@@ -714,7 +738,7 @@ export function demoState(): AppState {
               body: `Hi ${contact.split(" ")[0]},\n\nI’m Dawson from DawnriseCamp. We supply outdoor gear and camping equipment for brands and retailers, with OEM/ODM support for private-label projects.\n\nI’d love to learn how your team approaches upcoming outdoor product ranges. We can support custom materials, colors, packaging, sampling, and quality inspections.\n\nWould you be open to a short introduction? I’d be happy to share our product catalogue.\n\nBest regards,\n\nDawson\nFounder, DawnriseCamp\nwww.dawnrisecamp.com`,
               createdAt: now(),
               feedback:
-                status === "rejected"
+                name === "Vela Hospitality"
                   ? "开头再简短一些，避免泛泛而谈。"
                   : undefined,
             },

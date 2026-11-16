@@ -235,37 +235,37 @@ export function QueueSummary({ paused }: { paused: boolean }) {
           <i style={{ width: `${Math.round(progress * 100)}%` }} />
         </div>
       </div>
-      <div className="queue-next">
-        <span className="queue-pulse" aria-hidden="true" />
-        <span className="queue-next-label">
-          {phase === "loading"
-            ? "读取队列状态…"
-            : phase === "sending"
-              ? "正在发送邮件…"
-              : phase === "paused"
-                ? "队列已暂停"
+      {phase !== "paused" && (
+        <div className="queue-next">
+          <span className="queue-pulse" aria-hidden="true" />
+          <span className="queue-next-label">
+            {phase === "loading"
+              ? "读取队列状态…"
+              : phase === "sending"
+                ? "正在发送邮件…"
                 : phase === "idle"
                   ? "暂无排队邮件"
                   : phase === "ready"
                     ? "即将发送下一封"
                     : "下一封邮件"}
-        </span>
-        {phase === "waiting" && (
-          <strong className="queue-countdown" role="timer">
-            {countdownText(left)}
-          </strong>
-        )}
-        {queued > 0 && <span className="queue-chip">排队 {queued} 封</span>}
-        {(phase === "waiting" || phase === "ready") && status && (
-          <span className="queue-timer" aria-hidden="true">
-            <i
-              style={{
-                transform: `scaleX(${intervalProgress(status, now)})`,
-              }}
-            />
           </span>
-        )}
-      </div>
+          {phase === "waiting" && (
+            <strong className="queue-countdown" role="timer">
+              {countdownText(left)}
+            </strong>
+          )}
+          {queued > 0 && <span className="queue-chip">排队 {queued} 封</span>}
+          {(phase === "waiting" || phase === "ready") && status && (
+            <span className="queue-timer" aria-hidden="true">
+              <i
+                style={{
+                  transform: `scaleX(${intervalProgress(status, now)})`,
+                }}
+              />
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

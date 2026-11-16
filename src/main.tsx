@@ -13,6 +13,7 @@ import {
   Loader2,
   Mail,
   PanelLeftClose,
+  Package,
   Pause,
   Pencil,
   Play,
@@ -43,6 +44,9 @@ import type { InboxMessage } from "../shared/gmail";
 import { uniqueImportHeaders } from "../shared/import-analysis";
 import { api, isDesktop } from "./bridge";
 import { CustomerEditForm, ImportCustomers } from "./CustomerForms";
+import { LeadDiscovery, useLeadJob } from "./LeadDiscovery";
+import { LeadProgressBar } from "./LeadProgress";
+import { Select } from "./Select";
 import { CustomerProfile } from "./CustomerProfile";
 import { CustomerWorkflowPanel } from "./CustomerWorkflow";
 import { Dialog } from "./Dialog";
@@ -78,6 +82,9 @@ const MailEditor = React.lazy(() =>
 const QueueSummary = React.lazy(() =>
   import("./ReviewPanels").then((m) => ({ default: m.QueueSummary })),
 );
+const ProductCatalogPage = React.lazy(() =>
+  import("./ProductCatalogPage").then((m) => ({ default: m.ProductCatalogPage })),
+);
 const statusNames: Record<string, string> = {
   new: "待研究",
   review: "待审批",
@@ -85,7 +92,6 @@ const statusNames: Record<string, string> = {
   queued: "排队中",
   sending: "发送中",
   sent: "已发送",
-  rejected: "待重写",
   failed: "失败",
   uncertain: "待核查",
 };
@@ -147,7 +153,7 @@ function App() {
     () => localStorage.getItem("intelmail.customerFocus") ?? undefined,
   );
   const [modal, setModal] = useState<
-    "import" | "import-file" | "reject" | "send" | null
+    "import" | "import-file" | "lead-discovery" | "reject" | "send" | null
   >(null);
   const [toast, setToast] = useState("");
   const [operationError, setOperationError] = useState("");
@@ -157,6 +163,7 @@ function App() {
   const busyCount = useRef(0);
   const [requestGenerating, setGenerating] = useState(false);
   const generationProgress = useGenerationProgress();
+  const leadJob = useLeadJob();
   const generating = requestGenerating || !!generationProgress?.running;
   const [tab, setTab] = useState("mail");
   /** Set when a generation task asks to open one customer across a page change. */
@@ -226,9 +233,10 @@ function App() {
   const reviewable = (id: string) => {
     const customer = state?.customers.find((c) => c.id === id);
     if (!customer || !latest(customer)) return false;
-    return ["review", "rejected", "approved"].includes(customer.status);
+    return ["review", "approved"].includes(customer.status);
   };
-  const tabFor = (id: string) => (reviewable(id) ? "mail" : "research");
+  // Opening a customer should lead with the outreach draft, not their raw profile.
+  const tabFor = (_id: string) => "mail";
   useEffect(() => {
     refresh().catch((e) => setToast(e.message));
     const off = api.onChange(() => {
@@ -252,9 +260,7 @@ function App() {
           ? (localStorage.getItem(PAGE_FOCUS[page]) ?? undefined)
           : undefined),
     );
-    setTab(
-      located ? tabFor(located) : page === "customers" ? "profile" : "mail",
-    );
+    setTab("mail");
     setQuery("");
     setFilter("all");
   }, [page]);
@@ -338,7 +344,7 @@ function App() {
       : state.settings.smtpUser || "";
   const base =
     page === "review"
-      ? all.filter((c) => ["review", "approved", "rejected"].includes(c.status))
+      ? all.filter((c) => ["review", "approved"].includes(c.status))
       : page === "queue"
         ? all.filter(
             (c) =>
@@ -386,7 +392,7 @@ function App() {
     : [];
   const chosen = all.filter((c) => selected.includes(c.id));
   const approveIds = chosen
-    .filter((c) => ["review", "rejected"].includes(c.status) && !c.blocked)
+    .filter((c) => c.status === "review" && !c.blocked)
     .map((c) => c.id);
   const sendIds = chosen
     .filter((c) => c.status === "approved" && !c.blocked)
@@ -401,10 +407,12 @@ function App() {
     .filter((c): c is Customer => !!c);
   const title =
     page === "company"
-      ? "公司与产品"
-      : page === "settings"
-        ? "设置"
-        : (nav.find((n) => n.id === page)?.label ?? "工作区");
+      ? "公司资料"
+      : page === "products"
+        ? "产品目录"
+        : page === "settings"
+          ? "设置"
+          : (nav.find((n) => n.id === page)?.label ?? "工作区");
   const switchPage = (p: string) =>
     navigateSafely(() => {
       setEditorDirty(false);
@@ -420,7 +428,7 @@ function App() {
       setEditorDirty(false);
       setActiveId(c.id);
       localStorage.setItem(focusKey(page), c.id);
-      setTab(page === "customers" ? "profile" : "mail");
+      setTab("mail");
     });
   async function readImportFile(file: File): Promise<Record<string, string>[]> {
     let data: Record<string, string>[];
@@ -509,7 +517,14 @@ function App() {
           onClick={() => switchPage("company")}
         >
           <Building2 size={18} />
-          <span>公司与产品</span>
+          <span>公司资料</span>
+        </button>
+        <button
+          className={`nav-item ${page === "products" ? "active" : ""}`}
+          onClick={() => switchPage("products")}
+        >
+          <Package size={18} />
+          <span>产品目录</span>
         </button>
         <div className="sidebar-bottom">
           <button
@@ -590,6 +605,18 @@ function App() {
                   ) : (
                     <>
                       <button
+                        type="button"
+                        className="button is-disabled"
+                        aria-disabled="true"
+                        title="客户开发功能正在开发中"
+                        onClick={() =>
+                          setToast("客户开发功能正在开发中，敬请期待")
+                        }
+                      >
+                        <Sparkles size={15} />
+                        客户开发
+                      </button>
+                      <button
                         className="button"
                         onClick={() => setModal("import-file")}
                       >
@@ -630,6 +657,13 @@ function App() {
                   }}
                 />
               )}
+              {false && leadJob && (
+                <LeadProgressBar
+                  job={leadJob!}
+                  onOpen={() => setModal("lead-discovery")}
+                  onStop={() => void api.cancelLeadDiscovery()}
+                />
+              )}
               <div className="content-workspace">
                 <section
                   className={`list-pane ${showDetail ? "with-detail" : ""}`}
@@ -641,7 +675,6 @@ function App() {
                             ["all", "全部"],
                             ["review", "待审批"],
                             ["approved", "已批准"],
-                            ["rejected", "待重写"],
                           ]
                         : page === "customers"
                           ? [
@@ -680,9 +713,6 @@ function App() {
                       />
                     </div>
                   </div>
-                  {page === "queue" && (
-                    <QueueSummary paused={state.queuePaused} />
-                  )}
                   <div className="table-scroll">
                     <table
                       className={
@@ -980,11 +1010,17 @@ function App() {
                       </div>
                     </div>
                   )}
-                  <footer className="list-footer">
+                  <footer
+                    className={`list-footer${page === "queue" ? " queue-list-footer" : ""}`}
+                  >
                     <span>
                       {rows.length} {page === "queue" ? "封邮件" : "位客户"}
                     </span>
-                    {state.demo && <span>示例数据 · 不会发送邮件</span>}
+                    {page === "queue" ? (
+                      <QueueSummary paused={state.queuePaused} />
+                    ) : (
+                      state.demo && <span>示例数据 · 不会发送邮件</span>
+                    )}
                   </footer>
                 </section>
                 {active ? (
@@ -1302,7 +1338,6 @@ function App() {
                             {[
                               "review",
                               "approved",
-                              "rejected",
                               "failed",
                               "new",
                             ].includes(active.status) && (
@@ -1348,17 +1383,6 @@ function App() {
                                   >
                                     <Send size={15} />
                                     发送
-                                  </button>
-                                ) : active.status === "rejected" ? (
-                                  <button
-                                    className="button primary"
-                                    disabled={
-                                      busy || editorDirty || active.blocked
-                                    }
-                                    onClick={() => generate([active.id])}
-                                  >
-                                    <Sparkles size={15} />
-                                    重新生成
                                   </button>
                                 ) : latest(active) ? (
                                   <button
@@ -1411,6 +1435,8 @@ function App() {
                 ) : null}
               </div>
             </>
+          ) : page === "products" ? (
+            <ProductCatalogPage />
           ) : page === "company" ? (
             <CompanyForm
               key={String(state.demo)}
@@ -1482,12 +1508,15 @@ function App() {
 
       {modal && (
         <Dialog
+          className={modal === "lead-discovery" ? "lead-dialog" : ""}
           title={
             modal === "import-file"
               ? "导入客户名单"
               : modal === "import"
                 ? "添加客户"
-                : modal === "reject"
+                : modal === "lead-discovery"
+                  ? "客户开发"
+                  : modal === "reject"
                   ? "驳回重写"
                   : "确认发送"
           }
@@ -1518,6 +1547,15 @@ function App() {
               }}
               close={() => setModal(null)}
             />
+          ) : modal === "lead-discovery" ? (
+            <LeadDiscovery
+              job={leadJob}
+              onImport={async (customers) => {
+                const ok = await command({ type: "import", customers }, "已导入客户开发结果");
+                if (ok) setModal(null);
+              }}
+              close={() => setModal(null)}
+            />
           ) : modal === "import" ? (
             <CustomerForm
               submit={async (customer) => {
@@ -1536,11 +1574,14 @@ function App() {
                   new FormData(e.currentTarget).get("feedback"),
                 );
                 if (!selected.length) return;
+                const ids = [...selected];
                 command(
-                  { type: "reject", ids: selected, feedback },
-                  "已驳回，可重新生成",
+                  { type: "reject", ids, feedback },
+                  "已加入重写队列",
                 ).then((ok) => {
-                  if (ok) setModal(null);
+                  if (!ok) return;
+                  setModal(null);
+                  generate(ids);
                 });
               }}
             >
