@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { type Settings, emptyState } from "../shared/domain.js";
+import { applyCommand, type Settings, emptyState } from "../shared/domain.js";
 import { mailAccount } from "../shared/mail-accounts.js";
 import { prepareMailAccount } from "../electron/mail-accounts.js";
 
@@ -67,4 +67,33 @@ test("same-account general settings save retains the credential without duplicat
   prepareMailAccount(store, next, again);
   assert.equal(secrets.get("smtp"), "alice-secret");
   assert.equal(again.mailAccounts?.length, 1);
+});
+test("deleting a saved account removes only that account and rejects the active one", () => {
+  const state = emptyState();
+  const active = {
+    ...state.settings,
+    smtpHost: "smtp.qq.com",
+    smtpUser: "active@qq.com",
+  };
+  const saved = { ...active, smtpUser: "saved@qq.com" };
+  state.settings = {
+    ...active,
+    mailAccounts: [mailAccount(active), mailAccount(saved)],
+  };
+  const next = applyCommand(state, {
+    type: "mail-account-delete",
+    id: mailAccount(saved).id,
+  });
+  assert.deepEqual(
+    next.settings.mailAccounts?.map((account) => account.smtpUser),
+    ["active@qq.com"],
+  );
+  assert.throws(
+    () =>
+      applyCommand(next, {
+        type: "mail-account-delete",
+        id: mailAccount(active).id,
+      }),
+    /切换到其他账户/,
+  );
 });

@@ -48,8 +48,8 @@ export async function resolveMailRoute(
   settings: Pick<Settings, "smtpHost" | "smtpPort">,
   resolver: SystemProxyResolver,
 ): Promise<MailRoute> {
-  // SMTP is a raw TCP protocol. Ask Chromium for its HTTPS/CONNECT route to the
-  // same host and port, including system PAC rules and bypass lists.
+  // Mail protocols use raw TCP. Ask Chromium for the HTTPS/CONNECT route to
+  // the same host and port, including system PAC rules and bypass lists.
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([

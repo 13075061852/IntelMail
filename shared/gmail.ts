@@ -4,7 +4,7 @@ export type GoogleAccountStatus = {
   watchExpiresAt?: string;
 };
 export type GmailStatus = {
-  provider?: "codex" | "qq" | "google" | "fastmail";
+  provider?: "codex" | "qq" | "zoho" | "google" | "fastmail";
   codexAvailable?: boolean;
   readStateSupported?: boolean;
   connectionRevision?: number;
@@ -27,6 +27,7 @@ export type GmailAction = {
     | "verify"
     | "connect-codex"
     | "connect-qq"
+    | "connect-zoho"
     | "connect-google"
     /** Authorize one more mailbox; Google asks which account to use. */
     | "connect-google-account"

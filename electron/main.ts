@@ -130,7 +130,10 @@ else {
         productCatalog: fetchDawnriseProductCatalog,
         onProgress: (progress) => {
           window?.webContents.send("generation:progress", progress);
-          if (!progress.running && !notifiedGenerationJobs.has(progress.jobId)) {
+          if (
+            !progress.running &&
+            !notifiedGenerationJobs.has(progress.jobId)
+          ) {
             notifiedGenerationJobs.add(progress.jobId);
             while (notifiedGenerationJobs.size > 100)
               notifiedGenerationJobs.delete(
@@ -173,10 +176,12 @@ else {
         () => {
           void mailbox?.refresh();
         },
+        undefined,
+        resolveSystemProxy,
       );
       const activeMailboxSource = () => {
         const provider = store.get().settings.inboxProvider;
-        return provider === "qq-imap"
+        return provider === "qq-imap" || provider === "zoho-imap"
           ? qqMail
           : provider === "google-api"
             ? googleGmail
@@ -270,19 +275,15 @@ else {
       );
       mailbox.start();
       // Restore the selected inbox provider after the BrowserWindow exists.
-      // QQ uses the saved encrypted SMTP authorization code for IMAP too.
+      // Standard IMAP providers reuse the encrypted SMTP application password.
       const restoreMailbox = async (attempt = 1): Promise<void> => {
         try {
           const settings = store.get().settings;
-          if (settings.inboxProvider === "qq-imap") {
-            if (
-              store.secret(
-                settings.smtpHost === "smtp.fastmail.com"
-                  ? "fastmail:account"
-                  : "qq-mail:account",
-              )
-            )
-              await qqMail.connect();
+          if (
+            settings.inboxProvider === "qq-imap" ||
+            settings.inboxProvider === "zoho-imap"
+          ) {
+            if (qqMail.hasSavedAccount()) await qqMail.connect();
             return;
           }
           if (settings.inboxProvider === "google-api") {
@@ -413,11 +414,9 @@ else {
         const settings = store.get().settings;
         const runtime = await modelAuth.runtime();
         const model = runtime.getModel(settings.provider, settings.model);
-        if (!model)
-          throw new Error("当前模型不可用，请先在设置中选择一个模型");
-        const { ModelRegistry } = await import(
-          "@earendil-works/pi-coding-agent"
-        );
+        if (!model) throw new Error("当前模型不可用，请先在设置中选择一个模型");
+        const { ModelRegistry } =
+          await import("@earendil-works/pi-coding-agent");
         return {
           runtime,
           registry: new ModelRegistry(runtime),
@@ -425,14 +424,11 @@ else {
           agentDir: join(app.getPath("userData"), "agent"),
         };
       };
-      const leadJobs = new LeadJobService(
-        leadSearchContext,
-        (job) => window?.webContents.send("leads:job", job),
+      const leadJobs = new LeadJobService(leadSearchContext, (job) =>
+        window?.webContents.send("leads:job", job),
       );
       handle("leads:start", (data) =>
-        leadJobs.start(
-          data as import("./lead-discovery.js").LeadRequest,
-        ),
+        leadJobs.start(data as import("./lead-discovery.js").LeadRequest),
       );
       handle("leads:status", () => leadJobs.status());
       handle("leads:cancel", () => leadJobs.cancel());
@@ -579,6 +575,8 @@ else {
           }
         }
         store.save(next);
+        if (c.type === "mail-account-delete")
+          store.deleteSecret(`mail-account:${c.id}`);
         if (c.type === "approve") composer.learnApprovals(c.ids);
         return next;
       });
@@ -765,6 +763,7 @@ else {
           [
             "connect-codex",
             "connect-qq",
+            "connect-zoho",
             "connect-google",
             "connect-google-account",
             "switch-google-account",
@@ -774,7 +773,10 @@ else {
         )
           throw new Error("正在发送邮件，请稍后再切换邮箱连接");
         if (action.type === "connect-codex") {
-          if (store.get().settings.inboxProvider === "qq-imap")
+          if (
+            store.get().settings.inboxProvider === "qq-imap" ||
+            store.get().settings.inboxProvider === "zoho-imap"
+          )
             qqMail.disconnect();
           store.mutate((s) => {
             s.settings.inboxProvider = "codex-gmail";
@@ -839,6 +841,17 @@ else {
           });
           return qqMail.connect();
         }
+        if (action.type === "connect-zoho") {
+          const host = store.get().settings.smtpHost.toLowerCase();
+          if (host !== "smtp.zoho.com" && host !== "smtppro.zoho.com")
+            throw new Error("请先在设置中选择并保存 Zoho Mail 账户");
+          codexGmail.close();
+          googleGmail.close();
+          store.mutate((s) => {
+            s.settings.inboxProvider = "zoho-imap";
+          });
+          return qqMail.connect();
+        }
         if (action.type === "verify") {
           await activeMailboxSource().verify();
           return;
@@ -848,7 +861,10 @@ else {
           return;
         }
         if (action.type === "disconnect") {
-          if (store.get().settings.inboxProvider === "qq-imap")
+          if (
+            store.get().settings.inboxProvider === "qq-imap" ||
+            store.get().settings.inboxProvider === "zoho-imap"
+          )
             qqMail.disconnect();
           else if (store.get().settings.inboxProvider === "google-api")
             await googleGmail.disconnect();

@@ -3,6 +3,7 @@ import { Mail, Plus, ArrowLeft } from "lucide-react";
 import type { MailAccount, Settings } from "../shared/domain";
 import { mailAccount, savedMailAccounts } from "../shared/mail-accounts";
 import { GmailConnect } from "./Gmail";
+import { Dialog } from "./Dialog";
 import { MailAccountRow } from "./MailAccountRow";
 import { api } from "./bridge";
 import "./mail-accounts.css";
@@ -40,6 +41,9 @@ export function MailAccounts({
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
+  const [deleting, setDeleting] = useState<MailAccount>();
+  const [accountActionsTarget, setAccountActionsTarget] =
+    useState<HTMLDivElement | null>(null);
   const accounts = savedMailAccounts(settings).filter((a) =>
     kind === "fastmail"
       ? a.smtpHost === "smtp.fastmail.com"
@@ -57,6 +61,12 @@ export function MailAccounts({
       : settings.mailTransport === "google-api"
         ? "google"
         : mailAccount(settings).id;
+  const inboxAction = kind === "zoho" ? "connect-zoho" : "connect-qq";
+  const inboxConnected =
+    kind === "zoho"
+      ? settings.inboxProvider === "zoho-imap"
+      : settings.inboxProvider === "qq-imap";
+  const supportsInbox = kind === "qq" || kind === "fastmail" || kind === "zoho";
   function edit(account?: MailAccount) {
     setPassword("");
     setMessage("");
@@ -106,10 +116,9 @@ export function MailAccounts({
       if (!saved) return;
       setPassword("");
       setEditor(undefined);
-      if (account.kind === "qq" || account.smtpHost === "smtp.fastmail.com")
-        await api.gmailAction({ type: "connect-qq" });
+      if (supportsInbox) await api.gmailAction({ type: inboxAction });
       setMessage(
-        account.kind === "qq" || account.smtpHost === "smtp.fastmail.com"
+        supportsInbox
           ? "已切换并连接邮箱，发送队列保持暂停。"
           : "已切换发件账号，发送队列保持暂停。SMTP 账号仅支持发信。",
       );
@@ -131,6 +140,19 @@ export function MailAccounts({
       setPending(false);
     }
   }
+  async function removeAccount(account: MailAccount) {
+    setPending(true);
+    setMessage("");
+    try {
+      await api.command({ type: "mail-account-delete", id: account.id });
+      setDeleting(undefined);
+      setMessage("邮箱账户已删除。");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPending(false);
+    }
+  }
   return (
     <section className="settings-section mail-accounts">
       <header className="mail-accounts-heading">
@@ -139,6 +161,22 @@ export function MailAccounts({
             <Mail size={18} />
             邮箱账户
           </h2>
+        </div>
+        <div
+          className="mail-accounts-header-actions"
+          ref={setAccountActionsTarget}
+        >
+          {supportsInbox && !editor && (
+            <button
+              type="button"
+              className="button mail-add-account"
+              disabled={locked}
+              onClick={() => edit()}
+            >
+              <Plus size={14} />
+              添加账户
+            </button>
+          )}
         </div>
       </header>
       <div className="mail-kind-tabs" role="tablist" aria-label="邮箱类型">
@@ -174,7 +212,11 @@ export function MailAccounts({
                 draggable={false}
               />
             ) : (
-              <Mail className="mail-provider-mark" size={26} aria-hidden="true" />
+              <Mail
+                className="mail-provider-mark"
+                size={26}
+                aria-hidden="true"
+              />
             )}
             <span>{label}</span>
           </button>
@@ -182,11 +224,21 @@ export function MailAccounts({
       </div>
       {kind === "google" ? (
         <div className="mail-type-content">
-          <GmailConnect key="google" provider="google" embedded />
+          <GmailConnect
+            key="google"
+            provider="google"
+            embedded
+            headerActionsTarget={accountActionsTarget}
+          />
         </div>
       ) : kind === "codex" ? (
         <div className="mail-type-content">
-          <GmailConnect key="codex" provider="codex" embedded />
+          <GmailConnect
+            key="codex"
+            provider="codex"
+            embedded
+            headerActionsTarget={accountActionsTarget}
+          />
         </div>
       ) : editor ? (
         <div
@@ -309,11 +361,39 @@ export function MailAccounts({
             <div className="mail-guide">
               <strong>连接 Zoho Mail</strong>
               <ol>
-                <li>邮箱账号填写完整的 Zoho Mail 地址。</li>
-                <li>在 Zoho Mail 的安全设置中创建“应用专用密码”，不要填写网页登录密码。</li>
-                <li>默认使用 <code>smtp.zoho.com</code>、端口 465 和隐式 TLS；中国数据中心或企业专属域请按 Zoho 管理后台提供的 SMTP 地址调整。</li>
-                <li>保存后可点击“测试连接”。Zoho SMTP 接入仅用于发信，收件箱仍需在 Zoho Mail 中查看。</li>
+                <li>
+                  邮箱账号填写实际收发邮件的完整 Zoho 邮箱地址（如
+                  tom@example.com），不要填写仅用于登录 Zoho 的 Google 邮箱。
+                </li>
+                <li>
+                  获取应用专用密码：打开 Zoho 账号管理中心 → 安全性（Security）→
+                  应用专用密码（App Passwords）→ Generate New Password，名称填写
+                  IntelMail，将生成的密码填入上方“应用专用密码”，不要填写网页登录密码。
+                </li>
+                <li>
+                  开启收件权限：回到 Zoho Mail 网页收件箱 → 右上角齿轮设置 →
+                  左侧 Mail accounts（在 Send Mail As 下方）→ 选择邮箱账号 →
+                  IMAP → 勾选 IMAP Access；若有 Save
+                  按钮，请保存。这一步在邮箱设置中操作， 不是账号管理中心。
+                </li>
+                <li>
+                  Auto-Expunge Emails 和 Include Archived emails 无需勾选。 如果
+                  IMAP Access 不可用，请联系管理员确认 IMAP 权限及套餐支持。
+                </li>
+                <li>
+                  点击下方“保存并使用此账户”，再进入 IntelMail 的“邮箱”页面；
+                  若尚未连接，点击“连接 Zoho Mail”。“测试发信”只验证 SMTP，
+                  不代表 IMAP 收件连接成功。
+                </li>
               </ol>
+              <a
+                href="https://accounts.zoho.com/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                打开 Zoho 账号管理中心
+              </a>
+              {" · "}
               <a href="https://mail.zoho.com/" target="_blank" rel="noreferrer">
                 打开 Zoho Mail
               </a>
@@ -393,14 +473,36 @@ export function MailAccounts({
               >
                 <div className="gmail-actions">
                   {account.id === activeId ? (
-                    <button
-                      type="button"
-                      className="button"
-                      disabled={locked}
-                      onClick={() => void test()}
-                    >
-                      测试连接
-                    </button>
+                    <>
+                      {supportsInbox && !inboxConnected && (
+                        <button
+                          type="button"
+                          className="button primary"
+                          disabled={locked}
+                          onClick={() =>
+                            void api
+                              .gmailAction({ type: inboxAction })
+                              .catch((error) =>
+                                setMessage(
+                                  error instanceof Error
+                                    ? error.message
+                                    : String(error),
+                                ),
+                              )
+                          }
+                        >
+                          连接收件箱
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={locked}
+                        onClick={() => void test()}
+                      >
+                        测试发信
+                      </button>
+                    </>
                   ) : (
                     <button
                       type="button"
@@ -419,46 +521,62 @@ export function MailAccounts({
                   >
                     编辑
                   </button>
+                  <button
+                    type="button"
+                    className="text-button danger"
+                    disabled={locked}
+                    onClick={() => setDeleting(account)}
+                  >
+                    删除
+                  </button>
                 </div>
               </MailAccountRow>
             ))
           ) : (
             <MailAccountRow
-              name={kind === "fastmail" ? "Fastmail" : kind === "zoho" ? "Zoho Mail" : "QQ 邮箱"}
+              name={
+                kind === "fastmail"
+                  ? "Fastmail"
+                  : kind === "zoho"
+                    ? "Zoho Mail"
+                    : "QQ 邮箱"
+              }
               status="未连接"
             >
-              <button
-                className="button primary"
-                type="button"
-                disabled={locked}
-                onClick={() => edit()}
-              >
-                <Plus size={14} />
-                添加账户
-              </button>
+              {null}
             </MailAccountRow>
           )}
         </div>
       )}
-      {(kind === "qq" || kind === "smtp" || kind === "fastmail" || kind === "zoho") &&
-        !editor &&
-        accounts.length > 0 && (
-          <div className="mail-account-footer">
-            <button
-              type="button"
-              className="button"
-              disabled={locked}
-              onClick={() => edit()}
-            >
-              <Plus size={14} />
-              添加账户
-            </button>
-          </div>
-        )}
       {message && (
         <div role="status" className="mail-test-status">
           {message}
         </div>
+      )}
+      {deleting && (
+        <Dialog title="删除邮箱账户" close={() => setDeleting(undefined)}>
+          <div className="dialog-body">
+            <p>删除 {deleting.smtpUser}？</p>
+          </div>
+          <footer className="dialog-actions">
+            <button
+              type="button"
+              className="button"
+              disabled={pending}
+              onClick={() => setDeleting(undefined)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="button danger"
+              disabled={pending}
+              onClick={() => void removeAccount(deleting)}
+            >
+              删除
+            </button>
+          </footer>
+        </Dialog>
       )}
     </section>
   );

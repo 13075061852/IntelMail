@@ -37,9 +37,9 @@ npm run build
 
 ## 邮箱
 
-支持 QQ 邮箱、Fastmail、Codex 官方 Gmail 插件、Google Gmail API。各通道保留自己的授权方式，设置页使用统一账号行与操作样式。
+支持 QQ 邮箱、Fastmail、Zoho Mail、Codex 官方 Gmail 插件、Google Gmail API。各通道保留自己的授权方式，设置页使用统一账号行与操作样式。
 
-- QQ/Fastmail 使用 IMAP 收件和 SMTP 发件；凭据经系统安全存储加密。
+- QQ、Fastmail 和 Zoho Mail 使用 IMAP 收件和 SMTP 发件；凭据经系统安全存储加密。
 - Google Gmail API 使用 OAuth，多账号可切换，可配置 Pub/Sub；没有推送配置时使用同步轮询。
 - Codex Gmail 使用本机已安装、已登录并授权官方 Gmail 插件的 Codex App Server。接口能力取决于插件版本及授权，不复制 Codex 登录令牌。
 - 收件箱按需扩大最近邮件窗口；历史邮件搜索直接查询服务端，支持关键词、发件人、收件人和日期范围。

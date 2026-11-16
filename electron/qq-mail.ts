@@ -3,6 +3,7 @@ import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser } from "mailparser";
 import type { Store } from "./store.js";
 import { GmailFailure } from "./mail-types.js";
+import { resolveMailRoute, type SystemProxyResolver } from "./mail-network.js";
 import type { InboxMessage, GmailStatus } from "../shared/gmail.js";
 import {
   cleanHtmlMailText,
@@ -15,8 +16,10 @@ const QQ_HOST = "imap.qq.com";
 const QQ_PORT = 993;
 const QQ_SMTP_HOST = "smtp.qq.com";
 const QQ_SMTP_PORT = 465;
+const ZOHO_HOST = "imap.zoho.com";
+const ZOHO_ACCOUNT = "zoho-mail:account";
 type QQFolder = "inbox" | "sent";
-const idPattern = /^qq-(?:(inbox|sent)-)?(\d{1,20})$/;
+const idPattern = /^(?:qq|zoho|fastmail)-(?:([a-z]+)-)?(\d{1,20})$/;
 
 type QQStore = Pick<
   Store,
@@ -25,6 +28,7 @@ type QQStore = Pick<
 type QQFactory = (
   options: ConstructorParameters<typeof ImapFlow>[0],
 ) => ImapFlow;
+const directProxyResolver: SystemProxyResolver = async () => "DIRECT";
 
 function accountFromEnvelope(value: any): string {
   const first = value?.[0];
@@ -33,17 +37,19 @@ function accountFromEnvelope(value: any): string {
   const name = String(first.name || "").trim();
   return name && address ? `${name} <${address}>` : address || name;
 }
-function messageId(folder: QQFolder, uid: number) {
-  return `qq-${folder}-${uid}`;
+function messageId(provider: string, folder: QQFolder, uid: number) {
+  return `${provider}-${folder}-${uid}`;
 }
-function folderFromId(id: string): QQFolder {
+function folderFromId(id: string, providerName: string): QQFolder {
   const match = idPattern.exec(id);
-  if (!match) throw new GmailFailure("QQ 邮箱邮件标识无效，请刷新收件箱");
+  if (!match)
+    throw new GmailFailure(`${providerName}邮件标识无效，请刷新收件箱`);
   return match[1] === "sent" ? "sent" : "inbox";
 }
-function uidFromId(id: string) {
+function uidFromId(id: string, providerName: string) {
   const match = idPattern.exec(id);
-  if (!match) throw new GmailFailure("QQ 邮箱邮件标识无效，请刷新收件箱");
+  if (!match)
+    throw new GmailFailure(`${providerName}邮件标识无效，请刷新收件箱`);
   return Number(match[2]);
 }
 function dateValue(value: unknown): string {
@@ -70,28 +76,51 @@ export class QQMailService {
     private changed: () => void,
     private mailChanged?: () => void,
     factory: QQFactory = (options) => new ImapFlow(options),
+    private proxyResolver: SystemProxyResolver = directProxyResolver,
   ) {
     this.factory = factory;
   }
 
-  // Legacy qq-imap routing now also serves Fastmail's standard IMAP endpoint.
+  // The same IMAP implementation serves QQ, Fastmail and Zoho Mail.
   private get fastmail() {
     return this.store.get().settings.smtpHost === "smtp.fastmail.com";
   }
+  private get zoho() {
+    const host = this.store.get().settings.smtpHost.toLowerCase();
+    return host === "smtp.zoho.com" || host === "smtppro.zoho.com";
+  }
+  private get provider() {
+    return this.zoho ? "zoho" : this.fastmail ? "fastmail" : "qq";
+  }
+  private get providerName() {
+    return this.zoho ? "Zoho Mail" : this.fastmail ? "Fastmail" : "QQ 邮箱";
+  }
+  private get accountSecret() {
+    return this.zoho
+      ? ZOHO_ACCOUNT
+      : this.fastmail
+        ? "fastmail:account"
+        : ACCOUNT;
+  }
+  private get inboxProvider() {
+    return this.zoho ? "zoho-imap" : "qq-imap";
+  }
   private get imapHost() {
-    return this.fastmail ? "imap.fastmail.com" : QQ_HOST;
+    return this.zoho
+      ? ZOHO_HOST
+      : this.fastmail
+        ? "imap.fastmail.com"
+        : QQ_HOST;
   }
   status(): GmailStatus {
     const settings = this.store.get().settings;
     let email = settings.smtpUser || undefined;
     try {
-      const saved = this.store.secret(
-        this.fastmail ? "fastmail:account" : ACCOUNT,
-      );
+      const saved = this.store.secret(this.accountSecret);
       if (saved) email = JSON.parse(saved).email || email;
     } catch {}
     return {
-      provider: this.fastmail ? "fastmail" : "qq",
+      provider: this.provider,
       configured: !!email && settings.smtpPasswordSet,
       connected: this.connected,
       email,
@@ -102,17 +131,27 @@ export class QQMailService {
     };
   }
 
+  hasSavedAccount() {
+    return !!this.store.secret(this.accountSecret);
+  }
+
   private credentials() {
     const settings = this.store.get().settings;
     const email = settings.smtpUser.trim();
     const password = this.store.secret("smtp");
     if (!email || !password)
-      throw new GmailFailure("请先在设置中填写 QQ 邮箱和授权码");
+      throw new GmailFailure(
+        `请先在设置中填写${this.providerName}和应用专用密码`,
+      );
     return { email, password };
   }
 
-  private client() {
+  private async client(socketTimeout = 30000) {
     const { email, password } = this.credentials();
+    const route = await resolveMailRoute(
+      { smtpHost: this.imapHost, smtpPort: QQ_PORT },
+      this.proxyResolver,
+    );
     return this.factory({
       host: this.imapHost,
       port: QQ_PORT,
@@ -122,7 +161,8 @@ export class QQMailService {
       disableAutoIdle: true,
       connectionTimeout: 15000,
       greetingTimeout: 10000,
-      socketTimeout: 30000,
+      socketTimeout,
+      proxy: route.proxyUrl,
       logger: false,
     });
   }
@@ -134,7 +174,7 @@ export class QQMailService {
     );
     const named = boxes.find((box) => /sent|已发送|发件/i.test(box.path));
     const path = special?.path || named?.path;
-    if (!path) throw new GmailFailure("QQ 邮箱未找到发件箱文件夹");
+    if (!path) throw new GmailFailure(`${this.providerName}未找到发件箱文件夹`);
     return path;
   }
 
@@ -142,8 +182,9 @@ export class QQMailService {
     folder: QQFolder,
     work: (client: ImapFlow) => Promise<T>,
   ) {
-    const client = this.client();
+    let client: ImapFlow | undefined;
     try {
+      client = await this.client();
       await client.connect();
       const path = folder === "inbox" ? "INBOX" : await this.sentPath(client);
       const lock = await client.getMailboxLock(path);
@@ -154,19 +195,55 @@ export class QQMailService {
       }
     } catch (error) {
       if (error instanceof GmailFailure) throw error;
-      const code = String((error as { code?: string })?.code || "");
-      if (/AUTH|LOGIN|AUTHENTICATION/i.test(code + " " + String(error)))
+      const failure = error as {
+        code?: string;
+        responseText?: string;
+        authenticationFailed?: boolean;
+      };
+      const code = String(failure?.code || "");
+      // ImapFlow can report only "Command failed" in message/code. The
+      // actionable server rejection is carried separately in responseText.
+      const detail = `${code} ${String(error)} ${failure?.responseText || ""}`;
+      if (
+        this.zoho &&
+        /(?:enable|disabled|not enabled|not allowed|not permitted).*IMAP|IMAP.*(?:disabled|not enabled|not allowed|not permitted)/i.test(
+          detail,
+        )
+      )
         throw new GmailFailure(
-          "邮箱认证失败，请确认套餐支持 IMAP，并使用应用专用密码或授权码",
+          "Zoho 账号未启用 IMAP 或被管理员禁用，请在 Zoho Mail 的设置 → 邮箱账户 → IMAP 中开启；若无法开启，请联系管理员",
         );
-      if (/CERT|TLS|SSL/i.test(code + " " + String(error)))
-        throw new GmailFailure("QQ 邮箱 TLS 连接失败，已停止连接");
-      throw new GmailFailure("QQ 邮箱连接失败，请检查 IMAP 设置和网络");
+      if (
+        failure?.authenticationFailed ||
+        /AUTH|LOGIN|AUTHENTICATION/i.test(detail)
+      )
+        throw new GmailFailure(
+          `${this.providerName}认证失败，请确认已开启 IMAP，并使用应用专用密码或授权码`,
+        );
+      if (/CERT|TLS|SSL/i.test(detail))
+        throw new GmailFailure(`${this.providerName} TLS 连接失败，已停止连接`);
+      if (/EPROXY|PROXY|系统代理/i.test(detail))
+        throw new GmailFailure(
+          `${this.providerName}代理隧道建立失败，请检查系统代理`,
+        );
+      if (/ETIMEDOUT|ETIMEOUT/i.test(code))
+        throw new GmailFailure(
+          `${this.providerName}收件服务器连接超时（${this.imapHost}:993）`,
+        );
+      if (/ENOTFOUND|EAI_AGAIN|EDNS/i.test(code))
+        throw new GmailFailure(
+          `${this.providerName}收件服务器域名解析失败（${this.imapHost}）`,
+        );
+      throw new GmailFailure(
+        `${this.providerName}连接失败，请检查 IMAP 设置和网络`,
+      );
     } finally {
-      try {
-        await client.logout();
-      } catch {
-        client.close();
+      if (client) {
+        try {
+          await client.logout();
+        } catch {
+          client.close();
+        }
       }
     }
   }
@@ -188,18 +265,7 @@ export class QQMailService {
     this.idleClient = undefined;
     let client: ImapFlow | undefined;
     try {
-      const { email, password } = this.credentials();
-      client = this.factory({
-        host: this.imapHost,
-        port: QQ_PORT,
-        secure: true,
-        auth: { user: email, pass: password },
-        servername: this.imapHost,
-        connectionTimeout: 15000,
-        greetingTimeout: 10000,
-        socketTimeout: 0,
-        logger: false,
-      });
+      client = await this.client(0);
       client.on("exists", () => this.mailChanged?.());
       client.on("close", () => {
         if (this.idleClient === client) {
@@ -224,30 +290,32 @@ export class QQMailService {
   }
 
   async connect() {
-    if (this.connecting) throw new GmailFailure("QQ 邮箱正在连接，请稍候");
+    if (this.connecting)
+      throw new GmailFailure(`${this.providerName}正在连接，请稍候`);
     this.connecting = true;
     this.error = undefined;
     this.changed();
     const generation = ++this.generation;
     try {
       await this.withInbox(async (client) => {
-        if (!client.mailbox) throw new GmailFailure("QQ 邮箱未打开收件箱");
+        if (!client.mailbox)
+          throw new GmailFailure(`${this.providerName}未打开收件箱`);
       });
       if (generation !== this.generation) return;
       const { email } = this.credentials();
       this.store.mutate((state) => {
-        state.settings.inboxProvider = "qq-imap";
+        state.settings.inboxProvider = this.inboxProvider;
         state.settings.mailTransport = "smtp";
-        state.settings.smtpHost = this.fastmail
-          ? "smtp.fastmail.com"
-          : QQ_SMTP_HOST;
-        state.settings.smtpPort = QQ_SMTP_PORT;
-        state.settings.smtpSecure = true;
+        if (!this.fastmail && !this.zoho) {
+          state.settings.smtpHost = QQ_SMTP_HOST;
+          state.settings.smtpPort = QQ_SMTP_PORT;
+          state.settings.smtpSecure = true;
+        }
         state.settings.smtpUser = email;
         state.queuePaused = true;
       });
       this.store.mutate((state) => {
-        logQQ(state, "QQ 邮箱已连接", email);
+        logQQ(state, `${this.providerName}已连接`, email);
       });
       this.storeSecret(email);
       this.connected = true;
@@ -257,7 +325,8 @@ export class QQMailService {
     } catch (error) {
       this.connecting = false;
       this.connected = false;
-      this.error = error instanceof Error ? error.message : "QQ 邮箱连接失败";
+      this.error =
+        error instanceof Error ? error.message : `${this.providerName}连接失败`;
       this.changed();
       throw error instanceof GmailFailure
         ? error
@@ -268,10 +337,7 @@ export class QQMailService {
   private storeSecret(email: string) {
     // Keep only the non-sensitive account identity here; the authorization
     // code remains in the existing encrypted SMTP secret.
-    this.store.setSecret(
-      this.fastmail ? "fastmail:account" : ACCOUNT,
-      JSON.stringify({ email }),
-    );
+    this.store.setSecret(this.accountSecret, JSON.stringify({ email }));
   }
 
   async verify() {
@@ -335,18 +401,18 @@ export class QQMailService {
     });
   }
   async inbox(limit = 20): Promise<InboxMessage[]> {
-    if (!this.connected) throw new GmailFailure("请先连接 QQ 邮箱");
+    if (!this.connected) throw new GmailFailure(`请先连接${this.providerName}`);
     return this.listFolder("inbox", limit);
   }
 
   async sent(limit = 20): Promise<InboxMessage[]> {
-    if (!this.connected) throw new GmailFailure("请先连接 QQ 邮箱");
+    if (!this.connected) throw new GmailFailure(`请先连接${this.providerName}`);
     return this.listFolder("sent", limit);
   }
 
   private metadata(row: FetchMessageObject, folder: QQFolder): InboxMessage {
     return {
-      id: messageId(folder, row.uid),
+      id: messageId(this.provider, folder, row.uid),
       from: accountFromEnvelope(row.envelope?.from),
       inReplyTo: row.envelope?.inReplyTo,
       subject: row.envelope?.subject || "（无主题）",
@@ -357,9 +423,9 @@ export class QQMailService {
   }
 
   async readMessage(id: string): Promise<InboxMessage> {
-    if (!this.connected) throw new GmailFailure("请先连接 QQ 邮箱");
-    const folder = folderFromId(id);
-    const uid = uidFromId(id);
+    if (!this.connected) throw new GmailFailure(`请先连接${this.providerName}`);
+    const folder = folderFromId(id, this.providerName);
+    const uid = uidFromId(id, this.providerName);
     return this.withMailbox(folder, async (client) => {
       const row = await client.fetchOne(
         uid,
@@ -372,7 +438,8 @@ export class QQMailService {
         },
         { uid: true },
       );
-      if (!row || !row.source) throw new GmailFailure("QQ 邮箱未返回邮件内容");
+      if (!row || !row.source)
+        throw new GmailFailure(`${this.providerName}未返回邮件内容`);
       const parsed = await simpleParser(row.source);
       const html = typeof parsed.html === "string" ? parsed.html : "";
       const safeHtml = html ? sanitizeMailHtml(html) : "";
@@ -390,9 +457,9 @@ export class QQMailService {
   }
 
   async deleteMessage(id: string) {
-    if (!this.connected) throw new GmailFailure("请先连接 QQ 邮箱");
-    const folder = folderFromId(id);
-    const uid = uidFromId(id);
+    if (!this.connected) throw new GmailFailure(`请先连接${this.providerName}`);
+    const folder = folderFromId(id, this.providerName);
+    const uid = uidFromId(id, this.providerName);
     await this.withMailbox(folder, (client) =>
       client.messageDelete(uid, { uid: true }),
     );
@@ -401,12 +468,12 @@ export class QQMailService {
 
   /** One IMAP connection per folder instead of one per mail. */
   async deleteMessages(ids: string[]) {
-    if (!this.connected) throw new GmailFailure("请先连接 QQ 邮箱");
+    if (!this.connected) throw new GmailFailure(`请先连接${this.providerName}`);
     const byFolder = new Map<QQFolder, { id: string; uid: number }[]>();
     for (const id of ids) {
-      const folder = folderFromId(id);
+      const folder = folderFromId(id, this.providerName);
       const list = byFolder.get(folder) || [];
-      list.push({ id, uid: uidFromId(id) });
+      list.push({ id, uid: uidFromId(id, this.providerName) });
       byFolder.set(folder, list);
     }
     const done: string[] = [];
@@ -422,11 +489,15 @@ export class QQMailService {
   }
 
   async setUnreadMany(ids: string[], unread: boolean) {
-    if (!this.connected) throw new GmailFailure("请先连接 QQ 邮箱");
-    const folders = new Set(ids.map(folderFromId));
+    if (!this.connected) throw new GmailFailure(`请先连接${this.providerName}`);
+    const folders = new Set(
+      ids.map((id) => folderFromId(id, this.providerName)),
+    );
     if (folders.size > 1 || folders.has("sent"))
       throw new GmailFailure("发件箱邮件不能修改已读状态");
-    const uids = [...new Set(ids.map(uidFromId))];
+    const uids = [
+      ...new Set(ids.map((id) => uidFromId(id, this.providerName))),
+    ];
     await this.withInbox(async (client) => {
       const options = { uid: true, silent: true };
       if (unread) await client.messageFlagsRemove(uids, ["\\Seen"], options);
@@ -447,12 +518,12 @@ export class QQMailService {
     this.connected = false;
     this.connecting = false;
     this.error = undefined;
-    this.store.deleteSecret(this.fastmail ? "fastmail:account" : ACCOUNT);
+    this.store.deleteSecret(this.accountSecret);
     this.store.mutate((state) => {
-      if (state.settings.inboxProvider === "qq-imap")
+      if (state.settings.inboxProvider === this.inboxProvider)
         state.settings.inboxProvider = undefined;
       state.queuePaused = true;
-      logQQ(state, "QQ 邮箱已断开", "未删除 QQ 邮件");
+      logQQ(state, `${this.providerName}已断开`, "未删除邮箱中的邮件");
     });
     this.changed();
   }

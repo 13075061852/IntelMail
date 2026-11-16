@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mailAccount } from "./mail-accounts.js";
 import {
   defaultWorkflow,
   suppressed,
@@ -109,7 +110,7 @@ export type MailAccount = {
 export type Settings = {
   mailAccounts?: MailAccount[];
   mailTransport?: "smtp" | "codex-gmail" | "google-api";
-  inboxProvider?: "codex-gmail" | "qq-imap" | "google-api";
+  inboxProvider?: "codex-gmail" | "qq-imap" | "zoho-imap" | "google-api";
   provider: string;
   model: string;
   baseUrl: string;
@@ -169,6 +170,7 @@ export type Command =
     }
   | { type: "customer-edit"; id: string; customer: CustomerInput }
   | { type: "customer-delete"; ids: string[] }
+  | { type: "mail-account-delete"; id: string }
   | { type: "edit"; id: string; subject: string; body: string }
   | { type: "approve" | "queue" | "cancel" | "block"; ids: string[] }
   | { type: "reject"; ids: string[]; feedback: string }
@@ -247,13 +249,22 @@ export interface Bridge {
   }): Promise<import("./lead-jobs.js").LeadJob>;
   getLeadJob(): Promise<import("./lead-jobs.js").LeadJob | undefined>;
   cancelLeadDiscovery(): Promise<void>;
-  onLeadJob(callback: (job: import("./lead-jobs.js").LeadJob) => void): () => void;
+  onLeadJob(
+    callback: (job: import("./lead-jobs.js").LeadJob) => void,
+  ): () => void;
   leadSearchStatus(): Promise<{
     provider: string;
     model: string;
     label: string;
   }>;
-  onLeadProgress?(callback: (progress: { phase: string; current: number; total: number; message: string }) => void): () => void;
+  onLeadProgress?(
+    callback: (progress: {
+      phase: string;
+      current: number;
+      total: number;
+      message: string;
+    }) => void,
+  ): () => void;
   getProductCatalog(): Promise<{
     sourceUrl: string;
     fetchedAt: string;
@@ -364,6 +375,18 @@ export function log(
 }
 export function applyCommand(original: AppState, command: Command): AppState {
   const s = structuredClone(original);
+  if (command.type === "mail-account-delete") {
+    if (mailAccount(s.settings).id === command.id)
+      throw new Error("请先切换到其他账户，再删除当前账户");
+    const before = s.settings.mailAccounts?.length ?? 0;
+    s.settings.mailAccounts = (s.settings.mailAccounts ?? []).filter(
+      (account) => account.id !== command.id,
+    );
+    if (s.settings.mailAccounts.length === before)
+      throw new Error("邮箱账户不存在或已删除");
+    log(s, "删除邮箱账户", command.id);
+    return s;
+  }
   if (command.type === "contact-rule") {
     const email = command.email.trim().toLowerCase();
     s.contactRules = (s.contactRules ?? []).filter((r) => r.email !== email);

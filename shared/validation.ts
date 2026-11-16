@@ -8,7 +8,9 @@ export const importRowsSchema = z
 const ids = z.array(z.string().max(100)).min(1).max(1000);
 export const settingsSchema = z.object({
   mailTransport: z.enum(["smtp", "codex-gmail", "google-api"]).optional(),
-  inboxProvider: z.enum(["codex-gmail", "qq-imap", "google-api"]).optional(),
+  inboxProvider: z
+    .enum(["codex-gmail", "qq-imap", "zoho-imap", "google-api"])
+    .optional(),
   provider: z
     .string()
     .min(1)
@@ -79,6 +81,10 @@ export const commandSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("customer-delete"), ids }),
   z.object({
+    type: z.literal("mail-account-delete"),
+    id: z.string().min(1).max(1000),
+  }),
+  z.object({
     type: z.literal("edit"),
     id: z.string(),
     subject: z.string().trim().min(1).max(300),
@@ -126,6 +132,7 @@ export const gmailActionSchema = z.object({
     "verify",
     "connect-codex",
     "connect-qq",
+    "connect-zoho",
     "connect-google",
     "connect-google-account",
     "switch-google-account",

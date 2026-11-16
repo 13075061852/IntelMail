@@ -1,5 +1,6 @@
 import { MailSearchPanel } from "./MailSearch";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Mail,
   MailOpen,
@@ -101,9 +102,11 @@ export function useMailbox() {
 export function GmailConnect({
   provider,
   embedded = false,
+  headerActionsTarget,
 }: {
-  provider?: "qq" | "codex" | "google";
+  provider?: "qq" | "zoho" | "codex" | "google";
   embedded?: boolean;
+  headerActionsTarget?: HTMLElement | null;
 } = {}) {
   const { status, error: loadError } = useGmail();
   const [busy, setBusy] = useState(false),
@@ -170,25 +173,32 @@ export function GmailConnect({
   const isQQ = provider
     ? provider === "qq"
     : status.provider === "qq" || status.provider === "fastmail";
+  const isZoho =
+    provider === "zoho" || (!provider && status.provider === "zoho");
   const isGoogle =
     provider === "google" || (!provider && status.provider === "google");
   const connected =
     status.connected &&
     (isGoogle
       ? status.provider === "google"
-      : isQQ
-        ? status.provider === "qq" || status.provider === "fastmail"
+      : isQQ || isZoho
+        ? status.provider === "qq" ||
+          status.provider === "fastmail" ||
+          status.provider === "zoho"
         : status.provider !== "qq" &&
           status.provider !== "fastmail" &&
+          status.provider !== "zoho" &&
           status.provider !== "google");
   const providerName =
     status.provider === "fastmail" && isQQ
       ? "Fastmail"
       : isGoogle
         ? "Google Gmail API"
-        : isQQ
-          ? "QQ 邮箱"
-          : "Codex Gmail";
+        : isZoho
+          ? "Zoho Mail"
+          : isQQ
+            ? "QQ 邮箱"
+            : "Codex Gmail";
   const googleAccounts = isGoogle ? (status.googleAccounts ?? []) : [];
   const notice = (message || status.error || loadError) && (
     <div className="mail-test-status" role="status">
@@ -225,7 +235,7 @@ export function GmailConnect({
   );
   const actions = (
     <div className="gmail-actions">
-      {!pending && isGoogle && !status.oauthConfigured && (
+      {!embedded && !pending && isGoogle && !status.oauthConfigured && (
         <button
           type="button"
           className="button"
@@ -236,7 +246,7 @@ export function GmailConnect({
           导入 OAuth 客户端 JSON
         </button>
       )}
-      {!pending && isGoogle && status.oauthConfigured && (
+      {!embedded && !pending && isGoogle && status.oauthConfigured && (
         <button
           type="button"
           className="button primary"
@@ -251,22 +261,28 @@ export function GmailConnect({
               : "添加 Google 账号并授权"}
         </button>
       )}
-      {!pending && !isGoogle && (
+      {!embedded && !pending && !isGoogle && (
         <button
           type="button"
           className={`button ${connected ? "" : "primary"}`}
           disabled={busy || !isDesktop}
-          onClick={() => action(isQQ ? "connect-qq" : "connect-codex")}
+          onClick={() =>
+            action(
+              isZoho ? "connect-zoho" : isQQ ? "connect-qq" : "connect-codex",
+            )
+          }
         >
           {embedded
             ? connected
               ? "重新连接"
               : "连接账户"
             : connected
-              ? `重新连接 ${isQQ ? "QQ 邮箱" : "Codex Gmail"}`
+              ? `重新连接 ${isZoho ? "Zoho Mail" : isQQ ? "QQ 邮箱" : "Codex Gmail"}`
               : isQQ
                 ? "连接 QQ 邮箱"
-                : "使用 Codex Gmail 插件连接"}
+                : isZoho
+                  ? "连接 Zoho Mail"
+                  : "使用 Codex Gmail 插件连接"}
         </button>
       )}
       {!status.connected && !provider && !pending && (
@@ -274,9 +290,11 @@ export function GmailConnect({
           type="button"
           className="button"
           disabled={busy || !isDesktop || pending}
-          onClick={() => action(isQQ ? "connect-codex" : "connect-qq")}
+          onClick={() =>
+            action(isQQ || isZoho ? "connect-codex" : "connect-qq")
+          }
         >
-          {isQQ ? "切换到 Codex Gmail" : "连接 QQ 邮箱"}
+          {isQQ || isZoho ? "切换到 Codex Gmail" : "连接 QQ 邮箱"}
         </button>
       )}
       {pending && (
@@ -390,7 +408,7 @@ export function GmailConnect({
           </div>
         </MailAccountRow>
       ))}
-      {!!googleAccounts.length && (
+      {!embedded && !!googleAccounts.length && (
         <div className="google-account-add">
           {status.oauthConfigured ? (
             <button
@@ -416,9 +434,38 @@ export function GmailConnect({
       {!!googleAccounts.length && pushNote}
     </div>
   );
+  const headerAction =
+    embedded && headerActionsTarget
+      ? createPortal(
+          <button
+            type="button"
+            className="button mail-add-account"
+            disabled={busy || pending || !isDesktop}
+            onClick={() => {
+              if (isGoogle && !status.oauthConfigured)
+                void importCredential("oauth");
+              else
+                void action(
+                  isGoogle ? "connect-google-account" : "connect-codex",
+                );
+            }}
+          >
+            <Plus size={14} />
+            {pending
+              ? "正在连接…"
+              : isGoogle && !status.oauthConfigured
+                ? "导入 OAuth 配置"
+                : !isGoogle && connected
+                  ? "重新连接"
+                  : "添加账户"}
+          </button>,
+          headerActionsTarget,
+        )
+      : null;
   if (embedded && isGoogle)
     return (
       <section className="google-account-panel">
+        {headerAction}
         {googleCards}
 
         {!googleAccounts.length && (
@@ -436,6 +483,7 @@ export function GmailConnect({
   if (embedded)
     return (
       <section className="mail-connection-panel">
+        {headerAction}
         <MailAccountRow
           name={connected && status.email ? status.email : providerName}
           status={connected ? "当前账号" : "未连接"}
@@ -491,7 +539,7 @@ export function GmailConnect({
       )}
       <details
         className="qq-setup"
-        hidden={!!provider}
+        hidden={!!provider || !isQQ}
         open={!provider && isQQ}
       >
         <summary>QQ 邮箱接入说明</summary>
@@ -956,7 +1004,8 @@ export function GmailInbox() {
   const showingTranslation =
     !!selected && translation?.id === selected.id && !showOriginal;
   const hasRemoteImages =
-    !!selected?.htmlBody && /<img\b[^>]*\bsrc=["']https:\/\//i.test(selected.htmlBody);
+    !!selected?.htmlBody &&
+    /<img\b[^>]*\bsrc=["']https:\/\//i.test(selected.htmlBody);
   const showRemoteImages = remoteImagesFor === selected?.id;
   return (
     <div className="gmail-page">
@@ -1311,16 +1360,18 @@ export function GmailInbox() {
                     <Trash2 size={13} />
                     删除
                   </button>
-                  {selected.htmlBody && hasRemoteImages && !showRemoteImages && (
-                    <button
-                      className="text-button"
-                      disabled={!!loadingId}
-                      title="远程图片可能告知发件人这封邮件已被打开"
-                      onClick={() => setRemoteImagesFor(selected.id)}
-                    >
-                      显示邮件图片
-                    </button>
-                  )}
+                  {selected.htmlBody &&
+                    hasRemoteImages &&
+                    !showRemoteImages && (
+                      <button
+                        className="text-button"
+                        disabled={!!loadingId}
+                        title="远程图片可能告知发件人这封邮件已被打开"
+                        onClick={() => setRemoteImagesFor(selected.id)}
+                      >
+                        显示邮件图片
+                      </button>
+                    )}
                   {folder === "inbox" && (
                     <>
                       <button
@@ -1419,7 +1470,9 @@ export function GmailInbox() {
                       </div>
                     ) : showingTranslation ? (
                       <div className="gmail-message-text gmail-translation-text">
-                        <LinkifiedText text={cleanMailTemplateMarkers(translation!.body)} />
+                        <LinkifiedText
+                          text={cleanMailTemplateMarkers(translation!.body)}
+                        />
                       </div>
                     ) : selected.htmlBody ? (
                       <MailHtml
@@ -1433,7 +1486,8 @@ export function GmailInbox() {
                         ) : (
                           <LinkifiedText
                             text={
-                              cleanMailTemplateMarkers(selected.body) || "这封邮件没有可显示的邮件正文。"
+                              cleanMailTemplateMarkers(selected.body) ||
+                              "这封邮件没有可显示的邮件正文。"
                             }
                           />
                         )}
