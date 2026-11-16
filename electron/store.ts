@@ -90,6 +90,12 @@ export class Store {
         s.settings.generationConcurrency = generationConcurrency(
           s.settings.generationConcurrency,
         );
+        s.settings.sendScheduleEnabled ??= false;
+        s.settings.sendScheduleTime ??= "20:00";
+        s.settings.sendBatchMin ??= 10;
+        s.settings.sendBatchMax ??= Math.max(10, s.settings.sendBatchMin);
+        if (s.settings.sendBatchMax < s.settings.sendBatchMin)
+          s.settings.sendBatchMax = s.settings.sendBatchMin;
         if (!s.company.name && !s.company.products && !s.company.signature)
           s.company = { ...defaultCompany };
         else {

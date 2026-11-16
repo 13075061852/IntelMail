@@ -31,6 +31,10 @@ export const settingsSchema = z.object({
   generationConcurrency: z.number().int().min(1).max(5).default(3),
   intervalSeconds: z.number().int().min(10).max(86400),
   dailyLimit: z.number().int().min(1).max(100000),
+  sendScheduleEnabled: z.boolean().optional(),
+  sendScheduleTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+  sendBatchMin: z.number().int().min(1).max(1000).optional(),
+  sendBatchMax: z.number().int().min(1).max(1000).optional(),
   customerImportPaused: z.boolean().optional(),
   customerImportPath: z.string().max(1000).optional(),
 });

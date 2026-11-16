@@ -31,6 +31,8 @@ export class Mailer {
   private nextAt = 0;
   private timer?: ReturnType<typeof setInterval>;
   private testing = false;
+  private scheduleDay = "";
+  private scheduleBatchTarget = 0;
   constructor(
     private store: Store,
     private resolveProxy: SystemProxyResolver,
@@ -74,8 +76,12 @@ export class Mailer {
               activeSender.toLowerCase(),
         ).length
       : 0;
+    const nextAt =
+      this.running || queued === 0
+        ? 0
+        : this.scheduleNextAt(state, this.nextAt);
     return {
-      nextAt: this.running || queued === 0 ? 0 : this.nextAt,
+      nextAt,
       intervalSeconds: state.settings.intervalSeconds,
       dailySent: submittedToday(state),
       dailyLimit: state.settings.dailyLimit,
@@ -83,6 +89,61 @@ export class Mailer {
       paused: state.queuePaused,
       sending: this.running,
     };
+  }
+  private scheduleNextAt(state: ReturnType<Store["get"]>, fallback: number) {
+    if (!state.settings.sendScheduleEnabled) return fallback;
+    const now = new Date();
+    const [hours, minutes] = (state.settings.sendScheduleTime || "20:00")
+      .split(":")
+      .map(Number);
+    const start = new Date(now);
+    start.setHours(hours || 0, minutes || 0, 0, 0);
+    const today = start.toDateString();
+    if (this.scheduleDay !== today) {
+      this.scheduleDay = today;
+      this.scheduleBatchTarget = 0;
+    }
+    const sent = this.scheduledSentToday(state, start);
+    const target = this.batchTarget(state);
+    if (now < start) return start.getTime();
+    if (sent >= target) {
+      const tomorrow = new Date(start);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      return tomorrow.getTime();
+    }
+    return fallback;
+  }
+  private scheduledSentToday(state: ReturnType<Store["get"]>, start: Date) {
+    const day = start.toDateString();
+    return state.audit.filter(
+      (entry) =>
+        entry.action === "提交发送" &&
+        new Date(entry.at).toDateString() === day &&
+        new Date(entry.at).getTime() >= start.getTime(),
+    ).length;
+  }
+  private batchTarget(state: ReturnType<Store["get"]>) {
+    if (this.scheduleBatchTarget > 0) return this.scheduleBatchTarget;
+    const min = Math.max(1, state.settings.sendBatchMin ?? 10);
+    const max = Math.max(min, state.settings.sendBatchMax ?? 20);
+    this.scheduleBatchTarget =
+      min + Math.floor(Math.random() * (max - min + 1));
+    return this.scheduleBatchTarget;
+  }
+  private canSendScheduled(state: ReturnType<Store["get"]>) {
+    if (!state.settings.sendScheduleEnabled) return true;
+    const now = new Date();
+    const [hours, minutes] = (state.settings.sendScheduleTime || "20:00")
+      .split(":")
+      .map(Number);
+    const start = new Date(now);
+    start.setHours(hours || 0, minutes || 0, 0, 0);
+    const today = start.toDateString();
+    if (this.scheduleDay !== today) {
+      this.scheduleDay = today;
+      this.scheduleBatchTarget = 0;
+    }
+    return now >= start && this.scheduledSentToday(state, start) < this.batchTarget(state);
   }
   private async transport(
     s = this.store.get().settings,
@@ -360,6 +421,7 @@ export class Mailer {
     const state = this.store.get();
     const useCodex = state.settings.mailTransport === "codex-gmail";
     if (state.queuePaused || state.demo) return;
+    if (!this.canSendScheduled(state)) return;
     const dayStart = new Date();
     dayStart.setHours(0, 0, 0, 0);
     const submittedToday = state.audit.filter(

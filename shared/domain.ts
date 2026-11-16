@@ -125,6 +125,12 @@ export type Settings = {
   generationConcurrency?: number;
   intervalSeconds: number;
   dailyLimit: number;
+  /** When enabled, the automated queue may start once per day at this local time. */
+  sendScheduleEnabled?: boolean;
+  sendScheduleTime?: string;
+  /** Number of queued messages allowed in the scheduled daily batch. */
+  sendBatchMin?: number;
+  sendBatchMax?: number;
   customerImportPath?: string;
   customerImportPaused?: boolean;
   /** Outbound customer discovery needs a real search API; scraping is blocked. */
@@ -338,6 +344,10 @@ export const emptyState = (): AppState => ({
     generationConcurrency: 3,
     intervalSeconds: 60,
     dailyLimit: 100,
+    sendScheduleEnabled: false,
+    sendScheduleTime: "20:00",
+    sendBatchMin: 10,
+    sendBatchMax: 20,
     customerImportPath: "",
   },
   audit: [],
@@ -517,9 +527,20 @@ export function applyCommand(original: AppState, command: Command): AppState {
     const concurrency = command.settings.generationConcurrency ?? 3;
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 5)
       throw new Error("同时分析客户数必须为 1–5");
+    const scheduleTime = command.settings.sendScheduleTime ?? "20:00";
+    const batchMin = command.settings.sendBatchMin ?? 10;
+    const batchMax = command.settings.sendBatchMax ?? 20;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduleTime))
+      throw new Error("定时发送时间格式应为 HH:MM");
+    if (!Number.isInteger(batchMin) || !Number.isInteger(batchMax) || batchMin < 1 || batchMax < batchMin || batchMax > 1000)
+      throw new Error("批量发送范围应为 1–1000，且上限不能小于下限");
     s.settings = {
       ...command.settings,
       generationConcurrency: concurrency,
+      sendScheduleEnabled: command.settings.sendScheduleEnabled === true,
+      sendScheduleTime: scheduleTime,
+      sendBatchMin: batchMin,
+      sendBatchMax: batchMax,
       apiKeySet: s.settings.apiKeySet || !!command.apiKey,
       smtpPasswordSet: s.settings.smtpPasswordSet || !!command.smtpPassword,
     };

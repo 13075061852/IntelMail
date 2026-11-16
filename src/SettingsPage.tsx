@@ -512,6 +512,16 @@ export function SettingsForm({
                 smtpSecure: s.smtpSecure,
                 intervalSeconds: Number(d.get("intervalSeconds")),
                 dailyLimit: Number(d.get("dailyLimit")),
+                sendScheduleEnabled: d.get("sendScheduleEnabled") === "on",
+                sendScheduleTime: String(
+                  d.get("sendScheduleTime") || s.sendScheduleTime || "20:00",
+                ),
+                sendBatchMin: Number(
+                  d.get("sendBatchMin") || s.sendBatchMin || 10,
+                ),
+                sendBatchMax: Number(
+                  d.get("sendBatchMax") || s.sendBatchMax || 20,
+                ),
                 generationConcurrency: Number(d.get("generationConcurrency")),
               },
               undefined,
@@ -580,6 +590,50 @@ export function SettingsForm({
                         required
                         aria-label="每日上限（封）"
                         defaultValue={s.dailyLimit}
+                      />
+                      <span>封</span>
+                    </span>
+                  </label>
+                  <label className="settings-policy-toggle">
+                    <span>定时批量发送</span>
+                    <input
+                      name="sendScheduleEnabled"
+                      type="checkbox"
+                      defaultChecked={s.sendScheduleEnabled === true}
+                    />
+                  </label>
+                  <label>
+                    <span>开始发送时间</span>
+                    <span className="settings-number-field">
+                      <input
+                        name="sendScheduleTime"
+                        type="time"
+                        aria-label="定时发送开始时间"
+                        defaultValue={s.sendScheduleTime || "20:00"}
+                      />
+                    </span>
+                  </label>
+                  <label>
+                    <span>每批数量</span>
+                    <span className="settings-range-field">
+                      <input
+                        name="sendBatchMin"
+                        type="number"
+                        min={1}
+                        max={1000}
+                        required
+                        aria-label="每批最少发送数量"
+                        defaultValue={s.sendBatchMin || 10}
+                      />
+                      <span>–</span>
+                      <input
+                        name="sendBatchMax"
+                        type="number"
+                        min={1}
+                        max={1000}
+                        required
+                        aria-label="每批最多发送数量"
+                        defaultValue={s.sendBatchMax || 20}
                       />
                       <span>封</span>
                     </span>
