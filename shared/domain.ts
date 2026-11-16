@@ -97,6 +97,8 @@ export type Company = {
   attachBusinessCard?: boolean;
   /** Uploaded card artwork (data URL) that replaces the built-in template. */
   cardImage?: string;
+  attachPersonalCard?: boolean;
+  personalCardImage?: string;
 };
 export type MailAccount = {
   id: string;
@@ -135,6 +137,7 @@ export type Audit = {
   detail: string;
 };
 export type AppState = {
+  emailTemplates?: import("./email-templates.js").EmailTemplate[];
   sendRecords?: SendRecord[];
   customerReplies?: CustomerReply[];
   contactRules?: ContactRule[];
@@ -148,6 +151,11 @@ export type AppState = {
   demo: boolean;
 };
 export type Command =
+  | {
+      type: "template-save";
+      template: import("./email-templates.js").EmailTemplate;
+    }
+  | { type: "template-delete"; id: string }
   | {
       type: "import";
       customers: CustomerInput[];
@@ -291,6 +299,9 @@ export interface Bridge {
     ) => void,
   ): () => void;
   analyzeImport(rows: Record<string, string>[]): Promise<ImportAnalysis>;
+  recognizeTemplateImage(request: {
+    dataUrl: string;
+  }): Promise<import("./template-image.js").TemplateRecognition>;
   selectCustomerImportFile(): Promise<{ path: string; imported: number }>;
   testMail(): Promise<{ route: string; elapsedMs: number }>;
   onChange(callback: () => void): () => void;
@@ -375,6 +386,23 @@ export function log(
 }
 export function applyCommand(original: AppState, command: Command): AppState {
   const s = structuredClone(original);
+  if (command.type === "template-save") {
+    const rows = s.emailTemplates ?? [];
+    const index = rows.findIndex((t) => t.id === command.template.id);
+    if (index < 0 && rows.length >= 100)
+      throw new Error("最多保存 100 个邮件模板");
+    const template = { ...command.template, updatedAt: now() };
+    if (index < 0) rows.unshift(template);
+    else rows[index] = template;
+    s.emailTemplates = rows;
+    return s;
+  }
+  if (command.type === "template-delete") {
+    s.emailTemplates = (s.emailTemplates ?? []).filter(
+      (t) => t.id !== command.id,
+    );
+    return s;
+  }
   if (command.type === "mail-account-delete") {
     if (mailAccount(s.settings).id === command.id)
       throw new Error("请先切换到其他账户，再删除当前账户");

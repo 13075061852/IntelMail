@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock3,
   Globe2,
+  FileText,
   Inbox,
   Loader2,
   Mail,
@@ -73,6 +74,11 @@ import "./ui-consistency.css";
 const CompanyForm = React.lazy(() =>
   import("./SettingsPage").then((m) => ({ default: m.CompanyForm })),
 );
+const EmailTemplatesPage = React.lazy(() =>
+  import("./EmailTemplatesPage").then((m) => ({
+    default: m.EmailTemplatesPage,
+  })),
+);
 const SettingsForm = React.lazy(() =>
   import("./SettingsPage").then((m) => ({ default: m.SettingsForm })),
 );
@@ -83,7 +89,9 @@ const QueueSummary = React.lazy(() =>
   import("./ReviewPanels").then((m) => ({ default: m.QueueSummary })),
 );
 const ProductCatalogPage = React.lazy(() =>
-  import("./ProductCatalogPage").then((m) => ({ default: m.ProductCatalogPage })),
+  import("./ProductCatalogPage").then((m) => ({
+    default: m.ProductCatalogPage,
+  })),
 );
 const statusNames: Record<string, string> = {
   new: "待研究",
@@ -406,13 +414,15 @@ function App() {
     .map((id) => state.customers.find((c) => c.id === id))
     .filter((c): c is Customer => !!c);
   const title =
-    page === "company"
-      ? "公司资料"
-      : page === "products"
-        ? "产品目录"
-        : page === "settings"
-          ? "设置"
-          : (nav.find((n) => n.id === page)?.label ?? "工作区");
+    page === "templates"
+      ? "邮件模板"
+      : page === "company"
+        ? "公司资料"
+        : page === "products"
+          ? "产品目录"
+          : page === "settings"
+            ? "设置"
+            : (nav.find((n) => n.id === page)?.label ?? "工作区");
   const switchPage = (p: string) =>
     navigateSafely(() => {
       setEditorDirty(false);
@@ -525,6 +535,13 @@ function App() {
         >
           <Package size={18} />
           <span>产品目录</span>
+        </button>
+        <button
+          className={`nav-item ${page === "templates" ? "active" : ""}`}
+          onClick={() => switchPage("templates")}
+        >
+          <FileText size={18} />
+          <span>邮件模板</span>
         </button>
         <div className="sidebar-bottom">
           <button
@@ -1335,12 +1352,9 @@ function App() {
                       {tab !== "history" && (
                         <div className="detail-actions">
                           <div>
-                            {[
-                              "review",
-                              "approved",
-                              "failed",
-                              "new",
-                            ].includes(active.status) && (
+                            {["review", "approved", "failed", "new"].includes(
+                              active.status,
+                            ) && (
                               <>
                                 {tab === "mail" && latest(active) && (
                                   <button
@@ -1435,6 +1449,18 @@ function App() {
                 ) : null}
               </div>
             </>
+          ) : page === "templates" ? (
+            <EmailTemplatesPage
+              templates={state.emailTemplates ?? []}
+              command={(value) =>
+                command(
+                  value,
+                  value.type === "template-delete"
+                    ? "模板已删除"
+                    : "模板已保存",
+                )
+              }
+            />
           ) : page === "products" ? (
             <ProductCatalogPage />
           ) : page === "company" ? (
@@ -1517,8 +1543,8 @@ function App() {
                 : modal === "lead-discovery"
                   ? "客户开发"
                   : modal === "reject"
-                  ? "驳回重写"
-                  : "确认发送"
+                    ? "驳回重写"
+                    : "确认发送"
           }
           close={() => setModal(null)}
         >
@@ -1551,7 +1577,10 @@ function App() {
             <LeadDiscovery
               job={leadJob}
               onImport={async (customers) => {
-                const ok = await command({ type: "import", customers }, "已导入客户开发结果");
+                const ok = await command(
+                  { type: "import", customers },
+                  "已导入客户开发结果",
+                );
                 if (ok) setModal(null);
               }}
               close={() => setModal(null)}

@@ -4,6 +4,8 @@ export type MailDraft = {
   to: string;
   subject: string;
   body: string;
+  attachPersonalCard?: boolean;
+  personalCardImage?: string;
   version: number;
   approvedVersion?: number;
   status: "draft" | "approved" | "sending" | "sent" | "failed" | "uncertain";
@@ -31,6 +33,7 @@ export type MailDraftAction =
     }
   | {
       type: "save";
+      attachPersonalCard?: boolean;
       account: string;
       id?: string;
       version?: number;
@@ -43,6 +46,7 @@ export type MailDraftAction =
   /** Save, approve and send a hand-written mail in a single step. */
   | {
       type: "send-now";
+      attachPersonalCard?: boolean;
       account: string;
       id?: string;
       version?: number;

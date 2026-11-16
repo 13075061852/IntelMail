@@ -531,6 +531,29 @@ h1 {
   flex: 1;
   scrollbar-gutter: stable;
 }
+.personal-card-preview {
+  padding: 16px;
+  background: #fff;
+  border: 1px solid #e3e8ef;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.personal-card-preview table {
+  border-collapse: collapse;
+  table-layout: auto;
+  text-align: left;
+}
+.personal-card-preview td,
+.personal-card-preview td:first-child {
+  padding: 0;
+  border: 0;
+  height: auto;
+  text-align: left;
+  white-space: normal;
+}
+.personal-card-preview tr:hover {
+  background: transparent;
+}
 table {
   width: 100%;
   border-collapse: collapse;

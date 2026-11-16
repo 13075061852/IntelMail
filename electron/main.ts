@@ -1,4 +1,5 @@
 import { StateFeed } from "../shared/state-delta.js";
+import { templateImageSchema } from "../shared/template-image.js";
 import { mailSearchSchema } from "../shared/mail-search.js";
 import {
   exportBusiness,
@@ -664,6 +665,9 @@ else {
         return {};
       });
       handle("generate", (data) => composer.generate(idsSchema.parse(data)));
+      handle("template:recognize-image", (data) =>
+        composer.recognizeTemplateImage(templateImageSchema.parse(data)),
+      );
       handle("generation:progress", () => composer.generationProgress());
       handle("draft:translate", (data) => {
         const request = translationRequestSchema.parse(data);
@@ -722,6 +726,7 @@ else {
             to: action.to,
             subject: action.subject,
             body: action.body,
+            attachPersonalCard: action.attachPersonalCard,
           });
           mailDrafts.approve(saved.id, saved.version);
           return mailer.sendDraft(saved.id, saved.version);

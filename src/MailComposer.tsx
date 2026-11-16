@@ -11,6 +11,7 @@ import {
 import { Dialog } from "./Dialog";
 import { api } from "./bridge";
 import type { MailDraft } from "../shared/outgoing";
+import { personalCardHtml } from "../shared/personal-card";
 import "./mail-composer.css";
 const friendly = (e: unknown) =>
   (e instanceof Error ? e.message : String(e)).replace(
@@ -35,6 +36,33 @@ export function MailComposer({
   close: () => void;
 }) {
   const [resolveOpen, setResolveOpen] = useState(false);
+  const [attachPersonalCard, setAttachPersonalCard] = useState(
+    initial?.attachPersonalCard === true,
+  );
+  const [personalImage, setPersonalImage] = useState(
+    initial?.personalCardImage,
+  );
+  const [defaultPersonalCard, setDefaultPersonalCard] = useState(false);
+  const personalChoice = useRef(false);
+  useEffect(() => {
+    let live = true;
+    void api
+      .getState()
+      .then((state) => {
+        if (!live) return;
+        setPersonalImage(
+          initial?.personalCardImage || state.company.personalCardImage,
+        );
+        if (!initial && !personalChoice.current) {
+          setAttachPersonalCard(state.company.attachPersonalCard === true);
+          setDefaultPersonalCard(state.company.attachPersonalCard === true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [initial]);
   const [draft, setDraft] = useState(initial),
     [to, setTo] = useState(initial?.to || ""),
     [subject, setSubject] = useState(initial?.subject || ""),
@@ -58,7 +86,9 @@ export function MailComposer({
   const dirty =
     to !== (draft?.to || "") ||
     subject !== (draft?.subject || "") ||
-    body !== (draft?.body || "");
+    body !== (draft?.body || "") ||
+    attachPersonalCard !==
+      (draft ? draft.attachPersonalCard === true : defaultPersonalCard);
   const locked =
     !!draft && ["sending", "sent", "uncertain"].includes(draft.status);
   const dismiss = () => {
@@ -69,6 +99,7 @@ export function MailComposer({
     if (draft && !dirty && draft.status !== "failed") return draft;
     const value = await api.mailDraftAction({
       type: "save",
+      attachPersonalCard,
       account,
       ...(draft ? { id: draft.id, version: draft.version } : {}),
       to,
@@ -102,6 +133,7 @@ export function MailComposer({
       // Hand-written mail goes out at once; only AI drafts queue for approval.
       const sent = await api.mailDraftAction({
         type: "send-now",
+        attachPersonalCard,
         account,
         ...(draft ? { id: draft.id, version: draft.version } : {}),
         to,
@@ -200,6 +232,19 @@ export function MailComposer({
               />
             </label>
             <div className="mail-compose-bottom">
+              <label className="card-attach-toggle">
+                <input
+                  type="checkbox"
+                  checked={attachPersonalCard}
+                  disabled={busy}
+                  onChange={(e) => {
+                    personalChoice.current = true;
+                    setAttachPersonalCard(e.target.checked);
+                    setSavedNotice("");
+                  }}
+                />
+                附带个人名片
+              </label>
               <span role="status">
                 {savedNotice || `${body.length} / 30000 字符`}
               </span>
@@ -228,6 +273,16 @@ export function MailComposer({
                 发送
               </button>
             </div>
+            {attachPersonalCard && (
+              <div
+                className="personal-card-preview"
+                dangerouslySetInnerHTML={{
+                  __html: personalCardHtml({
+                    personalCardImage: personalImage,
+                  }),
+                }}
+              />
+            )}
           </>
         ) : (
           <>

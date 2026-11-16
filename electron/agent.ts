@@ -1,5 +1,11 @@
 import { mkdirSync } from "node:fs";
 import {
+  parseTemplateRecognition,
+  templateImageSchema,
+  templateRecognitionPrompt,
+} from "../shared/template-image.js";
+import { templateReferences } from "../shared/email-templates.js";
+import {
   learningExample,
   relevantLessons,
   learningSystemPrompt,
@@ -361,6 +367,84 @@ export class Composer {
       this.running = false;
     }
   }
+  async recognizeTemplateImage(request: { dataUrl: string }) {
+    const { dataUrl } = templateImageSchema.parse(request);
+    if (this.running) throw new Error("已有 AI 任务正在运行，请稍后重试");
+    const state = this.store.get();
+    if (state.demo) throw new Error("请先进入真实工作区并配置模型");
+    this.running = true;
+    try {
+      const {
+        createAgentSession,
+        SessionManager,
+        SettingsManager,
+        DefaultResourceLoader,
+      } = await import("@earendil-works/pi-coding-agent");
+      const agentDir = join(this.directory, "agent");
+      mkdirSync(agentDir, { recursive: true });
+      return await this.auth.withRuntime(state.settings, async (runtime) => {
+        const model = runtime.getModel(
+          state.settings.provider,
+          state.settings.model,
+        );
+        if (!model) throw new Error("未找到此模型，请检查模型配置");
+        if (!model.input.includes("image"))
+          throw new Error(
+            "当前模型不支持图片识别，请在设置中选择支持图片的模型",
+          );
+        const settingsManager = SettingsManager.inMemory({
+          retry: { enabled: true, maxRetries: 1, baseDelayMs: 1500 },
+        });
+        const loader = new DefaultResourceLoader({
+          cwd: agentDir,
+          agentDir,
+          settingsManager,
+          noExtensions: true,
+          noSkills: true,
+          noContextFiles: true,
+          noPromptTemplates: true,
+          noThemes: true,
+          systemPrompt: templateRecognitionPrompt,
+        });
+        await loader.reload();
+        const { session } = await (
+          this.dependencies.createSession ?? createAgentSession
+        )({
+          cwd: agentDir,
+          agentDir,
+          modelRuntime: runtime,
+          model,
+          tools: [],
+          noTools: "all",
+          sessionManager: SessionManager.inMemory(),
+          settingsManager,
+          resourceLoader: loader,
+        });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const mimeType = dataUrl.slice(5, dataUrl.indexOf(";"));
+          const data = dataUrl.slice(dataUrl.indexOf(",") + 1);
+          await Promise.race([
+            session.prompt("识别截图中的邮件，提取为模板。", {
+              images: [{ type: "image", mimeType, data }],
+            }),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                void session.abort().catch(() => {});
+                reject(new Error("图片识别超时，请重试"));
+              }, 120000);
+            }),
+          ]);
+          return parseTemplateRecognition(session.getLastAssistantText() ?? "");
+        } finally {
+          if (timer) clearTimeout(timer);
+          session.dispose();
+        }
+      });
+    } finally {
+      this.running = false;
+    }
+  }
   async analyzeImport(rows: Record<string, string>[]): Promise<ImportAnalysis> {
     if (!rows.length) throw new Error("文档中没有可分析的数据");
     const local = inferImportMapping(rows);
@@ -623,6 +707,15 @@ export class Composer {
                       ? { ...state.company, liveProductCatalog: productCatalog }
                       : state.company,
                     evidence,
+                  ),
+                  referenceTemplates: templateReferences(
+                    state.emailTemplates,
+                    [
+                      customer.industry,
+                      customer.name,
+                      customer.country,
+                      state.company.products,
+                    ].join(" "),
                   ),
                   approvalExperience: {
                     guidance:

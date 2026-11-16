@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { personalCardImage } from "../shared/personal-card.js";
 import { log } from "../shared/domain.js";
 import type { MailDraft, MailDraftAction } from "../shared/outgoing.js";
 import type { Store } from "./store.js";
@@ -84,6 +85,12 @@ export class MailDrafts {
           to: action.to,
           subject: action.subject,
           body: action.body,
+          attachPersonalCard:
+            action.attachPersonalCard ?? row.attachPersonalCard ?? false,
+          personalCardImage:
+            (action.attachPersonalCard ?? row.attachPersonalCard)
+              ? personalCardImage(s.company)
+              : undefined,
           version: row.version + 1,
           approvedVersion: undefined,
           status: "draft",
@@ -102,6 +109,12 @@ export class MailDrafts {
           to: action.to,
           subject: action.subject,
           body: action.body,
+          attachPersonalCard:
+            action.attachPersonalCard ?? s.company.attachPersonalCard === true,
+          personalCardImage:
+            (action.attachPersonalCard ?? s.company.attachPersonalCard)
+              ? personalCardImage(s.company)
+              : undefined,
           version: 1,
           status: "draft",
           createdAt: now,
@@ -170,6 +183,10 @@ export class MailDrafts {
         to,
         subject,
         body: "",
+        attachPersonalCard: s.company.attachPersonalCard === true,
+        personalCardImage: s.company.attachPersonalCard
+          ? personalCardImage(s.company)
+          : undefined,
         replyMessageId: parent.id,
         replySubject: subject,
         version: 1,

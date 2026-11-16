@@ -123,6 +123,24 @@ test("Composer generates review-only drafts for sparse prospects and fetch failu
   const dir = await mkdtemp(join(tmpdir(), "intelmail-sparse-research-"));
   try {
     const state = emptyState();
+    state.emailTemplates = [
+      {
+        id: crypto.randomUUID(),
+        name: "My example",
+        subject: "Partnership",
+        body: "A short introduction and one clear question.",
+        enabled: true,
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        id: crypto.randomUUID(),
+        name: "Disabled example",
+        subject: "Unused",
+        body: "This must not reach the model.",
+        enabled: false,
+        updatedAt: new Date().toISOString(),
+      },
+    ];
     state.customers = [
       customer({
         id: "buyer",
@@ -184,6 +202,15 @@ test("Composer generates review-only drafts for sparse prospects and fetch failu
     });
     await composer.generate(state.customers.map((c) => c.id));
     assert.equal(payloads.length, 3);
+    for (const payload of payloads) {
+      assert.deepEqual(payload.referenceTemplates, [
+        {
+          name: "My example",
+          subject: "Partnership",
+          body: "A short introduction and one clear question.",
+        },
+      ]);
+    }
     assert.equal(composer.generationProgress()!.running, false);
     assert.equal(composer.generationProgress()!.succeeded, 3);
     for (const id of state.customers.map((c) => c.id))

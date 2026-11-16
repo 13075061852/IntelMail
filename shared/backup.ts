@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { emailTemplateSchema } from "./email-templates.js";
 import { customerInput, type AppState } from "./domain.js";
 import { workflowSchema } from "./validation.js";
 
@@ -14,6 +15,12 @@ const companySchema = z.object({
   signature: text.default(""),
   language: z.string().max(100).default("English"),
   attachBusinessCard: z.boolean().optional(),
+  attachPersonalCard: z.boolean().optional(),
+  personalCardImage: z
+    .string()
+    .max(2_000_000)
+    .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/)
+    .optional(),
   cardImage: z
     .string()
     .max(2_000_000)
@@ -102,6 +109,7 @@ const schema = z.object({
   version: z.literal(1),
   createdAt: z.string(),
   data: z.object({
+    emailTemplates: z.array(emailTemplateSchema).max(100).default([]),
     company: z.unknown(),
     customers: z.array(customer).max(100000),
     audit: z.array(
@@ -121,6 +129,12 @@ const schema = z.object({
           to: text,
           subject: text,
           body: text,
+          attachPersonalCard: z.boolean().optional(),
+          personalCardImage: z
+            .string()
+            .max(2_000_000)
+            .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/)
+            .optional(),
           version: z.number().int().positive(),
           createdAt: text,
           updatedAt: text,
@@ -181,6 +195,7 @@ export function exportBusiness(state: AppState) {
     version: 1,
     createdAt: new Date().toISOString(),
     data: {
+      emailTemplates: state.emailTemplates ?? [],
       customers,
       company,
       audit,

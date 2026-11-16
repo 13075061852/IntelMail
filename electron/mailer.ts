@@ -16,8 +16,14 @@ import {
   businessCardDataUrl,
   outreachAttachment,
   outreachHtml,
+  personalCardAttachment,
 } from "./mail-signature.js";
 import { includeBusinessCard } from "../shared/business-card.js";
+import {
+  PERSONAL_CARD_CID,
+  PERSONAL_CARD_TEXT,
+  personalCardImage,
+} from "../shared/personal-card.js";
 import type { MailDraft } from "../shared/outgoing.js";
 import { submittedToday, type MailQueueStatus } from "../shared/mail-queue.js";
 export class Mailer {
@@ -64,7 +70,8 @@ export class Mailer {
       ? state.customers.filter(
           (customer) =>
             customer.status === "queued" &&
-            customer.senderAccount?.toLowerCase() === activeSender.toLowerCase(),
+            customer.senderAccount?.toLowerCase() ===
+              activeSender.toLowerCase(),
         ).length
       : 0;
     return {
@@ -259,11 +266,33 @@ export class Mailer {
         log(s, "提交发送", `手动邮件 ${id} · 版本 ${version}`);
       });
       submitted = true;
+      const personalCompany = {
+        ...initial.company,
+        attachPersonalCard: draft.attachPersonalCard === true,
+        personalCardImage: draft.personalCardImage,
+      };
       const result = await transport.sendMail({
         from: draft.account,
         to: draft.to,
         subject: draft.subject,
-        text: draft.body,
+        text:
+          draft.body +
+          (draft.attachPersonalCard ? `\n\n${PERSONAL_CARD_TEXT}` : ""),
+        ...(draft.attachPersonalCard
+          ? {
+              html: outreachHtml(
+                draft.body,
+                personalCompany,
+                undefined,
+                useCodex
+                  ? personalCardImage(personalCompany)
+                  : `cid:${PERSONAL_CARD_CID}`,
+              ),
+              attachments: useCodex
+                ? undefined
+                : [personalCardAttachment(personalCompany)],
+            }
+          : {}),
         messageId: `<${crypto.randomUUID()}@intelmail.local>`,
         ...(draft.replyMessageId
           ? { replyMessageId: draft.replyMessageId }
@@ -416,18 +445,35 @@ export class Mailer {
             ? businessCardDataUrl(approvedCompany, from)
             : `cid:${BUSINESS_CARD_CID}`
           : undefined;
-        const html = outreachHtml(draft.body, approvedCompany, card);
+        const html = outreachHtml(
+          draft.body,
+          approvedCompany,
+          card,
+          useCodex
+            ? personalCardImage(approvedCompany)
+            : `cid:${PERSONAL_CARD_CID}`,
+        );
         const result: unknown = await t.sendMail({
           from,
           to: c.email,
           envelope: { from, to: [c.email] },
           subject: draft.subject,
-          text: draft.body,
+          text:
+            draft.body +
+            (approvedCompany.attachPersonalCard
+              ? `\n\n${PERSONAL_CARD_TEXT}`
+              : ""),
           html,
-          attachments:
-            useCodex || !includeBusinessCard(approvedCompany)
-              ? undefined
-              : [outreachAttachment(approvedCompany, from)],
+          attachments: useCodex
+            ? undefined
+            : [
+                ...(includeBusinessCard(approvedCompany)
+                  ? [outreachAttachment(approvedCompany, from)]
+                  : []),
+                ...(approvedCompany.attachPersonalCard
+                  ? [personalCardAttachment(approvedCompany)]
+                  : []),
+              ],
           messageId,
         });
         if (
@@ -481,12 +527,14 @@ export class Mailer {
       });
       // Only notify when this account's scheduled queue has actually drained.
       // Queued mail belonging to another saved sender must not suppress it.
-      const queueDrained = !this.store.get().customers.some(
-        (row) =>
-          row.status === "queued" &&
-          (!row.senderAccount ||
-            row.senderAccount.toLowerCase() === from.toLowerCase()),
-      );
+      const queueDrained = !this.store
+        .get()
+        .customers.some(
+          (row) =>
+            row.status === "queued" &&
+            (!row.senderAccount ||
+              row.senderAccount.toLowerCase() === from.toLowerCase()),
+        );
       if (queueDrained) {
         try {
           this.onQueueComplete?.();

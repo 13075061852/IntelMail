@@ -16,6 +16,7 @@ import {
 import { type AppState, type Company, type Settings } from "../shared/domain";
 import { api } from "./bridge";
 import { prepareCardImage } from "./card-image";
+import { personalCardHtml, personalCardImage } from "../shared/personal-card";
 import { Dialog } from "./Dialog";
 import { MailAccounts } from "./MailAccounts";
 import { ModelSettings } from "./ModelAuth";
@@ -34,6 +35,7 @@ export function CompanyForm({
   const { ref: companyFormRef, dirty } = useDirtyForm();
   const [preview, setPreview] = useState<Company>(state.company);
   const [cardOpen, setCardOpen] = useState(false);
+  const [personalCardOpen, setPersonalCardOpen] = useState(false);
   const [catalog, setCatalog] = useState<ProductCatalog>();
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState("");
@@ -44,7 +46,9 @@ export function CompanyForm({
     try {
       setCatalog(await api.getProductCatalog());
     } catch (error) {
-      setCatalogError(error instanceof Error ? error.message : "产品目录读取失败");
+      setCatalogError(
+        error instanceof Error ? error.message : "产品目录读取失败",
+      );
     } finally {
       setCatalogLoading(false);
     }
@@ -56,10 +60,11 @@ export function CompanyForm({
       ...state.company,
       ...Object.fromEntries(data),
       attachBusinessCard: data.get("attachBusinessCard") === "on",
+      attachPersonalCard: data.get("attachPersonalCard") === "on",
     } as Company);
   };
   const previewEmail = state.settings.smtpUser || "dawson@dawnrisecamp.com";
-  const saveCard = async (image?: string) => {
+  const saveCard = async (image?: string, personal = false) => {
     const form = companyFormRef.current;
     if (!form || !form.reportValidity()) return false;
     const data = new FormData(form);
@@ -67,7 +72,8 @@ export function CompanyForm({
       ...state.company,
       ...Object.fromEntries(data),
       attachBusinessCard: data.get("attachBusinessCard") === "on",
-      cardImage: image,
+      attachPersonalCard: data.get("attachPersonalCard") === "on",
+      ...(personal ? { personalCardImage: image } : { cardImage: image }),
     } as Company);
     finishFormSave(form, ok);
     return ok;
@@ -86,8 +92,10 @@ export function CompanyForm({
           const form = e.currentTarget;
           const data = new FormData(form);
           const ok = await save({
+            ...state.company,
             ...(Object.fromEntries(data) as unknown as AppState["company"]),
             attachBusinessCard: data.get("attachBusinessCard") === "on",
+            attachPersonalCard: data.get("attachPersonalCard") === "on",
             // The card editor is a dialog, so its image never reaches FormData.
             ...(state.company.cardImage
               ? { cardImage: state.company.cardImage }
@@ -171,63 +179,75 @@ export function CompanyForm({
               />
             </label>
           </div>
-          {catalog && false && <section className="company-product-catalog" aria-label="实时产品目录">
-            <div className="section-title">
-              <Building2 size={18} />
-              <div>
-                <h2>实时产品目录</h2>
-                <p>直接读取 DawnriseCamp 产品接口，开发信生成时使用同一来源。</p>
-              </div>
-              <button
-                type="button"
-                className="text-button"
-                disabled={catalogLoading}
-                onClick={() => void loadCatalog()}
-              >
-                {catalogLoading ? "正在更新…" : "刷新目录"}
-              </button>
-            </div>
-            {catalogError ? (
-              <p className="warning" role="alert">{catalogError}</p>
-            ) : catalogLoading && !catalog ? (
-              <div className="catalog-loading" role="status">
-                <Loader2 size={16} className="spin" /> 正在读取产品目录…
-              </div>
-            ) : catalog?.products.length ? (
-              <>
-                <div className="catalog-meta">
-                  <span>{catalog!.products.length} 款产品</span>
-                  <span>{catalog!.categories.length} 个分类</span>
-                  <time dateTime={catalog!.fetchedAt}>
-                    更新于 {new Date(catalog!.fetchedAt).toLocaleString("zh-CN")}
-                  </time>
+          {catalog && false && (
+            <section
+              className="company-product-catalog"
+              aria-label="实时产品目录"
+            >
+              <div className="section-title">
+                <Building2 size={18} />
+                <div>
+                  <h2>实时产品目录</h2>
+                  <p>
+                    直接读取 DawnriseCamp 产品接口，开发信生成时使用同一来源。
+                  </p>
                 </div>
-                <input
-                  className="catalog-search"
-                  aria-label="搜索产品目录"
-                  placeholder="搜索产品名称…"
-                  value={catalogQuery}
-                  onChange={(event) => setCatalogQuery(event.target.value)}
-                />
-                <div className="catalog-categories">
-                  {catalog!.categories.map((category) => (
-                    <span key={category}>{category}</span>
-                  ))}
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={catalogLoading}
+                  onClick={() => void loadCatalog()}
+                >
+                  {catalogLoading ? "正在更新…" : "刷新目录"}
+                </button>
+              </div>
+              {catalogError ? (
+                <p className="warning" role="alert">
+                  {catalogError}
+                </p>
+              ) : catalogLoading && !catalog ? (
+                <div className="catalog-loading" role="status">
+                  <Loader2 size={16} className="spin" /> 正在读取产品目录…
                 </div>
-                <div className="catalog-products">
-                  {catalog!.products
-                    .filter((product) =>
-                      product.toLowerCase().includes(catalogQuery.trim().toLowerCase()),
-                    )
-                    .map((product) => (
-                      <span key={product}>{product}</span>
+              ) : catalog?.products.length ? (
+                <>
+                  <div className="catalog-meta">
+                    <span>{catalog!.products.length} 款产品</span>
+                    <span>{catalog!.categories.length} 个分类</span>
+                    <time dateTime={catalog!.fetchedAt}>
+                      更新于{" "}
+                      {new Date(catalog!.fetchedAt).toLocaleString("zh-CN")}
+                    </time>
+                  </div>
+                  <input
+                    className="catalog-search"
+                    aria-label="搜索产品目录"
+                    placeholder="搜索产品名称…"
+                    value={catalogQuery}
+                    onChange={(event) => setCatalogQuery(event.target.value)}
+                  />
+                  <div className="catalog-categories">
+                    {catalog!.categories.map((category) => (
+                      <span key={category}>{category}</span>
                     ))}
-                </div>
-              </>
-            ) : (
-              <p className="muted">产品目录暂未返回产品。</p>
-            )}
-          </section>}
+                  </div>
+                  <div className="catalog-products">
+                    {catalog!.products
+                      .filter((product) =>
+                        product
+                          .toLowerCase()
+                          .includes(catalogQuery.trim().toLowerCase()),
+                      )
+                      .map((product) => (
+                        <span key={product}>{product}</span>
+                      ))}
+                  </div>
+                </>
+              ) : (
+                <p className="muted">产品目录暂未返回产品。</p>
+              )}
+            </section>
+          )}
           <div className="company-card-preview">
             <div className="section-title">
               <ImageIcon size={18} />
@@ -260,10 +280,56 @@ export function CompanyForm({
             </div>
           </div>
         </div>
+        <section className="settings-section company-card-preview">
+          <div className="section-title">
+            <ImageIcon size={18} />
+            <h2>个人名片</h2>
+            <button
+              type="button"
+              className="text-button card-edit-button"
+              onClick={() => setPersonalCardOpen(true)}
+            >
+              <Pencil size={13} />
+              替换图片
+            </button>
+            <label className="card-attach-toggle">
+              <input
+                type="checkbox"
+                role="switch"
+                name="attachPersonalCard"
+                defaultChecked={state.company.attachPersonalCard === true}
+              />
+              附带个人名片
+            </label>
+          </div>
+          <div
+            className="personal-card-preview"
+            dangerouslySetInnerHTML={{ __html: personalCardHtml(preview) }}
+          />
+        </section>
         <button className="button primary" disabled={!dirty}>
           保存资料
         </button>
       </form>
+      {personalCardOpen && (
+        <Dialog
+          title="个人名片图片"
+          close={() => setPersonalCardOpen(false)}
+          className="business-card-dialog"
+        >
+          <CardEditor
+            company={{ ...preview, cardImage: preview.personalCardImage }}
+            from={previewEmail}
+            defaultImage={personalCardImage({})}
+            close={() => setPersonalCardOpen(false)}
+            save={async (image) => {
+              const ok = await saveCard(image, true);
+              if (ok) setPersonalCardOpen(false);
+              return ok;
+            }}
+          />
+        </Dialog>
+      )}
       {cardOpen && (
         <Dialog
           title="编辑名片"
@@ -290,16 +356,21 @@ function CardEditor({
   from,
   close,
   save,
+  defaultImage,
 }: {
   company: Company;
   from: string;
   close: () => void;
   save: (image?: string) => Promise<boolean>;
+  defaultImage?: string;
 }) {
   const [image, setImage] = useState<string | undefined>(company.cardImage);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const preview = image ?? businessCardDataUrl(company, from);
+  const preview =
+    image ??
+    defaultImage ??
+    businessCardDataUrl({ ...company, cardImage: undefined }, from);
   return (
     <div onClick={(event) => event.stopPropagation()}>
       <div className="card-image-preview">

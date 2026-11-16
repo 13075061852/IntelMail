@@ -102,7 +102,8 @@ const browser: Bridge = {
   }),
   onLeadProgress: () => () => {},
   getProductCatalog: async () => ({
-    sourceUrl: "https://dawnrisecamp-api.743122882.workers.dev/api/bootstrap?lang=en&lite=1",
+    sourceUrl:
+      "https://dawnrisecamp-api.743122882.workers.dev/api/bootstrap?lang=en&lite=1",
     fetchedAt: new Date().toISOString(),
     categories: [],
     products: [],
@@ -142,6 +143,9 @@ const browser: Bridge = {
   },
   analyzeImport: async () => {
     throw new Error("请在桌面端配置模型后进行 AI 导入分析");
+  },
+  recognizeTemplateImage: async () => {
+    throw new Error("请在桌面端配置支持图片的模型后识别截图");
   },
   selectCustomerImportFile: async () => {
     throw new Error("请选择 IntelMail 桌面端中的客户名单文件");

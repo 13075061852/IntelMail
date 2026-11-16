@@ -1,4 +1,5 @@
 import type { Company } from "./domain.js";
+import { personalCardHtml } from "./personal-card.js";
 
 function escapeHtml(value: string) {
   return value
@@ -13,6 +14,7 @@ export function outreachHtml(
   body: string,
   company: Company,
   imageSource?: string,
+  personalImageSource?: string,
 ) {
   const paragraphs = body
     .trim()
@@ -25,5 +27,8 @@ export function outreachHtml(
   const card = imageSource
     ? `<p style="margin:22px 0 0"><img src="${escapeHtml(imageSource)}" alt="${escapeHtml(company.name)} business card" width="620" style="display:block;width:620px;max-width:100%;height:auto;border:0"></p>`
     : "";
-  return `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.65;color:#202124;max-width:760px">${paragraphs}${card}</div>`;
+  const personal = company.attachPersonalCard
+    ? personalCardHtml(company, personalImageSource)
+    : "";
+  return `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.65;color:#202124;max-width:760px">${paragraphs}${card}${personal}</div>`;
 }

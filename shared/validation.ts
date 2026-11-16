@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { emailTemplateSchema } from "./email-templates.js";
 import { customerInput } from "./domain.js";
 const text = z.string().max(30000);
 export const importRowsSchema = z
@@ -48,6 +49,8 @@ export const workflowSchema = z.object({
   notes: z.string().max(10000),
 });
 export const commandSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("template-save"), template: emailTemplateSchema }),
+  z.object({ type: z.literal("template-delete"), id: z.string().uuid() }),
   z.object({
     type: z.literal("customer-workflow"),
     id: z.string().min(1),
@@ -108,6 +111,12 @@ export const commandSchema = z.discriminatedUnion("type", [
       signature: text,
       language: z.string().max(100),
       attachBusinessCard: z.boolean().optional(),
+      attachPersonalCard: z.boolean().optional(),
+      personalCardImage: z
+        .string()
+        .max(2_000_000)
+        .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/)
+        .optional(),
       cardImage: z
         .string()
         .max(2_000_000)
@@ -171,6 +180,7 @@ export const mailDraftActionSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("save"),
+      attachPersonalCard: z.boolean().optional(),
       account: z.string().email(),
       id: z.string().uuid().optional(),
       version: z.number().int().positive().optional(),
@@ -205,6 +215,7 @@ export const mailDraftActionSchema = z.discriminatedUnion("type", [
       // Manual replies and new mails go out in one step; only AI drafts
       // wait for the approval queue.
       type: z.literal("send-now"),
+      attachPersonalCard: z.boolean().optional(),
       account: z.string().email(),
       id: z.string().uuid().optional(),
       version: z.number().int().positive().optional(),

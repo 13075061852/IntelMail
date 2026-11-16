@@ -83,6 +83,26 @@ function fixture() {
     },
   };
 }
+
+test("manual signature selection survives saving and sends its approved artwork snapshot", async () => {
+  const f = fixture();
+  const original = "data:image/png;base64,aGVsbG8=";
+  f.state.company.personalCardImage = original;
+  const draft = f.drafts.save({
+    type: "save",
+    account: "fixture@example.com",
+    to: "recipient@example.com",
+    subject: "Hello",
+    body: "Body",
+    attachPersonalCard: true,
+  });
+  assert.equal(draft.personalCardImage, original);
+  f.drafts.approve(draft.id, draft.version);
+  f.state.company.personalCardImage = "data:image/png;base64,bmV3";
+  await f.mailer.sendDraft(draft.id, draft.version);
+  assert.ok(f.sent[0].html?.includes(original));
+  assert.ok(f.sent[0].text.includes("TOM ZHANG"));
+});
 test("manual drafts persist and every edit invalidates approval with optimistic version checks", () => {
   const f = fixture(),
     first = f.save();

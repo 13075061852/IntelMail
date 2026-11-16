@@ -76,7 +76,15 @@ const bridge: Bridge = {
   },
   leadSearchStatus: () => ipcRenderer.invoke("leads:search-status"),
   onLeadProgress(callback) {
-    const listener = (_event: unknown, progress: { phase: string; current: number; total: number; message: string }) => callback(progress);
+    const listener = (
+      _event: unknown,
+      progress: {
+        phase: string;
+        current: number;
+        total: number;
+        message: string;
+      },
+    ) => callback(progress);
     ipcRenderer.on("leads:progress", listener);
     return () => ipcRenderer.removeListener("leads:progress", listener);
   },
@@ -97,6 +105,8 @@ const bridge: Bridge = {
     return () => ipcRenderer.removeListener("generation:progress", listener);
   },
   analyzeImport: (rows) => ipcRenderer.invoke("import:analyze", rows),
+  recognizeTemplateImage: (request) =>
+    ipcRenderer.invoke("template:recognize-image", request),
   selectCustomerImportFile: () => ipcRenderer.invoke("customer-import:select"),
   testMail: () => ipcRenderer.invoke("mail:test"),
   onChange(callback) {
