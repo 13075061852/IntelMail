@@ -476,10 +476,6 @@ h1 {
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: 6px;
-  color: #718197;
-  font-size: 11px;
-  white-space: nowrap;
 }
 .queue-sender-filter .select {
   width: 190px;
