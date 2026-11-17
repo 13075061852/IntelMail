@@ -40,6 +40,8 @@ async function eventually(check: () => boolean) {
 type BodyCache = {
   read(account: string, id: string): InboxMessage | undefined;
   write(account: string, id: string, message: InboxMessage): void;
+  readMailbox?(account: string): InboxMessage[] | undefined;
+  writeMailbox?(account: string, messages: InboxMessage[]): void;
 };
 function fixture(cache?: BodyCache) {
   let status: GmailStatus = {
@@ -361,6 +363,35 @@ test("a durable cache serves already-read mail after a restart without provider 
   assert.equal((await after.sync.read("first")).body, "Readable body");
   assert.equal(after.reads, 0);
   after.sync.stop();
+});
+test("a cached mailbox is restored before its new connection completes", async () => {
+  const stored = new Map<string, InboxMessage[]>([
+    ["other@example.com", [row("remembered")]],
+  ]);
+  const f = fixture({
+    read: () => undefined,
+    write: () => {},
+    readMailbox: (account) => stored.get(account),
+    writeMailbox: (account, messages) => stored.set(account, messages),
+  });
+  await f.sync.refresh();
+  const calls = f.calls;
+  f.setStatus({
+    email: "other@example.com",
+    connected: false,
+    connectionRevision: 2,
+  });
+  f.sync.connectionChanged();
+  assert.equal(f.sync.snapshot().account, "other@example.com");
+  assert.deepEqual(f.sync.snapshot().messages.map((message) => message.id), [
+    "remembered",
+  ]);
+  assert.equal(f.calls, calls);
+  assert.equal(f.timers.size, 0);
+  f.setStatus({ connected: true });
+  f.sync.connectionChanged();
+  assert.equal([...f.timers.values()][0].delay, 60000);
+  f.sync.stop();
 });
 test("cached bodies never survive a mailbox switch", async () => {
   const f = fixture();

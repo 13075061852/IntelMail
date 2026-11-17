@@ -199,6 +199,8 @@ export type Command =
     }
   | { type: "customer-edit"; id: string; customer: CustomerInput }
   | { type: "customer-delete"; ids: string[] }
+  /** Removes generated outreach while retaining the customer record. */
+  | { type: "draft-delete"; ids: string[] }
   | { type: "mail-account-delete"; id: string }
   | { type: "edit"; id: string; subject: string; body: string }
   | {
@@ -384,6 +386,19 @@ export const latest = (c: Customer) => c.drafts.at(-1);
 /** Sender-specific company identity, with the original global profile as fallback. */
 export const companyForSender = (state: AppState, account?: string) =>
   (account && state.companyProfiles?.[account.toLowerCase()]) || state.company;
+/** Give each sender its own initial copy before the profile is ever edited. */
+export function seedCompanyProfiles(state: AppState, accounts: readonly string[]) {
+  let changed = false;
+  const profiles = { ...(state.companyProfiles ?? {}) };
+  for (const email of accounts) {
+    const key = email.trim().toLowerCase();
+    if (!key || profiles[key]) continue;
+    profiles[key] = structuredClone(state.company);
+    changed = true;
+  }
+  if (changed) state.companyProfiles = profiles;
+  return changed;
+}
 const now = () => new Date().toISOString();
 /**
  * Whether an approved outreach can wait in the send queue right away.
@@ -545,7 +560,9 @@ export function applyCommand(original: AppState, command: Command): AppState {
   }
   if (command.type === "company") {
     if (command.account)
-      (s.companyProfiles ??= {})[command.account.toLowerCase()] = command.company;
+      (s.companyProfiles ??= {})[command.account.toLowerCase()] = structuredClone(
+        command.company,
+      );
     else s.company = command.company;
     return s;
   }
@@ -718,6 +735,18 @@ export function applyCommand(original: AppState, command: Command): AppState {
     const removed = before - s.customers.length;
     if (!removed) throw new Error("这些客户已不存在，请刷新后重试");
     log(s, "删除客户", `已删除 ${removed} 位客户`);
+    return s;
+  }
+  if (command.type === "draft-delete") {
+    for (const id of command.ids) {
+      const c = s.customers.find((customer) => customer.id === id);
+      if (!c) throw new Error("客户不存在");
+      if (!['review', 'approved'].includes(c.status) || !c.drafts.length)
+        throw new Error(`${c.name} 当前没有可删除的开发信`);
+      c.drafts = [];
+      c.status = "new";
+      log(s, "删除开发信", c.name, c.id);
+    }
     return s;
   }
   if (command.type === "edit") {

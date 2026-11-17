@@ -41,6 +41,7 @@ export function CompanyForm({
   const { ref: companyFormRef, dirty } = useDirtyForm();
   const [accounts, setAccounts] = useState<SenderAccount[]>([]);
   const [account, setAccount] = useState("");
+  const accountReady = accounts.length === 0 || !!account;
   const profile = state.companyProfiles?.[account.toLowerCase()] ?? state.company;
   const [preview, setPreview] = useState<Company>(profile);
   const [cardOpen, setCardOpen] = useState(false);
@@ -94,7 +95,7 @@ export function CompanyForm({
   const previewEmail = account || state.settings.smtpUser || "dawson@dawnrisecamp.com";
   const saveCard = async (image?: string, personal = false) => {
     const form = companyFormRef.current;
-    if (!form || !form.reportValidity()) return false;
+    if (!form || !accountReady || !form.reportValidity()) return false;
     const data = new FormData(form);
     const ok = await save({
       ...profile,
@@ -111,14 +112,11 @@ export function CompanyForm({
       <div className="page-heading company-page-heading">
         <h1>公司资料</h1>
         <div className="company-page-actions">
-          <span className="save-state" aria-live="polite">
-            {dirty ? "有未保存更改" : "已保存"}
-          </span>
           <button
-            className="button primary company-save-button"
+            className={`button company-save-button${dirty ? " primary" : ""}`}
             type="submit"
             form="company-profile-form"
-            disabled={!dirty}
+            disabled={!dirty || !accountReady}
           >
             保存资料
           </button>
@@ -130,6 +128,7 @@ export function CompanyForm({
         onChange={updatePreview}
         onSubmit={async (e) => {
           e.preventDefault();
+          if (!accountReady) return;
           const form = e.currentTarget;
           const data = new FormData(form);
           const ok = await save({
@@ -146,10 +145,6 @@ export function CompanyForm({
         }}
       >
         <div className="settings-section">
-          <div className="section-title">
-            <Building2 size={18} />
-            <h2>公司资料</h2>
-          </div>
           {accounts.length > 0 && (
             <div className="company-profile-switcher">
               <div className="company-profile-identity">
@@ -162,7 +157,6 @@ export function CompanyForm({
                 </span>
               </div>
               <label className="company-profile-account">
-                <span>发件账号</span>
                 <Select
                   ariaLabel="公司资料所属发件账号"
                   value={account}

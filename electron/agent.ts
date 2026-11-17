@@ -1,4 +1,6 @@
 import { mkdirSync } from "node:fs";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { Api, Model, TextContent } from "@earendil-works/pi-ai";
 import {
   parseTemplateRecognition,
   templateImageSchema,
@@ -86,6 +88,86 @@ export class Composer {
       createSession?: typeof import("@earendil-works/pi-coding-agent").createAgentSession;
     } = {},
   ) {}
+  /**
+   * Translation is a single, tool-free model call. In production use the
+   * runtime directly instead of constructing an agent session and reloading
+   * resources for every mail. The injected-session path remains for tests.
+   */
+  private async translationText(
+    runtime: ModelRuntime,
+    model: Model<Api>,
+    systemPrompt: string,
+    payload: unknown,
+  ) {
+    const request = JSON.stringify(payload);
+    const createSession = this.dependencies.createSession;
+    if (!createSession) {
+      const response = await runtime.completeSimple(
+        model,
+        {
+          systemPrompt,
+          messages: [{ role: "user", content: request, timestamp: Date.now() }],
+        },
+        {
+          toolChoice: "none",
+          reasoning: "minimal",
+          temperature: 0,
+          maxRetries: 0,
+          timeoutMs: 90_000,
+        },
+      );
+      if (response.stopReason !== "stop")
+        throw new Error(response.errorMessage || "翻译未完成，请稍后重试");
+      return response.content
+        .filter((part): part is TextContent => part.type === "text")
+        .map((part) => part.text)
+        .join("")
+        .trim();
+    }
+    const { SessionManager, SettingsManager, DefaultResourceLoader } =
+      await import("@earendil-works/pi-coding-agent");
+    const agentDir = join(this.directory, "agent");
+    mkdirSync(agentDir, { recursive: true });
+    const settingsManager = SettingsManager.inMemory({
+      retry: { enabled: false, maxRetries: 0, baseDelayMs: 0 },
+    });
+    const loader = new DefaultResourceLoader({
+      cwd: agentDir,
+      agentDir,
+      settingsManager,
+      noExtensions: true,
+      noSkills: true,
+      noContextFiles: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      systemPrompt,
+    });
+    await loader.reload();
+    const { session } = await createSession({
+      cwd: agentDir,
+      agentDir,
+      modelRuntime: runtime,
+      model,
+      tools: [],
+      noTools: "all",
+      sessionManager: SessionManager.inMemory(),
+      settingsManager,
+      resourceLoader: loader,
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      void session.abort();
+    }, 90_000);
+    try {
+      await session.prompt(request);
+      if (timedOut) throw new Error("翻译超时，请稍后重试");
+      return session.getLastAssistantText() ?? "";
+    } finally {
+      clearTimeout(timer);
+      session.dispose();
+    }
+  }
   private learningQueue: Promise<void> = Promise.resolve();
   /** Snapshot approvals before later edits; serialize independent, tool-free sessions. */
   learnApprovals(ids: string[]) {
@@ -211,88 +293,38 @@ export class Composer {
     if (this.running) throw new Error("模型正在处理其他任务，请完成后再翻译");
     this.running = true;
     try {
-      const {
-        createAgentSession,
-        SessionManager,
-        SettingsManager,
-        DefaultResourceLoader,
-      } = await import("@earendil-works/pi-coding-agent");
-      const agentDir = join(this.directory, "agent");
-      mkdirSync(agentDir, { recursive: true });
       return await this.auth.withRuntime(state.settings, async (runtime) => {
         const model = runtime.getModel(
           state.settings.provider,
           state.settings.model,
         );
         if (!model) throw new Error("未找到翻译模型，请检查模型配置");
-        const settingsManager = SettingsManager.inMemory({
-          retry: { enabled: true, maxRetries: 2, baseDelayMs: 1500 },
+        const translated = parseDraftTranslation(
+          await this.translationText(runtime, model, draftTranslationPrompt, {
+            subject: draft.subject,
+            body: draft.body,
+            targetLanguage: "简体中文",
+          }),
+        );
+        const translation = {
+          language: "zh-CN" as const,
+          ...translated,
+          sourceSubject: draft.subject,
+          sourceBody: draft.body,
+        };
+        this.store.mutate((s) => {
+          const customer = s.customers.find((c) => c.id === customerId);
+          const current = customer ? latest(customer) : undefined;
+          if (
+            !current ||
+            current.version !== version ||
+            current.subject !== draft.subject ||
+            current.body !== draft.body
+          )
+            throw new Error("邮件已修改，本次译文未保存，请重新翻译最新版本");
+          current.translation = translation;
         });
-        const loader = new DefaultResourceLoader({
-          cwd: agentDir,
-          agentDir,
-          settingsManager,
-          noExtensions: true,
-          noSkills: true,
-          noContextFiles: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          systemPrompt: draftTranslationPrompt,
-        });
-        await loader.reload();
-        const { session } = await (
-          this.dependencies.createSession ?? createAgentSession
-        )({
-          cwd: agentDir,
-          agentDir,
-          modelRuntime: runtime,
-          model,
-          tools: [],
-          noTools: "all",
-          sessionManager: SessionManager.inMemory(),
-          settingsManager,
-          resourceLoader: loader,
-        });
-        let timedOut = false;
-        const timer = setTimeout(() => {
-          timedOut = true;
-          void session.abort();
-        }, 180_000);
-        try {
-          await session.prompt(
-            JSON.stringify({
-              subject: draft.subject,
-              body: draft.body,
-              targetLanguage: "简体中文",
-            }),
-          );
-          if (timedOut) throw new Error("翻译超时，请稍后重试；原邮件未修改。");
-          const translated = parseDraftTranslation(
-            session.getLastAssistantText() ?? "",
-          );
-          const translation = {
-            language: "zh-CN" as const,
-            ...translated,
-            sourceSubject: draft.subject,
-            sourceBody: draft.body,
-          };
-          this.store.mutate((s) => {
-            const customer = s.customers.find((c) => c.id === customerId);
-            const current = customer ? latest(customer) : undefined;
-            if (
-              !current ||
-              current.version !== version ||
-              current.subject !== draft.subject ||
-              current.body !== draft.body
-            )
-              throw new Error("邮件已修改，本次译文未保存，请重新翻译最新版本");
-            current.translation = translation;
-          });
-          return translation;
-        } finally {
-          clearTimeout(timer);
-          session.dispose();
-        }
+        return translation;
       });
     } finally {
       this.running = false;
@@ -305,63 +337,19 @@ export class Composer {
     if (this.running) throw new Error("模型正在处理其他任务，请完成后再翻译");
     this.running = true;
     try {
-      const {
-        createAgentSession,
-        SessionManager,
-        SettingsManager,
-        DefaultResourceLoader,
-      } = await import("@earendil-works/pi-coding-agent");
-      const agentDir = join(this.directory, "agent");
-      mkdirSync(agentDir, { recursive: true });
       return await this.auth.withRuntime(state.settings, async (runtime) => {
         const model = runtime.getModel(
           state.settings.provider,
           state.settings.model,
         );
         if (!model) throw new Error("未找到翻译模型，请检查模型配置");
-        const settingsManager = SettingsManager.inMemory({
-          retry: { enabled: true, maxRetries: 2, baseDelayMs: 1500 },
-        });
-        const loader = new DefaultResourceLoader({
-          cwd: agentDir,
-          agentDir,
-          settingsManager,
-          noExtensions: true,
-          noSkills: true,
-          noContextFiles: true,
-          noPromptTemplates: true,
-          noThemes: true,
-          systemPrompt: replyTranslationPrompt,
-        });
-        await loader.reload();
-        const { session } = await (
-          this.dependencies.createSession ?? createAgentSession
-        )({
-          cwd: agentDir,
-          agentDir,
-          modelRuntime: runtime,
-          model,
-          tools: [],
-          noTools: "all",
-          sessionManager: SessionManager.inMemory(),
-          settingsManager,
-          resourceLoader: loader,
-        });
-        let timedOut = false;
-        const timer = setTimeout(() => {
-          timedOut = true;
-          void session.abort();
-        }, 180000);
-        try {
-          await session.prompt(
-            JSON.stringify({ subject, body, targetLanguage: "简体中文" }),
-          );
-          if (timedOut) throw new Error("翻译超时，请稍后重试");
-          return parseReplyTranslation(session.getLastAssistantText() ?? "");
-        } finally {
-          clearTimeout(timer);
-          session.dispose();
-        }
+        return parseReplyTranslation(
+          await this.translationText(runtime, model, replyTranslationPrompt, {
+            subject,
+            body,
+            targetLanguage: "简体中文",
+          }),
+        );
       });
     } finally {
       this.running = false;

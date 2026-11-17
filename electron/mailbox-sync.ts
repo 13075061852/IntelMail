@@ -60,6 +60,7 @@ export class MailboxSync {
   private state = emptyMailbox();
   private key = "";
   private accountEmail = "";
+  private sourceConnected = false;
   private epoch = 0;
   private started = false;
   private timer?: ReturnType<typeof setTimeout>;
@@ -142,15 +143,26 @@ export class MailboxSync {
   }
   connectionChanged() {
     const status = this.source.status();
-    const account = status.connected && status.email ? status.email : "";
+    // A switching provider already knows the target address before its IMAP or
+    // OAuth connection finishes. Restore that mailbox's saved list at once,
+    // rather than replacing the reader with a disconnected screen.
+    const account = status.email || "";
+    const connected = status.connected && !!account;
     const key = account ? `${account}:${status.connectionRevision || 0}` : "";
-    if (key === this.key) return;
+    if (key === this.key) {
+      const justConnected = connected && !this.sourceConnected;
+      this.sourceConnected = connected;
+      if (justConnected)
+        this.later(this.state.messages.length ? this.pollMs : 0);
+      return;
+    }
     // A reconnect of the same mailbox only bumps the revision. Its mail is
     // still valid, so keeping it avoids an empty-inbox flash and keeps delete
     // and read-state actions usable while the provider reconnects.
     const sameAccount = !!account && account === this.accountEmail;
     this.key = key;
     this.accountEmail = account;
+    this.sourceConnected = connected;
     this.epoch++;
     this.clearTimer();
     this.flight = undefined;
@@ -194,7 +206,11 @@ export class MailboxSync {
       };
     }
     this.publish();
-    this.later(0);
+    // A cached mailbox is already useful. Let an active push connection add
+    // new arrivals, or defer the fallback poll, instead of immediately
+    // downloading the same window again after every account switch.
+    if (connected)
+      this.later(this.state.messages.length ? this.pollMs : 0);
   }
   refresh(): Promise<MailboxSnapshot> {
     this.connectionChanged();
@@ -212,7 +228,7 @@ export class MailboxSync {
         );
         if (epoch !== this.epoch) return this.snapshot();
         const ids = new Set<string>();
-        const messages = rows
+        const serverMessages = rows
           .filter((row) => !ids.has(row.id) && !!ids.add(row.id))
           .slice(0, this.limit)
           .map((row) => {
@@ -223,8 +239,14 @@ export class MailboxSync {
               ? { ...metadata, unread: previous.unread }
               : metadata;
           });
+        // Keep the local mailbox window and prepend any server arrivals. This
+        // avoids a visible list reset when a cached account is reconnected.
+        const messages = [
+          ...serverMessages,
+          ...this.state.messages.filter((row) => !ids.has(row.id)),
+        ].slice(0, this.limit);
         const fresh = this.baseline
-          ? messages.filter(
+          ? serverMessages.filter(
               (row) =>
                 !this.known.has(row.id) &&
                 (!mailTimestamp(row.date) ||
@@ -248,7 +270,7 @@ export class MailboxSync {
         this.state.messages = messages;
         this.cache?.writeMailbox?.(this.accountEmail, messages);
         // A full window means the provider may hold older mail beyond it.
-        this.state.hasMore = messages.length >= this.limit;
+        this.state.hasMore = serverMessages.length >= this.limit;
         this.state.lastSyncedAt = new Date(this.now()).toISOString();
         this.state.error = undefined;
         this.failures = 0;

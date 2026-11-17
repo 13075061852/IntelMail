@@ -4,6 +4,7 @@ import {
   applyCommand,
   emptyState,
   latest,
+  seedCompanyProfiles,
   type AppState,
 } from "../shared/domain";
 import { commandSchema } from "../shared/validation";
@@ -130,6 +131,35 @@ test("reject preserves feedback, clears approval and returns to the rewrite queu
   assert.equal(s.customers[0].status, "new");
   assert.equal(latest(s.customers[0])?.feedback, "Shorter opening");
   assert.equal(latest(s.customers[0])?.approvedVersion, undefined);
+});
+test("sender profiles are seeded and saved as independent company identities", () => {
+  let state = emptyState();
+  seedCompanyProfiles(state, ["one@example.com", "two@example.com"]);
+  state = applyCommand(state, {
+    type: "company",
+    account: "one@example.com",
+    company: { ...state.companyProfiles!["one@example.com"], personalName: "One" },
+  });
+  state = applyCommand(state, {
+    type: "company",
+    account: "two@example.com",
+    company: { ...state.companyProfiles!["two@example.com"], personalName: "Two" },
+  });
+  assert.equal(state.companyProfiles!["one@example.com"].personalName, "One");
+  assert.equal(state.companyProfiles!["two@example.com"].personalName, "Two");
+  assert.notEqual(
+    state.companyProfiles!["one@example.com"],
+    state.companyProfiles!["two@example.com"],
+  );
+});
+test("deleting outreach retains the customer record", () => {
+  const s = draft();
+  const id = s.customers[0].id;
+  const next = applyCommand(s, { type: "draft-delete", ids: [id] });
+  assert.equal(next.customers.length, 1);
+  assert.equal(next.customers[0].id, id);
+  assert.equal(next.customers[0].status, "new");
+  assert.deepEqual(next.customers[0].drafts, []);
 });
 test("demo data is never sent", () => {
   const s = applyCommand(emptyState(), { type: "demo" });

@@ -89,19 +89,6 @@ select,
 textarea {
   outline: none;
 }
-button:focus-visible,
-a:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 8px;
-}
-input:focus,
-textarea:focus,
-select:focus {
-  border-color: #9dc4f8;
-  box-shadow: 0 0 0 3px #1f6feb14;
-}
 svg {
   flex-shrink: 0;
 }
@@ -472,21 +459,29 @@ h1 {
   gap: 2px;
   align-items: center;
 }
-.queue-sender-filter {
-  display: flex;
-  align-items: center;
-  min-width: 0;
+.queue-sender-column {
+  min-width: 150px;
 }
-.queue-sender-filter .select {
-  width: 190px;
+.queue-sender-header-select {
+  width: 100%;
 }
-.queue-sender-filter .select-trigger {
-  min-height: 32px;
-  padding: 5px 8px;
-  background: #fff;
+.queue-sender-header-select .select-trigger {
+  min-height: 30px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
 }
-.queue-sender-filter .select-value {
+.queue-sender-header-select .select-trigger:hover,
+.queue-sender-header-select .select-trigger[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.queue-sender-header-select .select-value {
   overflow: hidden;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -538,8 +533,6 @@ h1 {
 }
 .search:focus-within {
   background: #fff;
-  border-color: var(--accent-line);
-  box-shadow: 0 0 0 3px #1f6feb10;
 }
 .search input {
   border: 0;
@@ -549,9 +542,6 @@ h1 {
   font-size: 11.5px;
   padding: 7px 0;
   color: var(--text);
-}
-.search input:focus {
-  box-shadow: none;
 }
 .search input::placeholder {
   color: #95a2b4;
@@ -616,6 +606,26 @@ td:first-child {
 /* Data columns share the remaining width evenly; only the edges are fixed. */
 .end-col {
   width: 30px;
+}
+/* Queue data stays readable on narrow windows; .table-scroll supplies horizontal scrolling. */
+.queue-data-table th:nth-child(2) {
+  width: 180px;
+}
+.queue-data-table th:nth-child(3) {
+  width: 190px;
+}
+.queue-data-table th:nth-child(4),
+.queue-data-table th:nth-child(5) {
+  width: 190px;
+}
+.queue-data-table th:nth-child(6) {
+  width: 110px;
+}
+.queue-data-table th:nth-child(7) {
+  width: 80px;
+}
+.queue-data-table th:nth-child(8) {
+  width: 100px;
 }
 td {
   height: 66px;
@@ -1519,21 +1529,33 @@ tr:hover .row-arrow,
   position: sticky;
   top: 0;
   z-index: 10;
-  min-height: 68px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 86px;
   padding-top: 14px;
   padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
+  padding-inline-end: 0;
+  overflow: visible;
   background: var(--canvas);
   box-shadow: 0 5px 12px #16233a08;
 }
 .company-page-actions {
   display: flex;
+  flex: 0 0 auto;
+  align-self: end;
+  justify-self: end;
   align-items: center;
+  min-width: 0;
   gap: 12px;
 }
 .company-page .company-save-button {
+  flex: 0 0 auto;
   min-width: 88px;
   min-height: 34px;
+  overflow: visible;
+  white-space: nowrap;
 }
 .settings-section {
   margin-bottom: 14px;
@@ -2727,8 +2749,8 @@ label.checkbox-label {
   .with-detail .tabs {
     gap: 1px;
   }
-  .with-detail .queue-sender-filter .select {
-    width: 160px;
+  .with-detail .queue-sender-column {
+    min-width: 132px;
   }
   .with-detail .tabs button {
     padding: 6px 7px;
@@ -2852,9 +2874,10 @@ label.checkbox-label {
     padding: 20px 0 14px;
   }
   .company-page > .company-page-heading {
-    min-height: 62px;
+    min-height: 80px;
     padding-top: 10px;
     padding-bottom: 10px;
+    padding-inline-end: 0;
   }
   .settings-section {
     padding: 16px;
@@ -2999,9 +3022,6 @@ label.checkbox-label {
 @media (max-width: 560px) {
   .company-page-actions {
     gap: 8px;
-  }
-  .company-page-actions .save-state {
-    display: none;
   }
   .company-page .company-save-button {
     min-width: 76px;

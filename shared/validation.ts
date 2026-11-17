@@ -87,6 +87,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     customer: customerInput,
   }),
   z.object({ type: z.literal("customer-delete"), ids }),
+  z.object({ type: z.literal("draft-delete"), ids }),
   z.object({
     type: z.literal("mail-account-delete"),
     id: z.string().min(1).max(1000),
@@ -162,9 +163,11 @@ export const gmailActionSchema = z.object({
     "connect-google",
     "connect-google-account",
     "switch-google-account",
+    "switch-mailbox",
     "disconnect-google-account",
   ]),
   email: z.string().email().max(200).optional(),
+  accountId: z.string().min(1).max(500).optional(),
 });
 export const gmailMessageIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/);
 /** Sender hostnames only: never addresses, subjects or mail content. */

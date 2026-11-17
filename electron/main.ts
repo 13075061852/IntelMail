@@ -23,7 +23,7 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import { prepareMailAccount } from "./mail-accounts.js";
-import { mailAccount } from "../shared/mail-accounts.js";
+import { mailAccount, savedMailAccounts } from "../shared/mail-accounts.js";
 import { GOOGLE_ACCOUNTS_SECRET } from "../shared/google-mailbox.js";
 import { CodexGmailService } from "./codex-gmail.js";
 import { GoogleGmailService } from "./google-gmail.js";
@@ -38,7 +38,11 @@ import { SenderIcons } from "./sender-icons.js";
 import { fetchDawnriseProductCatalog } from "./product-catalog.js";
 import { discoverLeads } from "./lead-discovery.js";
 import { LeadJobService } from "./lead-jobs.js";
-import { applyCommand, companyForSender } from "../shared/domain.js";
+import {
+  applyCommand,
+  companyForSender,
+  seedCompanyProfiles,
+} from "../shared/domain.js";
 import type { InboxMessage } from "../shared/gmail.js";
 import {
   commandSchema,
@@ -74,6 +78,13 @@ let googleGmail: GoogleGmailService;
 let qqMail: QQMailService;
 let mailbox: MailboxSync;
 let mailNotification: Notification | undefined;
+function inboxProviderFor(account: { smtpHost: string }) {
+  const host = account.smtpHost.toLowerCase();
+  if (host === "smtp.zoho.com" || host === "smtppro.zoho.com")
+    return "zoho" as const;
+  if (host === "smtp.fastmail.com") return "fastmail" as const;
+  return host === "smtp.qq.com" ? ("qq" as const) : undefined;
+}
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => {
@@ -192,15 +203,40 @@ else {
       const mailboxSource = {
         status: () => {
           const status = activeMailboxSource().status();
-          if (status.provider === "google") return status;
-          // The Google tab still lists saved mailboxes while another provider is active.
           const google = googleGmail.status();
+          const googleAccounts = (google.googleAccounts ?? []).map((account) => ({
+            ...account,
+            active:
+              status.provider === "google" &&
+              account.email.toLowerCase() === status.email?.toLowerCase(),
+          }));
+          const savedInboxAccounts = savedMailAccounts(store.get().settings)
+            .filter((account) => account.smtpPasswordSet)
+            .map((account) => ({ account, provider: inboxProviderFor(account) }))
+            .filter(
+              (value): value is typeof value & { provider: "qq" | "zoho" | "fastmail" } =>
+                !!value.provider,
+            )
+            .map(({ account, provider }) => ({
+              id: `smtp:${account.id}`,
+              email: account.smtpUser,
+              provider,
+              active:
+                status.provider === provider &&
+                account.smtpUser.toLowerCase() === status.email?.toLowerCase(),
+            }));
           return {
             ...status,
-            googleAccounts: (google.googleAccounts ?? []).map((account) => ({
-              ...account,
-              active: false,
-            })),
+            googleAccounts,
+            mailboxAccounts: [
+              ...savedInboxAccounts,
+              ...googleAccounts.map((account) => ({
+                id: `google:${account.email.toLowerCase()}`,
+                email: account.email,
+                provider: "google" as const,
+                active: account.active,
+              })),
+            ],
             // Setup state belongs to the Google tab, not the active provider.
             oauthConfigured: google.oauthConfigured,
             pushConfigured: google.pushConfigured,
@@ -415,7 +451,17 @@ else {
       );
       handle("state", () => store.get());
       handle("mail:queue", () => mailer.status());
-      handle("mail:senders", () => mailer.senderAccounts());
+      handle("mail:senders", () => {
+        const senders = mailer.senderAccounts();
+        // Profiles used to fall back to one shared company object until the
+        // first manual save. Seed every sender so identity, signature and both
+        // cards are independent from the moment the account picker is opened.
+        if (seedCompanyProfiles(store.get(), senders.map((sender) => sender.email)))
+          store.mutate((state) =>
+            seedCompanyProfiles(state, senders.map((sender) => sender.email)),
+          );
+        return senders;
+      });
       handle("company:product-catalog", () => fetchDawnriseProductCatalog());
       const leadSearchContext = async (): Promise<
         import("./lead-search.js").LeadSearchContext
@@ -784,6 +830,7 @@ else {
             "connect-google",
             "connect-google-account",
             "switch-google-account",
+            "switch-mailbox",
             "disconnect-google-account",
             "disconnect",
           ].includes(action.type)
@@ -828,6 +875,49 @@ else {
             s.settings.mailTransport = "google-api";
             s.queuePaused = true;
           });
+          return;
+        }
+        if (action.type === "switch-mailbox") {
+          if (!action.accountId) throw new Error("请选择要切换的邮箱");
+          if (action.accountId.startsWith("google:")) {
+            const email = action.accountId.slice("google:".length);
+            if (!email) throw new Error("请选择要使用的 Google 账号");
+            const before = store.get().settings.inboxProvider;
+            store.mutate((s) => {
+              s.settings.inboxProvider = "google-api";
+            });
+            codexGmail.close();
+            qqMail.disconnect();
+            await googleGmail.switchTo(email);
+            store.mutate((s) => {
+              s.settings.mailTransport = "google-api";
+              s.queuePaused = true;
+            });
+            if (before !== "google-api") mailbox?.connectionChanged();
+            return;
+          }
+          if (!action.accountId.startsWith("smtp:"))
+            throw new Error("该邮箱不能用于收件箱切换");
+          const id = action.accountId.slice("smtp:".length);
+          const before = store.get();
+          const account = savedMailAccounts(before.settings).find(
+            (item) => item.id === id && item.smtpPasswordSet,
+          );
+          const provider = account && inboxProviderFor(account);
+          if (!account || !provider)
+            throw new Error("该邮箱不可用，请在邮箱账户中重新连接");
+          const next = structuredClone(before);
+          qqMail.disconnect();
+          codexGmail.close();
+          googleGmail.close();
+          Object.assign(next.settings, account, {
+            mailTransport: "smtp" as const,
+            inboxProvider: provider === "zoho" ? "zoho-imap" : "qq-imap",
+          });
+          prepareMailAccount(store, before.settings, next.settings);
+          next.queuePaused = true;
+          store.save(next);
+          await qqMail.connect();
           return;
         }
         if (action.type === "switch-google-account") {

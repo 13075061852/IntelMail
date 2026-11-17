@@ -1,4 +1,5 @@
 import { MailSearchPanel } from "./MailSearch";
+import { Select } from "./Select";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -658,11 +659,17 @@ export function GmailInbox() {
     mail: InboxMessage;
   }>();
   const [loadingId, setLoadingId] = useState(""),
-    [translation, setTranslation] = useState<{
-      id: string;
-      subject: string;
-      body: string;
-    }>(),
+    [translations, setTranslations] = useState<
+      Record<
+        string,
+        {
+          subject: string;
+          body: string;
+          sourceSubject: string;
+          sourceBody: string;
+        }
+      >
+    >({}),
     [translationBusy, setTranslationBusy] = useState(false),
     [showOriginal, setShowOriginal] = useState(false),
     [remoteImagesFor, setRemoteImagesFor] = useState<string>(),
@@ -680,12 +687,14 @@ export function GmailInbox() {
     [sentMessages, setSentMessages] = useState<InboxMessage[]>([]),
     [sentLoading, setSentLoading] = useState(false);
   const [searchMessages, setSearchMessages] = useState<InboxMessage[]>();
+  const [switchingMailbox, setSwitchingMailbox] = useState(false);
   const request = useRef(0),
     mounted = useRef(true),
     bodyCache = useRef(new Map<string, InboxMessage>()),
     restoredEntry = useRef(""),
     restoreRequested = useRef("");
   const accountKey = `${status.email || ""}:${status.connectionRevision || 0}`;
+  const mailboxVisible = status.connected || switchingMailbox;
   useEffect(() => {
     if (snapshot.account !== status.email || !snapshot.searchReadStates) return;
     setSearchMessages((rows) =>
@@ -700,17 +709,33 @@ export function GmailInbox() {
   accountRef.current = viewKey;
   const messages =
     searchMessages ??
-    (status.connected && folder === "sent"
+    (mailboxVisible && folder === "sent"
       ? sentMessages
-      : snapshot.account === status.email && status.connected
+      : snapshot.account === status.email && mailboxVisible
         ? snapshot.messages
         : []);
   const selected =
-    selection?.key === viewKey && status.connected ? selection.mail : undefined;
+    selection?.key === viewKey && mailboxVisible ? selection.mail : undefined;
   const selectedUnread = selected
     ? (messages.find((row) => row.id === selected.id)?.unread ??
       selected.unread)
     : false;
+  // Keep translations separate for every mailbox and folder. Source text is
+  // retained too, so an updated message can never show an outdated translation.
+  const selectedSource = selected
+    ? (bodyCache.current.get(selected.id) ?? selected)
+    : undefined;
+  const translationKey = selectedSource
+    ? `${status.provider || "mail"}:${(status.email || "").toLowerCase()}:${folder}:${selectedSource.id}`
+    : "";
+  const savedTranslation = translationKey ? translations[translationKey] : undefined;
+  const translation =
+    savedTranslation &&
+    selectedSource &&
+    savedTranslation.sourceSubject === selectedSource.subject &&
+    savedTranslation.sourceBody === (selectedSource.body || selectedSource.snippet)
+      ? savedTranslation
+      : undefined;
   const marking = !!selected && snapshot.updatingIds.includes(selected.id);
   const unreadCount = messages.filter((row) => row.unread).length;
   const rows = messages.filter(
@@ -725,6 +750,7 @@ export function GmailInbox() {
     };
   }, []);
   useEffect(() => {
+    if (switchingMailbox) return;
     request.current++;
     setSelection(undefined);
     setLoadingId("");
@@ -736,9 +762,9 @@ export function GmailInbox() {
     setSelectedIds([]);
     setSelectMode(false);
     bodyCache.current.clear();
-  }, [accountKey, status.connected]);
+  }, [accountKey, status.connected, switchingMailbox]);
   useEffect(() => {
-    if (!status.connected) return;
+    if (!mailboxVisible) return;
     request.current++;
     setSelection(undefined);
     setLoadingId("");
@@ -747,7 +773,7 @@ export function GmailInbox() {
     setSelectedIds([]);
     setSelectMode(false);
     bodyCache.current.clear();
-  }, [folder]);
+  }, [folder, mailboxVisible]);
   async function refresh() {
     const key = viewKey;
     setError("");
@@ -779,6 +805,18 @@ export function GmailInbox() {
       if (mounted.current) setError(friendly(e));
     }
   }
+  async function switchMailbox(accountId: string) {
+    if (!accountId || switchingMailbox) return;
+    setSwitchingMailbox(true);
+    setError("");
+    try {
+      await api.gmailAction({ type: "switch-mailbox", accountId });
+    } catch (e) {
+      if (mounted.current) setError(friendly(e));
+    } finally {
+      if (mounted.current) setSwitchingMailbox(false);
+    }
+  }
   function openFolder(next: "inbox" | "sent") {
     if (next === folder) return;
     setSearchMessages(undefined);
@@ -786,7 +824,6 @@ export function GmailInbox() {
     request.current++;
     setSelection(undefined);
     setLoadingId("");
-    setTranslation(undefined);
     setShowOriginal(false);
     setRemoteImagesFor(undefined);
     setSelectedIds([]);
@@ -832,7 +869,6 @@ export function GmailInbox() {
     const cached = bodyCache.current.get(row.id);
     // Reopening an already-read mail shows the cached copy immediately.
     setSelection({ key, mail: cached ? merge(cached) : row });
-    setTranslation(undefined);
     setShowOriginal(false);
     setRemoteImagesFor(undefined);
     setError("");
@@ -987,7 +1023,16 @@ export function GmailInbox() {
         full.subject,
         full.body || full.snippet,
       );
-      setTranslation({ id: selected.id, ...result });
+      const source = bodyCache.current.get(selected.id) || selected;
+      const key = `${status.provider || "mail"}:${(status.email || "").toLowerCase()}:${folder}:${selected.id}`;
+      setTranslations((previous) => ({
+        ...previous,
+        [key]: {
+          ...result,
+          sourceSubject: source.subject,
+          sourceBody: source.body || source.snippet,
+        },
+      }));
       setShowOriginal(false);
     } catch (e) {
       setError(friendly(e));
@@ -1021,14 +1066,20 @@ export function GmailInbox() {
   }
   const problem =
     error || statusError || (folder === "inbox" ? snapshot.error : "");
-  const showingTranslation =
-    !!selected && translation?.id === selected.id && !showOriginal;
+  const showingTranslation = !!selected && !!translation && !showOriginal;
   const hasRemoteImages =
     !!selected?.htmlBody &&
     /<img\b[^>]*\bsrc=["']https:\/\//i.test(selected.htmlBody);
   const showRemoteImages = remoteImagesFor === selected?.id;
   return (
     <div className="gmail-page">
+      {switchingMailbox && (
+        <div className="gmail-switching-overlay" role="status" aria-live="polite">
+          <Loader2 size={24} className="spin" aria-hidden="true" />
+          <strong>正在切换邮箱</strong>
+          <span>正在连接并加载邮件…</span>
+        </div>
+      )}
       <header className="gmail-header">
         <div className="gmail-heading">
           <div
@@ -1117,12 +1168,12 @@ export function GmailInbox() {
           </div>
         )}
       </header>
-      {status.connected ? null : (
+      {mailboxVisible ? null : (
         <div className="gmail-disconnected">
           <GmailConnect />
         </div>
       )}
-      {folder === "inbox" && snapshot.newCount > 0 && status.connected && (
+      {folder === "inbox" && snapshot.newCount > 0 && mailboxVisible && (
         <div className="gmail-new-mail" role="status" aria-live="polite">
           <Bell size={15} />
           <span>
@@ -1144,10 +1195,38 @@ export function GmailInbox() {
           {problem}
         </div>
       )}
-      {status.connected && (
+      {mailboxVisible && (
         <MailSearchPanel
           key={viewKey}
           folder={folder}
+          mailboxSwitcher={
+            (status.mailboxAccounts?.length ?? 0) > 1 ? (
+              <div className="mail-search-account">
+                <Select
+                  ariaLabel="切换已登录邮箱"
+                  value={
+                    status.mailboxAccounts?.find((account) => account.active)
+                      ?.id ?? ""
+                  }
+                  disabled={switchingMailbox}
+                  menuMinWidth={260}
+                  options={(status.mailboxAccounts ?? []).map((account) => ({
+                    value: account.id,
+                    label: `${
+                      account.provider === "google"
+                        ? "Google"
+                        : account.provider === "zoho"
+                          ? "Zoho"
+                          : account.provider === "fastmail"
+                            ? "Fastmail"
+                            : "QQ"
+                    } · ${account.email}`,
+                  }))}
+                  onChange={(accountId) => void switchMailbox(accountId)}
+                />
+              </div>
+            ) : undefined
+          }
           onResults={(messages) => {
             setSearchMessages(messages);
             setSelectedIds([]);
@@ -1155,7 +1234,7 @@ export function GmailInbox() {
           }}
         />
       )}
-      {status.connected && (
+      {mailboxVisible && (
         <div className={`gmail-mailbox ${selected ? "has-selected" : ""}`}>
           <section
             className="gmail-list-panel"
@@ -1403,11 +1482,11 @@ export function GmailInbox() {
                       >
                         {translationBusy
                           ? "正在翻译…"
-                          : translation?.id === selected.id
+                          : translation
                             ? "重新翻译"
                             : "翻译成中文"}
                       </button>
-                      {translation?.id === selected.id && !translationBusy && (
+                      {translation && !translationBusy && (
                         <button
                           type="button"
                           className="text-button gmail-reader-original"

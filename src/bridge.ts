@@ -2,6 +2,7 @@ import { mergeState } from "../shared/state-delta";
 import {
   applyCommand,
   demoState,
+  seedCompanyProfiles,
   type Bridge,
   type AppState,
 } from "../shared/domain";
@@ -110,15 +111,22 @@ const browser: Bridge = {
     products: [],
     items: [],
   }),
-  getSenderAccounts: async () =>
-    savedMailAccounts(load().settings)
+  getSenderAccounts: async () => {
+    const state = load();
+    const accounts = savedMailAccounts(state.settings)
       .filter((account) => account.smtpUser && account.smtpPasswordSet)
       .map((account) => ({
         id: `smtp:${account.id}`,
         email: account.smtpUser,
         transport: "smtp" as const,
         label: `${account.smtpUser} · ${account.smtpHost}`,
-      })),
+      }));
+    if (seedCompanyProfiles(state, accounts.map((account) => account.email))) {
+      localStorage.setItem(key, JSON.stringify(state));
+      listeners.forEach((listener) => listener());
+    }
+    return accounts;
+  },
   getMailQueue: async () => {
     const state = load();
     return {

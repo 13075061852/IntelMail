@@ -177,6 +177,7 @@ function App() {
   const [operationError, setOperationError] = useState("");
   const [customerEdit, setCustomerEdit] = useState(false);
   const [customerDelete, setCustomerDelete] = useState<string[]>();
+  const [draftDelete, setDraftDelete] = useState<string[]>();
   const [busy, setBusy] = useState(false);
   const busyCount = useRef(0);
   const [requestGenerating, setGenerating] = useState(false);
@@ -399,7 +400,7 @@ function App() {
     ),
   ).sort((a, b) => a.localeCompare(b));
   const queueSenderOptions = [
-    { value: "all", label: "全部发件邮箱" },
+    { value: "all", label: "发件账号" },
     ...queueSenders.map((email) => ({
       value: email.toLowerCase(),
       label: email,
@@ -461,6 +462,9 @@ function App() {
   // Queued or sending customers can only be removed after their mail is cancelled.
   const deletable = chosen.filter((c) => !inFlight(c.status));
   const deleteTargets = (customerDelete ?? [])
+    .map((id) => state.customers.find((c) => c.id === id))
+    .filter((c): c is Customer => !!c);
+  const draftDeleteTargets = (draftDelete ?? [])
     .map((id) => state.customers.find((c) => c.id === id))
     .filter((c): c is Customer => !!c);
   const title =
@@ -772,16 +776,6 @@ function App() {
                         </button>
                       ))}
                     </div>
-                    {page === "queue" && (
-                      <div className="queue-sender-filter">
-                        <Select
-                          ariaLabel="按发件邮箱筛选"
-                          value={queueSenderFilter}
-                          onChange={setQueueSenderFilter}
-                          options={queueSenderOptions}
-                        />
-                      </div>
-                    )}
                     </div>
                     <div className="search">
                       <Search size={15} />
@@ -798,14 +792,20 @@ function App() {
                   <div className="table-scroll">
                     <table
                       className={
-                        page === "customers" ? "customer-data-table" : undefined
+                        page === "customers"
+                          ? "customer-data-table"
+                          : page === "queue"
+                            ? "queue-data-table"
+                            : undefined
                       }
                       style={
                         page === "customers"
                           ? {
                               minWidth: 320 + listColumns.length * 140,
                             }
-                          : undefined
+                          : page === "queue"
+                            ? { minWidth: 1114 }
+                            : undefined
                       }
                     >
                       <thead>
@@ -835,7 +835,16 @@ function App() {
                           {page === "queue" && (
                             <>
                               <th>邮件主题</th>
-                              <th className="meta-col">发件账号</th>
+                              <th className="meta-col queue-sender-column">
+                                <Select
+                                  ariaLabel="按发件邮箱筛选"
+                                  menuMinWidth={240}
+                                  className="queue-sender-header-select"
+                                  value={queueSenderFilter}
+                                  onChange={setQueueSenderFilter}
+                                  options={queueSenderOptions}
+                                />
+                              </th>
                             </>
                           )}
                           {listColumns.map((column) => (
@@ -1077,21 +1086,35 @@ function App() {
                               <Sparkles size={14} />
                               研究与写信
                             </button>
-                            <button
-                              className="selection-delete"
-                              disabled={busy || !deletable.length}
-                              title={
-                                deletable.length < chosen.length
-                                  ? "排队或发送中的客户不能删除，请先取消发送"
-                                  : "批量删除客户"
-                              }
-                              onClick={() =>
-                                setCustomerDelete(deletable.map((c) => c.id))
-                              }
-                            >
-                              <Trash2 size={14} />
-                              删除 {deletable.length}
-                            </button>
+                            {page === "review" ? (
+                              <button
+                                className="selection-delete"
+                                disabled={busy}
+                                title="仅删除开发信，保留客户资料"
+                                onClick={() =>
+                                  setDraftDelete(chosen.map((c) => c.id))
+                                }
+                              >
+                                <Trash2 size={14} />
+                                删除开发信 {chosen.length}
+                              </button>
+                            ) : (
+                              <button
+                                className="selection-delete"
+                                disabled={busy || !deletable.length}
+                                title={
+                                  deletable.length < chosen.length
+                                    ? "排队或发送中的客户不能删除，请先取消发送"
+                                    : "批量删除客户"
+                                }
+                                onClick={() =>
+                                  setCustomerDelete(deletable.map((c) => c.id))
+                                }
+                              >
+                                <Trash2 size={14} />
+                                删除 {deletable.length}
+                              </button>
+                            )}
                           </>
                         )}
                         <button
@@ -1138,14 +1161,24 @@ function App() {
                         </button>
                         <button
                           className="icon-button"
-                          aria-label="删除客户"
-                          title={
-                            inFlight(active.status)
-                              ? "排队或发送中，先取消再删除"
-                              : "删除客户"
+                          aria-label={
+                            page === "review" ? "删除开发信" : "删除客户"
                           }
-                          disabled={inFlight(active.status)}
-                          onClick={() => setCustomerDelete([active.id])}
+                          title={
+                            page === "review"
+                              ? "删除开发信，保留客户资料"
+                              : inFlight(active.status)
+                                ? "排队或发送中，先取消再删除"
+                                : "删除客户"
+                          }
+                          disabled={
+                            busy || (page !== "review" && inFlight(active.status))
+                          }
+                          onClick={() =>
+                            page === "review"
+                              ? setDraftDelete([active.id])
+                              : setCustomerDelete([active.id])
+                          }
                         >
                           <Trash2 size={15} />
                         </button>
@@ -1809,6 +1842,65 @@ function App() {
               return success;
             }}
           />
+        </Dialog>
+      )}
+      {!!draftDelete?.length && (
+        <Dialog
+          title={
+            draftDeleteTargets.length > 1
+              ? `删除 ${draftDeleteTargets.length} 封开发信`
+              : "删除开发信"
+          }
+          close={() => setDraftDelete(undefined)}
+          className="mail-delete-dialog"
+        >
+          <p className="confirm-copy">
+            仅删除当前开发信及其本地草稿版本，客户资料和研究记录会保留在客户中心。
+          </p>
+          <p className="delete-subject">
+            {draftDeleteTargets.length > 1
+              ? `${draftDeleteTargets
+                  .slice(0, 3)
+                  .map((c) => c.name || c.email || "未命名客户")
+                  .join("、")}${
+                  draftDeleteTargets.length > 3 ? " 等" : ""
+                } · 共 ${draftDeleteTargets.length} 封`
+              : draftDeleteTargets[0]?.name ||
+                draftDeleteTargets[0]?.email ||
+                "未命名客户"}
+          </p>
+          <div className="dialog-footer">
+            <button
+              type="button"
+              className="button"
+              onClick={() => setDraftDelete(undefined)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="button danger"
+              disabled={busy}
+              onClick={() => {
+                const ids = draftDeleteTargets.map((c) => c.id);
+                void command(
+                  { type: "draft-delete", ids },
+                  ids.length > 1
+                    ? `已删除 ${ids.length} 封开发信`
+                    : "开发信已删除",
+                ).then((ok) => {
+                  if (!ok) return;
+                  setDraftDelete(undefined);
+                  setSelected((list) => list.filter((id) => !ids.includes(id)));
+                  if (active && ids.includes(active.id)) setActiveId(undefined);
+                });
+              }}
+            >
+              {draftDeleteTargets.length > 1
+                ? `删除 ${draftDeleteTargets.length}`
+                : "删除"}
+            </button>
+          </div>
         </Dialog>
       )}
       {!!customerDelete?.length && (

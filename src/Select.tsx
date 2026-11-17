@@ -23,6 +23,8 @@ type Props = {
   name?: string;
   ariaLabel?: string;
   disabled?: boolean;
+  /** Lets a compact trigger open a readable options menu. */
+  menuMinWidth?: number;
   className?: string;
 };
 
@@ -40,6 +42,7 @@ export function Select({
   name,
   ariaLabel,
   disabled,
+  menuMinWidth,
   className,
 }: Props) {
   const [inner, setInner] = useState(
@@ -61,9 +64,13 @@ export function Select({
     const below = window.innerHeight - rect.bottom - 8;
     const above = rect.top - 8;
     const up = below < Math.min(MENU_MAX, 160) && above > below;
+    const width = Math.min(
+      Math.max(rect.width, menuMinWidth ?? 0),
+      window.innerWidth - 16,
+    );
     setStyle({
-      left: rect.left,
-      width: rect.width,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+      width,
       maxHeight: Math.min(MENU_MAX, Math.max(96, up ? above : below)),
       ...(up
         ? { bottom: window.innerHeight - rect.top + 4 }

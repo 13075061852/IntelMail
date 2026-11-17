@@ -9,6 +9,27 @@
   padding: 24px 22px 12px;
   gap: 10px;
   overflow: clip;
+  position: relative;
+}
+.gmail-switching-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--canvas) 92%, transparent);
+  color: var(--secondary);
+  font-size: 12px;
+}
+.gmail-switching-overlay svg {
+  color: var(--accent);
+}
+.gmail-switching-overlay strong {
+  color: var(--text);
+  font-size: 14px;
 }
 .gmail-header,
 .gmail-heading,
@@ -628,11 +649,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 28px;
-  /* Fixed at the top of the pane; the mail scrolls underneath. */
-  flex: 0 0 auto;
+  /* Match the message-list tab bar so both panes begin on one baseline. */
+  height: 47px;
+  min-height: 47px;
+  flex: 0 0 47px;
   margin: 0;
-  padding: 16px 26px 12px;
+  padding: 9px 26px;
   background: #fff;
   border-bottom: 1px solid var(--hair);
 }
@@ -748,7 +770,7 @@
     padding: 14px 20px 0;
   }
   .gmail-reader-tools {
-    padding: 14px 20px 10px;
+    padding: 9px 20px;
   }
   .gmail-row-head {
     align-items: flex-start;

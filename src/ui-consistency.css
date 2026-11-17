@@ -156,9 +156,7 @@ summary {
   color: var(--muted);
 }
 .mail-search-keyword:focus-within {
-  border-color: var(--accent);
   background: var(--surface);
-  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .mail-search-keyword input {
   width: 100%;
@@ -178,6 +176,21 @@ summary {
   height: 38px;
   white-space: nowrap;
   flex-shrink: 0;
+}
+/* A compact control for switching among already authorized mailboxes. */
+.mail-search-account {
+  flex: 0 1 190px;
+  min-width: 150px;
+}
+.mail-search-account .select-trigger {
+  min-height: 38px;
+  height: 38px;
+  border-color: var(--line);
+  background: var(--canvas);
+}
+.mail-search-account .select-trigger:hover:not(:disabled),
+.mail-search-account .select-trigger[aria-expanded="true"] {
+  background: var(--surface);
 }
 .mail-search-toggle.is-active {
   background: var(--accent-soft);
@@ -306,10 +319,6 @@ summary {
 #root,
 #root * {
   box-shadow: none !important;
-}
-#root :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 .content-workspace,
 .settings-section,

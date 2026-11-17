@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Search, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { api } from "./bridge";
 import type { InboxMessage } from "../shared/gmail";
@@ -7,9 +7,12 @@ import type { MailSearch, MailSearchResult } from "../shared/mail-search";
 export function MailSearchPanel({
   folder,
   onResults,
+  mailboxSwitcher,
 }: {
   folder: "inbox" | "sent";
   onResults: (messages: InboxMessage[] | undefined) => void;
+  /** Optional account control placed beside search without coupling search to a provider. */
+  mailboxSwitcher?: ReactNode;
 }) {
   const [result, setResult] = useState<MailSearchResult>();
   const [busy, setBusy] = useState(false),
@@ -80,6 +83,7 @@ export function MailSearchPanel({
               maxLength={300}
             />
           </div>
+          {mailboxSwitcher}
           <button
             type="button"
             className={`button mail-search-toggle${expanded ? " is-active" : ""}`}

@@ -3,6 +3,13 @@ export type GoogleAccountStatus = {
   active: boolean;
   watchExpiresAt?: string;
 };
+export type MailboxAccountStatus = {
+  /** Stable, provider-scoped ID used for mailbox switching. */
+  id: string;
+  email: string;
+  provider: "qq" | "zoho" | "fastmail" | "google";
+  active: boolean;
+};
 export type GmailStatus = {
   provider?: "codex" | "qq" | "zoho" | "google" | "fastmail";
   codexAvailable?: boolean;
@@ -15,6 +22,8 @@ export type GmailStatus = {
   error?: string;
   /** Every authorized Google mailbox, in sign-in order. */
   googleAccounts?: GoogleAccountStatus[];
+  /** All locally saved accounts that can supply an inbox. */
+  mailboxAccounts?: MailboxAccountStatus[];
   /** OAuth client JSON is available for authorizing new mailboxes. */
   oauthConfigured?: boolean;
   /** Pub/Sub push is available; otherwise the inbox polls. */
@@ -33,9 +42,12 @@ export type GmailAction = {
     | "connect-google-account"
     /** Change which connected mailbox the inbox and sending identity use. */
     | "switch-google-account"
+    /** Switch among any locally saved mailbox provider. */
+    | "switch-mailbox"
     /** Sign out a single mailbox. */
     | "disconnect-google-account";
   email?: string;
+  accountId?: string;
 };
 export type MailboxSnapshot = {
   revision: number;
