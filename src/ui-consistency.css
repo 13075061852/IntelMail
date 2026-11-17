@@ -302,6 +302,22 @@ summary {
 .pane-divider:focus {
   background: var(--accent-soft);
 }
+/* Flat surfaces: hierarchy comes from spacing and subtle backgrounds, not elevation. */
+#root,
+#root * {
+  box-shadow: none !important;
+}
+#root :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.content-workspace,
+.settings-section,
+.mail-search-panel,
+.card-preview-panel,
+.personal-card-preview {
+  border-color: transparent;
+}
 @media (min-width: 1101px) {
   .content-workspace > .detail-pane {
     width: clamp(340px, var(--detail-width, 47%), calc(100% - 346px));
