@@ -4,6 +4,7 @@ import {
   Check,
   Clock3,
   Image as ImageIcon,
+  Mail,
   Loader2,
   Pencil,
   Users,
@@ -135,9 +136,20 @@ export function CompanyForm({
           <div className="section-title">
             <Building2 size={18} />
             <h2>公司资料</h2>
-            {accounts.length > 0 && (
+          </div>
+          {accounts.length > 0 && (
+            <div className="company-profile-switcher">
+              <div className="company-profile-identity">
+                <span className="company-profile-icon" aria-hidden="true">
+                  <Mail size={15} />
+                </span>
+                <span>
+                  <strong>当前发件身份</strong>
+                  <small>资料、签名和名片将随此账号发送</small>
+                </span>
+              </div>
               <label className="company-profile-account">
-                发件账号
+                <span>发件账号</span>
                 <Select
                   ariaLabel="公司资料所属发件账号"
                   value={account}
@@ -148,11 +160,8 @@ export function CompanyForm({
                   }))}
                 />
               </label>
-            )}
-          </div>
-          <p className="muted company-profile-note">
-            公司信息、签名和两张名片图片仅用于当前发件账号；切换账号可分别设置。
-          </p>
+            </div>
+          )}
           <div className="form-grid" key={account}>
             <label>
               公司名称

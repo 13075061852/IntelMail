@@ -1608,6 +1608,73 @@ tr:hover .row-arrow,
 .section-title svg {
   color: #7a8ca2;
 }
+.company-profile-switcher {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  border: 1px solid #dce6f5;
+  border-radius: 10px;
+  background: linear-gradient(90deg, #f7faff, #fbfcff);
+}
+.company-profile-identity {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 9px;
+}
+.company-profile-icon {
+  display: grid;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 8px;
+  color: #3e67d8;
+  background: #eaf0ff;
+}
+.company-profile-identity > span:last-child {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+.company-profile-identity strong {
+  color: #273a56;
+  font-size: 12px;
+  font-weight: 650;
+}
+.company-profile-identity small {
+  overflow: hidden;
+  color: #71829a;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.company-profile-account {
+  display: grid;
+  flex: 0 1 330px;
+  min-width: 250px;
+  gap: 4px;
+  color: #657892;
+  font-size: 11px;
+}
+.company-profile-account .select-trigger {
+  min-height: 34px;
+  background: #fff;
+}
+@media (max-width: 680px) {
+  .company-profile-switcher {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .company-profile-account {
+    min-width: 0;
+    flex-basis: auto;
+  }
+}
 .lead-search-card { display: grid; gap: 10px; margin-bottom: 16px; padding: 11px 12px; border: 1px solid var(--hair); border-radius: 10px; background: #f8fafd; }
 .lead-search-row { display: flex; align-items: center; gap: 9px; }
 .lead-search-row strong { display: block; color: #2b405a; font-size: 12px; font-weight: 600; }
