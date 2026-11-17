@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { personalCardImage } from "../shared/personal-card.js";
-import { log } from "../shared/domain.js";
+import { companyForSender, log } from "../shared/domain.js";
 import type { MailDraft, MailDraftAction } from "../shared/outgoing.js";
 import type { Store } from "./store.js";
 import type { GmailStatus, InboxMessage } from "../shared/gmail.js";
@@ -98,7 +98,7 @@ export class MailDrafts {
             action.attachPersonalCard ?? row.attachPersonalCard ?? false,
           personalCardImage:
             (action.attachPersonalCard ?? row.attachPersonalCard)
-              ? personalCardImage(s.company)
+              ? personalCardImage(companyForSender(s, account))
               : undefined,
           version: row.version + 1,
           approvedVersion: undefined,
@@ -121,8 +121,8 @@ export class MailDrafts {
           attachPersonalCard:
             action.attachPersonalCard ?? s.company.attachPersonalCard === true,
           personalCardImage:
-            (action.attachPersonalCard ?? s.company.attachPersonalCard)
-              ? personalCardImage(s.company)
+            (action.attachPersonalCard ?? companyForSender(s, account).attachPersonalCard)
+              ? personalCardImage(companyForSender(s, account))
               : undefined,
           version: 1,
           status: "draft",
@@ -192,9 +192,10 @@ export class MailDrafts {
         to,
         subject,
         body: "",
-        attachPersonalCard: s.company.attachPersonalCard === true,
-        personalCardImage: s.company.attachPersonalCard
-          ? personalCardImage(s.company)
+        attachPersonalCard:
+          companyForSender(s, account).attachPersonalCard === true,
+        personalCardImage: companyForSender(s, account).attachPersonalCard
+          ? personalCardImage(companyForSender(s, account))
           : undefined,
         replyMessageId: parent.id,
         replySubject: subject,

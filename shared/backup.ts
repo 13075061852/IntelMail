@@ -32,6 +32,7 @@ const companySchema = z.object({
     .optional(),
 });
 const draft = z.object({
+  company: companySchema.optional(),
   subject: text,
   body: text,
   version: z.number().int().positive(),

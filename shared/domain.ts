@@ -54,6 +54,8 @@ export type DraftTranslation = {
   sourceBody: string;
 };
 export type Draft = {
+  /** Company identity used when this outreach was generated. */
+  company?: Company;
   translation?: DraftTranslation;
   subject: string;
   body: string;
@@ -756,6 +758,9 @@ export function applyCommand(original: AppState, command: Command): AppState {
     if (!command.subject.trim() || !command.body.trim())
       throw new Error("主题和正文不能为空");
     c.drafts.push({
+      company: latest(c)?.company
+        ? structuredClone(latest(c)!.company)
+        : undefined,
       subject: command.subject,
       body: command.body,
       version: (latest(c)?.version ?? 0) + 1,

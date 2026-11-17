@@ -26,7 +26,12 @@ import {
 } from "../shared/reply-translation.js";
 import { join } from "node:path";
 import { z } from "zod";
-import { latest, log, type ImportAnalysis } from "../shared/domain.js";
+import {
+  companyForSender,
+  latest,
+  log,
+  type ImportAnalysis,
+} from "../shared/domain.js"
 import type { Store } from "./store.js";
 import {
   collectCustomerResearch,
@@ -85,6 +90,8 @@ export class Composer {
       collectResearch?: typeof collectCustomerResearch;
       /** Optional only in tests; desktop supplies the live company catalog. */
       productCatalog?: () => Promise<ProductCatalog>;
+      /** Current mailbox sender, used to select its company profile. */
+      senderEmail?: () => string | undefined;
       createSession?: typeof import("@earendil-works/pi-coding-agent").createAgentSession;
     } = {},
   ) {}
@@ -549,8 +556,10 @@ export class Composer {
     const state = this.store.get();
     if (state.demo)
       throw new Error("示例空间不调用在线模型，请使用真实客户工作区");
-    if (!state.company.name || !state.company.products)
-      throw new Error("请先填写公司与产品资料");
+    const senderEmail = this.dependencies.senderEmail?.();
+    const company = companyForSender(state, senderEmail);
+    if (!company.name || !company.products)
+      throw new Error("请先填写当前邮箱的公司与产品资料");
     this.running = true;
     const concurrency = generationConcurrency(
       state.settings.generationConcurrency,
@@ -692,8 +701,8 @@ export class Composer {
                   ...customerResearchPayload(
                     customer,
                     productCatalog
-                      ? { ...state.company, liveProductCatalog: productCatalog }
-                      : state.company,
+                      ? { ...company, liveProductCatalog: productCatalog }
+                      : company,
                     evidence,
                   ),
                   referenceTemplates: templateReferences(
@@ -702,7 +711,7 @@ export class Composer {
                       customer.industry,
                       customer.name,
                       customer.country,
-                      state.company.products,
+                      company.products,
                     ].join(" "),
                   ),
                   approvalExperience: {
@@ -759,8 +768,9 @@ export class Composer {
                   evidence.limitations.join("\n\n") || undefined;
                 c.sources = sources;
                 c.drafts.push({
+                  company: structuredClone(company),
                   subject: parsed.subject,
-                  body: withSignature(parsed.body, state.company.signature),
+                  body: withSignature(parsed.body, company.signature),
                   translation:
                     parsed.zhSubject && parsed.zhBody
                       ? {
@@ -768,12 +778,12 @@ export class Composer {
                           subject: parsed.zhSubject,
                           body: withSignature(
                             parsed.zhBody,
-                            state.company.signature,
+                            company.signature,
                           ),
                           sourceSubject: parsed.subject,
                           sourceBody: withSignature(
                             parsed.body,
-                            state.company.signature,
+                            company.signature,
                           ),
                         }
                       : undefined,

@@ -33,6 +33,7 @@ import Papa from "papaparse";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  companyForSender,
   latest,
   type AppState,
   type Command,
@@ -1345,7 +1346,12 @@ function App() {
                                   latest(active)?.version
                                     ? latest(active)?.approvedCompany
                                     : undefined) ??
-                                  state.company)
+                                  latest(active)?.company ??
+                                  companyForSender(
+                                    state,
+                                    historicalSend?.from ??
+                                      (mailbox.account || state.settings.smtpUser),
+                                  ))
                             }
                             senderEmail={
                               historicalSend?.from ??

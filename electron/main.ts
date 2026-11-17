@@ -145,6 +145,14 @@ else {
       const notifiedGenerationJobs = new Set<string>();
       const composer = new Composer(store, app.getPath("userData"), modelAuth, {
         productCatalog: fetchDawnriseProductCatalog,
+        senderEmail: () => {
+          const settings = store.get().settings;
+          if (settings.mailTransport === "google-api")
+            return googleGmail?.status().email;
+          if (settings.mailTransport === "codex-gmail")
+            return codexGmail?.status().email;
+          return settings.smtpUser;
+        },
         onProgress: (progress) => {
           window?.webContents.send("generation:progress", progress);
           if (
