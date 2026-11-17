@@ -151,6 +151,7 @@ function App() {
   const [state, setState] = useState<AppState>();
   const [senderAccounts, setSenderAccounts] = useState<SenderAccount[]>([]);
   const [queueSenderId, setQueueSenderId] = useState("");
+  const [queueSenderFilter, setQueueSenderFilter] = useState("all");
   const customerColumns = useMemo(
     () => pickCustomerListColumns(state?.customers ?? []),
     [state?.customers],
@@ -364,14 +365,14 @@ function App() {
       new Map(
         (state?.customers ?? []).map((c) => [
           c.id,
-          `${c.name} ${c.email} ${c.contact} ${c.country} ${c.industry} ${c.workflow?.tags.join(" ") ?? ""} ${JSON.stringify(c.sourceRows ?? [])}`.toLowerCase(),
+          `${c.name} ${c.email} ${c.contact} ${c.country} ${c.industry} ${c.senderAccount ?? ""} ${latest(c)?.subject ?? ""} ${c.workflow?.tags.join(" ") ?? ""} ${JSON.stringify(c.sourceRows ?? [])}`.toLowerCase(),
         ]),
       ),
     [state?.customers],
   );
   useEffect(() => {
     setSelected([]);
-  }, [query, filter]);
+  }, [query, filter, queueSenderFilter]);
   if (!state)
     return (
       <div className="loading">
@@ -390,9 +391,31 @@ function App() {
             ),
           )
         : all;
+  const queueSenders = Array.from(
+    new Set(
+      [...senderAccounts.map((account) => account.email), ...base.map((c) => c.senderAccount)]
+        .filter((email): email is string => !!email)
+        .map((email) => email.trim()),
+    ),
+  ).sort((a, b) => a.localeCompare(b));
+  const queueSenderOptions = [
+    { value: "all", label: "全部发件邮箱" },
+    ...queueSenders.map((email) => ({
+      value: email.toLowerCase(),
+      label: email,
+    })),
+    ...(base.some((customer) => !customer.senderAccount)
+      ? [{ value: "unassigned", label: "未设置发件账号" }]
+      : []),
+  ];
   const rows = base.filter(
     (c) =>
       (filter === "all" || c.status === filter) &&
+      (page !== "queue" ||
+        queueSenderFilter === "all" ||
+        (queueSenderFilter === "unassigned"
+          ? !c.senderAccount
+          : c.senderAccount?.trim().toLowerCase() === queueSenderFilter)) &&
       (searchIndex.get(c.id) ?? "").includes(query.toLowerCase()),
   );
   // A remembered customer is valid only on the current page. Never render a
@@ -713,6 +736,7 @@ function App() {
                   className={`list-pane ${showDetail ? "with-detail" : ""}`}
                 >
                   <div className="list-toolbar" ref={toolbarRef}>
+                    <div className="list-toolbar-filters">
                     <div className="tabs">
                       {(page === "review"
                         ? [
@@ -729,6 +753,7 @@ function App() {
                           : [
                               ["all", "全部"],
                               ["queued", "排队中"],
+                              ["sending", "发送中"],
                               ["sent", "已发送"],
                               ["uncertain", "待核查"],
                               ["failed", "发送失败"],
@@ -747,11 +772,25 @@ function App() {
                         </button>
                       ))}
                     </div>
+                    {page === "queue" && (
+                      <label className="queue-sender-filter">
+                        <span>发件邮箱</span>
+                        <Select
+                          ariaLabel="按发件邮箱筛选"
+                          value={queueSenderFilter}
+                          onChange={setQueueSenderFilter}
+                          options={queueSenderOptions}
+                        />
+                      </label>
+                    )}
+                    </div>
                     <div className="search">
                       <Search size={15} />
                       <input
                         aria-label="搜索客户"
-                        placeholder="搜索客户…"
+                        placeholder={
+                          page === "queue" ? "搜索客户、主题或邮箱…" : "搜索客户…"
+                        }
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
                       />

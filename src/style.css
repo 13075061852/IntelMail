@@ -461,11 +461,40 @@ h1 {
   gap: 12px;
   flex-shrink: 0;
 }
+.list-toolbar-filters {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+}
 .tabs {
   display: flex;
   gap: 2px;
   align-items: center;
 }
+.queue-sender-filter {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  color: #718197;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.queue-sender-filter .select {
+  width: 190px;
+}
+.queue-sender-filter .select-trigger {
+  min-height: 32px;
+  padding: 5px 8px;
+  background: #fff;
+}
+.queue-sender-filter .select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tabs button {
   padding: 6px 9px;
   color: var(--secondary);
@@ -2675,8 +2704,15 @@ label.checkbox-label {
     padding-bottom: 8px;
     gap: 8px;
   }
+  .with-detail .list-toolbar-filters {
+    flex-wrap: wrap;
+    gap: 7px;
+  }
   .with-detail .tabs {
     gap: 1px;
+  }
+  .with-detail .queue-sender-filter .select {
+    width: 160px;
   }
   .with-detail .tabs button {
     padding: 6px 7px;
@@ -2747,6 +2783,12 @@ label.checkbox-label {
     flex-wrap: wrap;
     padding-top: 8px;
     padding-bottom: 8px;
+  }
+  .list-toolbar-filters {
+    flex-wrap: wrap;
+  }
+  .queue-sender-filter .select {
+    width: min(190px, 52vw);
   }
   .list-footer span:last-child {
     display: none;
