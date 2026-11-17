@@ -1519,6 +1519,26 @@ tr:hover .row-arrow,
   margin-left: 0;
   margin-right: 0;
 }
+.company-page > .company-page-heading {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  min-height: 68px;
+  padding-top: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas);
+  box-shadow: 0 5px 12px #16233a08;
+}
+.company-page-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.company-page .company-save-button {
+  min-width: 88px;
+  min-height: 34px;
+}
 .settings-section {
   margin-bottom: 14px;
   padding: 18px 20px;
@@ -2835,6 +2855,11 @@ label.checkbox-label {
   .form-page > .page-heading {
     padding: 20px 0 14px;
   }
+  .company-page > .company-page-heading {
+    min-height: 62px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
   .settings-section {
     padding: 16px;
   }
@@ -2976,6 +3001,15 @@ label.checkbox-label {
   }
 }
 @media (max-width: 560px) {
+  .company-page-actions {
+    gap: 8px;
+  }
+  .company-page-actions .save-state {
+    display: none;
+  }
+  .company-page .company-save-button {
+    min-width: 76px;
+  }
   .settings-page .settings-main .form-grid,
   .settings-policy-grid,
   .settings-side {

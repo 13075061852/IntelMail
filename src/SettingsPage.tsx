@@ -108,11 +108,24 @@ export function CompanyForm({
   };
   return (
     <div className="form-page company-page">
-      <div className="page-heading">
+      <div className="page-heading company-page-heading">
         <h1>公司资料</h1>
-        <span className="save-state">{dirty ? "未保存" : "已保存"}</span>
+        <div className="company-page-actions">
+          <span className="save-state" aria-live="polite">
+            {dirty ? "有未保存更改" : "已保存"}
+          </span>
+          <button
+            className="button primary company-save-button"
+            type="submit"
+            form="company-profile-form"
+            disabled={!dirty}
+          >
+            保存资料
+          </button>
+        </div>
       </div>
       <form
+        id="company-profile-form"
         ref={companyFormRef}
         onChange={updatePreview}
         onSubmit={async (e) => {
@@ -408,9 +421,6 @@ export function CompanyForm({
             </section>
           </div>
         </div>
-        <button className="button primary" disabled={!dirty}>
-          保存资料
-        </button>
       </form>
       {personalCardOpen && (
         <Dialog
