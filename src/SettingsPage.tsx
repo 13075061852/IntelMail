@@ -9,7 +9,7 @@ import {
   Pencil,
   Users,
 } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   businessCardDataUrl,
   includeBusinessCard,
@@ -41,6 +41,7 @@ export function CompanyForm({
   const { ref: companyFormRef, dirty } = useDirtyForm();
   const [accounts, setAccounts] = useState<SenderAccount[]>([]);
   const [account, setAccount] = useState("");
+  const activeAccountRef = useRef("");
   const accountReady = accounts.length === 0 || !!account;
   const profile = state.companyProfiles?.[account.toLowerCase()] ?? state.company;
   const [preview, setPreview] = useState<Company>(profile);
@@ -68,19 +69,43 @@ export function CompanyForm({
   }, [profile]);
   useEffect(() => {
     let live = true;
-    void api.getSenderAccounts().then((items) => {
-      if (!live) return;
-      setAccounts(items);
-      setAccount((current) =>
-        items.some((item) => item.email === current)
-          ? current
-          : items.find((item) => item.email === state.settings.smtpUser)?.email ||
+    const loadAccounts = () => {
+      void api.getSenderAccounts().then((items) => {
+        if (!live) return;
+        setAccounts(items);
+        const active = items.find((item) => item.active)?.email || "";
+        const previousActive = activeAccountRef.current;
+        activeAccountRef.current = active;
+        setAccount((current) => {
+          const currentExists = items.some(
+            (item) => item.email.toLowerCase() === current.toLowerCase(),
+          );
+          // Follow an actual mailbox switch, but do not steal the user's
+          // manually selected profile when an unrelated state update arrives.
+          if (
+            active &&
+            (!current || current.toLowerCase() === previousActive.toLowerCase())
+          )
+            return active;
+          if (currentExists) return current;
+          return (
+            items.find(
+              (item) =>
+                item.email.toLowerCase() ===
+                state.settings.smtpUser.toLowerCase(),
+            )?.email ||
+            active ||
             items[0]?.email ||
-            "",
-      );
-    });
+            ""
+          );
+        });
+      });
+    };
+    loadAccounts();
+    const off = api.onChange(loadAccounts);
     return () => {
       live = false;
+      off();
     };
   }, [state.settings.smtpUser]);
   const updatePreview = (event: React.FormEvent<HTMLFormElement>) => {
@@ -144,7 +169,7 @@ export function CompanyForm({
           finishFormSave(form, ok);
         }}
       >
-        <div className="settings-section">
+        <div className="settings-section" key={account}>
           {accounts.length > 0 && (
             <div className="company-profile-switcher">
               <div className="company-profile-identity">

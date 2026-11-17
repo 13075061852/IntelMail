@@ -112,6 +112,7 @@ export type SenderAccount = {
   email: string;
   transport: "smtp" | "codex-gmail" | "google-api";
   label: string;
+  active?: boolean;
 };
 export type MailAccount = {
   id: string;

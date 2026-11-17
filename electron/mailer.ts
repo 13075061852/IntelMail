@@ -62,6 +62,7 @@ export class Mailer {
   senderAccounts(): SenderAccount[] {
     const state = this.store.get();
     const senders: SenderAccount[] = [];
+    const active = this.activeSenderEmail();
     for (const account of savedMailAccounts(state.settings)) {
       if (account.smtpUser && account.smtpPasswordSet)
         senders.push({
@@ -69,6 +70,7 @@ export class Mailer {
           email: account.smtpUser,
           transport: "smtp",
           label: `${account.smtpUser} · ${account.smtpHost}`,
+          active: account.smtpUser.toLowerCase() === active?.toLowerCase(),
         });
     }
     for (const email of this.googleGmail?.senderAccounts() ?? [])
@@ -77,6 +79,7 @@ export class Mailer {
         email,
         transport: "google-api",
         label: `${email} · Google Gmail`,
+        active: email.toLowerCase() === active?.toLowerCase(),
       });
     const codex = this.codexGmail?.status();
     if (codex?.connected && codex.email)
@@ -85,8 +88,17 @@ export class Mailer {
         email: codex.email,
         transport: "codex-gmail",
         label: `${codex.email} · Codex Gmail`,
+        active: codex.email.toLowerCase() === active?.toLowerCase(),
       });
     return senders;
+  }
+  private activeSenderEmail() {
+    const settings = this.store.get().settings;
+    if (settings.mailTransport === "google-api")
+      return this.googleGmail?.status().email;
+    if (settings.mailTransport === "codex-gmail")
+      return this.codexGmail?.status().email;
+    return settings.smtpUser;
   }
   private sender(id?: string, email?: string) {
     const normalized = email?.toLowerCase();
