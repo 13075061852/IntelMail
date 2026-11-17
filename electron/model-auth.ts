@@ -1,4 +1,5 @@
 import type { AuthPrompt, AuthEvent } from "@earendil-works/pi-ai";
+import { Agent, ProxyAgent, setGlobalDispatcher } from "undici";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { SecretStorage } from "./auth-vault.js";
 import type { AppState } from "../shared/domain.js";
@@ -7,6 +8,10 @@ export interface ModelAuthStorage extends SecretStorage {
 }
 import type { Settings } from "../shared/domain.js";
 import { AuthVault } from "./auth-vault.js";
+import {
+  parseSystemProxy,
+  type SystemProxyResolver,
+} from "./mail-network.js";
 import {
   flowActive,
   type AuthAction,
@@ -27,19 +32,52 @@ export class ModelAuthService {
   };
   private urls = new Set<string>();
   private using = false;
+  private proxyRoute?: string;
   constructor(
     private store: ModelAuthStorage,
     private notify: (flow: LoginFlow) => void,
     private openBrowser: (url: string) => Promise<void>,
+    private resolveProxy: SystemProxyResolver = async () => "DIRECT",
   ) {
     this.vault = new AuthVault(store);
   }
   private publish() {
     if (this.flow) this.notify(structuredClone(this.flow));
   }
+  private async configureNetworkProxy() {
+    let route;
+    try {
+      route = parseSystemProxy(
+        await this.resolveProxy("https://api.openai.com/"),
+      );
+    } catch (error) {
+      throw new Error(
+        `无法读取系统代理，模型登录未开始：${error instanceof Error ? error.message : "未知错误"}`,
+      );
+    }
+    const nextRoute = route.proxyUrl || "DIRECT";
+    if (this.proxyRoute === nextRoute) return;
+    if (route.kind === "socks4" || route.kind === "socks5")
+      throw new Error("模型登录仅支持 HTTP/HTTPS 系统代理，请在代理软件中启用 HTTP 端口");
+    setGlobalDispatcher(
+      route.proxyUrl ? new ProxyAgent(route.proxyUrl) : new Agent(),
+    );
+    if (route.proxyUrl) {
+      process.env.HTTP_PROXY = route.proxyUrl;
+      process.env.HTTPS_PROXY = route.proxyUrl;
+      process.env.ALL_PROXY = route.proxyUrl;
+      process.env.NO_PROXY = "localhost,127.0.0.1,::1";
+    } else {
+      delete process.env.HTTP_PROXY;
+      delete process.env.HTTPS_PROXY;
+      delete process.env.ALL_PROXY;
+    }
+    this.proxyRoute = nextRoute;
+  }
   async runtime() {
     if (!this.runtimePromise)
       this.runtimePromise = (async () => {
+        await this.configureNetworkProxy();
         const { ModelRuntime } =
           await import("@earendil-works/pi-coding-agent");
         const runtime = await ModelRuntime.create({

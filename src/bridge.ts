@@ -7,6 +7,7 @@ import {
 } from "../shared/domain";
 import { emptyMailbox } from "../shared/gmail";
 import { submittedToday } from "../shared/mail-queue";
+import { savedMailAccounts } from "../shared/mail-accounts";
 import type { AuthSnapshot } from "../shared/auth";
 declare global {
   interface Window {
@@ -109,6 +110,15 @@ const browser: Bridge = {
     products: [],
     items: [],
   }),
+  getSenderAccounts: async () =>
+    savedMailAccounts(load().settings)
+      .filter((account) => account.smtpUser && account.smtpPasswordSet)
+      .map((account) => ({
+        id: `smtp:${account.id}`,
+        email: account.smtpUser,
+        transport: "smtp" as const,
+        label: `${account.smtpUser} · ${account.smtpHost}`,
+      })),
   getMailQueue: async () => {
     const state = load();
     return {

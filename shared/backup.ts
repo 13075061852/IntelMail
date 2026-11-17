@@ -16,6 +16,10 @@ const companySchema = z.object({
   language: z.string().max(100).default("English"),
   attachBusinessCard: z.boolean().optional(),
   attachPersonalCard: z.boolean().optional(),
+  personalName: z.string().max(100).optional(),
+  personalTitle: z.string().max(160).optional(),
+  personalEmail: z.string().email().or(z.literal("")).optional(),
+  personalWebsite: z.string().max(200).optional(),
   personalCardImage: z
     .string()
     .max(2_000_000)
@@ -111,6 +115,7 @@ const schema = z.object({
   data: z.object({
     emailTemplates: z.array(emailTemplateSchema).max(100).default([]),
     company: z.unknown(),
+    companyProfiles: z.record(z.string().email(), companySchema).optional(),
     customers: z.array(customer).max(100000),
     audit: z.array(
       z.object({
@@ -184,6 +189,7 @@ export function exportBusiness(state: AppState) {
   const {
     customers,
     company,
+    companyProfiles,
     audit,
     mailDrafts,
     sendRecords,
@@ -198,6 +204,7 @@ export function exportBusiness(state: AppState) {
       emailTemplates: state.emailTemplates ?? [],
       customers,
       company,
+      companyProfiles,
       audit,
       mailDrafts,
       sendRecords,
@@ -216,7 +223,14 @@ export function parseBusiness(value: unknown) {
     parsed.data.customers.length
   )
     throw new Error("备份包含重复客户 ID");
-  return { ...parsed, data: { ...parsed.data, company } };
+  return {
+    ...parsed,
+    data: {
+      ...parsed.data,
+      company,
+      companyProfiles: parsed.data.companyProfiles,
+    },
+  };
 }
 export function restoreBusiness(current: AppState, input: unknown): AppState {
   const backup = parseBusiness(input);

@@ -97,13 +97,22 @@ export const commandSchema = z.discriminatedUnion("type", [
     subject: z.string().trim().min(1).max(300),
     body: text.min(1),
   }),
-  z.object({ type: z.literal("approve"), ids }),
-  z.object({ type: z.literal("queue"), ids }),
+  z.object({
+    type: z.literal("approve"),
+    ids,
+    senderAccountId: z.string().min(1).max(1000).optional(),
+  }),
+  z.object({
+    type: z.literal("queue"),
+    ids,
+    senderAccountId: z.string().min(1).max(1000).optional(),
+  }),
   z.object({ type: z.literal("cancel"), ids }),
   z.object({ type: z.literal("block"), ids }),
   z.object({ type: z.literal("reject"), ids, feedback: text.trim().min(1) }),
   z.object({
     type: z.literal("company"),
+    account: z.string().email().max(320).optional(),
     company: z.object({
       name: z.string().trim().min(1).max(200),
       website: z.string().url().or(z.literal("")),
@@ -116,6 +125,10 @@ export const commandSchema = z.discriminatedUnion("type", [
       language: z.string().max(100),
       attachBusinessCard: z.boolean().optional(),
       attachPersonalCard: z.boolean().optional(),
+      personalName: z.string().trim().max(100).optional(),
+      personalTitle: z.string().trim().max(160).optional(),
+      personalEmail: z.string().trim().email().or(z.literal("")).optional(),
+      personalWebsite: z.string().trim().max(200).optional(),
       personalCardImage: z
         .string()
         .max(2_000_000)

@@ -200,9 +200,15 @@ export function GmailConnect({
             ? "QQ 邮箱"
             : "Codex Gmail";
   const googleAccounts = isGoogle ? (status.googleAccounts ?? []) : [];
-  const notice = (message || status.error || loadError) && (
-    <div className="mail-test-status" role="status">
-      {message || status.error || loadError}
+  const noticeText = message || status.error || loadError;
+  const notice = noticeText && (
+    <div
+      className={`mail-test-status ${
+        status.error || loadError ? "error" : ""
+      }`.trim()}
+      role={status.error || loadError ? "alert" : "status"}
+    >
+      {noticeText}
     </div>
   );
   const confirmDialog = confirm && (
@@ -496,7 +502,9 @@ export function GmailConnect({
       </section>
     );
   return (
-    <section className="settings-section gmail-connect">
+    <section
+      className={`settings-section gmail-connect ${connected ? "" : "is-disconnected"}`.trim()}
+    >
       <div className="section-title">
         <Mail size={18} />
         <h2>
@@ -512,10 +520,22 @@ export function GmailConnect({
           {connected ? `已连接 · ${providerName}` : "未连接"}
         </span>
       </div>
+      {!connected && (
+        <div className="gmail-connect-intro">
+          <span className="gmail-connect-icon" aria-hidden="true">
+            <MailOpen size={20} />
+          </span>
+          <div>
+            <strong>连接后开始管理邮件</strong>
+            <p>同步收件箱、查看往来记录，并使用此账号发送开发信。</p>
+          </div>
+        </div>
+      )}
       {status.email && (!provider || connected) && (
         <p className="gmail-account">
           <Mail size={14} aria-hidden="true" />
           <span>{status.email}</span>
+          {!connected && <small>待连接</small>}
         </p>
       )}
       {isGoogle ? googleCards : null}

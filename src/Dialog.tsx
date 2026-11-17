@@ -28,18 +28,6 @@ export function Dialog({
     token = useRef(Symbol()),
     dirty = useRef(false);
   const dismiss = () => {
-    if (
-      ref.current?.querySelector(
-        'button:disabled[type="submit"],button.primary:disabled',
-      )
-    )
-      return;
-    if (
-      protectChanges &&
-      dirty.current &&
-      !window.confirm("放弃未保存的修改？")
-    )
-      return;
     close();
   };
   closeRef.current = dismiss;
@@ -108,7 +96,7 @@ export function Dialog({
             type="button"
             className="icon-button"
             aria-label="关闭弹窗"
-            onClick={() => closeRef.current()}
+            onClick={close}
           >
             <X size={18} />
           </button>

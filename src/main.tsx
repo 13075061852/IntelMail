@@ -38,6 +38,7 @@ import {
   type Command,
   type Customer,
   type CustomerInput,
+  type SenderAccount,
 } from "../shared/domain";
 import { draftDurationLabel, draftTimeLabel } from "../shared/draft-timing";
 import { displayError } from "../shared/error-text";
@@ -148,6 +149,8 @@ function App() {
   const mailbox = useMailbox();
   const mailboxUnread = mailbox.messages.filter((mail) => mail.unread).length;
   const [state, setState] = useState<AppState>();
+  const [senderAccounts, setSenderAccounts] = useState<SenderAccount[]>([]);
+  const [queueSenderId, setQueueSenderId] = useState("");
   const customerColumns = useMemo(
     () => pickCustomerListColumns(state?.customers ?? []),
     [state?.customers],
@@ -161,7 +164,13 @@ function App() {
     () => localStorage.getItem("intelmail.customerFocus") ?? undefined,
   );
   const [modal, setModal] = useState<
-    "import" | "import-file" | "lead-discovery" | "reject" | "send" | null
+    | "import"
+    | "import-file"
+    | "lead-discovery"
+    | "reject"
+    | "approve"
+    | "send"
+    | null
   >(null);
   const [toast, setToast] = useState("");
   const [operationError, setOperationError] = useState("");
@@ -299,8 +308,13 @@ function App() {
     return run(() => api.command(c), message);
   }
   /** Approval also parks the mail in the send center when it can be sent. */
-  async function approve(ids: string[]) {
-    if (!(await run(() => api.command({ type: "approve", ids })))) return;
+  async function approve(ids: string[], senderAccountId: string) {
+    if (
+      !(await run(() =>
+        api.command({ type: "approve", ids, senderAccountId }),
+      ))
+    )
+      return false;
     const next = await api.getState();
     const queued = next.customers.filter(
       (c) => ids.includes(c.id) && c.status === "queued",
@@ -312,7 +326,28 @@ function App() {
           ? `已批准 ${ids.length} 封，${queued} 封已进入发送中心`
           : "已批准；配置发件邮箱后才能在发送中心排队",
     );
+    return true;
   }
+  useEffect(() => {
+    let live = true;
+    void api
+      .getSenderAccounts()
+      .then((accounts) => {
+        if (!live) return;
+        setSenderAccounts(accounts);
+        setQueueSenderId((current) =>
+          accounts.some((account) => account.id === current)
+            ? current
+            : accounts[0]?.id || "",
+        );
+      })
+      .catch(() => {
+        if (live) setSenderAccounts([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [state?.settings, mailbox.account]);
   const generate = (ids: string[]) => {
     setGenerating(true);
     void api
@@ -345,22 +380,14 @@ function App() {
     );
   const all = state.customers;
   const reviewCount = all.filter((c) => c.status === "review").length;
-  const senderAccount =
-    state.settings.mailTransport === "codex-gmail" ||
-    state.settings.mailTransport === "google-api"
-      ? mailbox.account || ""
-      : state.settings.smtpUser || "";
   const base =
     page === "review"
       ? all.filter((c) => ["review", "approved"].includes(c.status))
       : page === "queue"
-        ? all.filter(
-            (c) =>
-              ["queued", "sending", "sent", "failed", "uncertain"].includes(
-                c.status,
-              ) &&
-              !!senderAccount &&
-              c.senderAccount === senderAccount,
+        ? all.filter((c) =>
+            ["queued", "sending", "sent", "failed", "uncertain"].includes(
+              c.status,
+            ),
           )
         : all;
   const rows = base.filter(
@@ -767,7 +794,12 @@ function App() {
                             />
                           </th>
                           <th>客户</th>
-                          {page === "queue" && <th>邮件主题</th>}
+                          {page === "queue" && (
+                            <>
+                              <th>邮件主题</th>
+                              <th className="meta-col">发件账号</th>
+                            </>
+                          )}
                           {listColumns.map((column) => (
                             <th
                               className="meta-col"
@@ -839,11 +871,18 @@ function App() {
                               </div>
                             </td>
                             {page === "queue" && (
-                              <td className="meta-cell queue-subject-cell">
-                                <span title={latest(c)?.subject ?? ""}>
-                                  {latest(c)?.subject ?? ""}
-                                </span>
-                              </td>
+                              <>
+                                <td className="meta-cell queue-subject-cell">
+                                  <span title={latest(c)?.subject ?? ""}>
+                                    {latest(c)?.subject ?? ""}
+                                  </span>
+                                </td>
+                                <td className="meta-cell">
+                                  <span title={c.senderAccount || "未设置"}>
+                                    {c.senderAccount || "未设置"}
+                                  </span>
+                                </td>
+                              </>
                             )}
                             {listColumns.map((column) => (
                               <td className="meta-cell" key={column.label}>
@@ -964,7 +1003,7 @@ function App() {
                             {approveIds.length > 0 && (
                               <button
                                 disabled={busy}
-                                onClick={() => void approve(approveIds)}
+                                onClick={() => setModal("approve")}
                               >
                                 <CheckCheck size={15} />
                                 批准 {approveIds.length}
@@ -1407,7 +1446,10 @@ function App() {
                                       active.blocked ||
                                       active.status === "failed"
                                     }
-                                    onClick={() => void approve([active.id])}
+                                    onClick={() => {
+                                      setSelected([active.id]);
+                                      setModal("approve");
+                                    }}
                                   >
                                     <Check size={16} />
                                     批准
@@ -1467,8 +1509,11 @@ function App() {
             <CompanyForm
               key={String(state.demo)}
               state={state}
-              save={(company) =>
-                command({ type: "company", company }, "公司资料已保存")
+              save={(company, account) =>
+                command(
+                  { type: "company", company, ...(account ? { account } : {}) },
+                  "公司资料已保存",
+                )
               }
             />
           ) : page === "settings" ? (
@@ -1544,7 +1589,9 @@ function App() {
                   ? "客户开发"
                   : modal === "reject"
                     ? "驳回重写"
-                    : "确认发送"
+                    : modal === "approve"
+                      ? "批准并选择发件账号"
+                      : "确认发送"
           }
           close={() => setModal(null)}
         >
@@ -1640,12 +1687,31 @@ function App() {
           ) : (
             <div>
               <p className="confirm-copy">
-                {sendIds.length} 封邮件加入发送队列
+                {modal === "approve" ? approveIds.length : sendIds.length} 封邮件
+                {modal === "approve" ? "批准后进入发送队列" : "加入发送队列"}
               </p>
-              <div className="send-summary">
-                <Mail size={17} />
-                {state.settings.smtpUser || "尚未配置发件邮箱"}
-              </div>
+              {senderAccounts.length ? (
+                <label className="send-account-select">
+                  发件账号
+                  <Select
+                    ariaLabel="队列发件账号"
+                    value={queueSenderId}
+                    disabled={busy}
+                    onChange={setQueueSenderId}
+                    options={senderAccounts.map((account) => ({
+                      value: account.id,
+                      label: account.label,
+                    }))}
+                  />
+                </label>
+              ) : (
+                <p className="warning" role="alert">
+                  没有可发送的已保存账号，请先在设置中完成邮箱配置。
+                </p>
+              )}
+              <p className="muted">
+                账号会随每封邮件保存；即使随后切换收件箱，定时发送仍会使用这里选择的账号。
+              </p>
               <p className="muted">
                 {state.queuePaused
                   ? "队列已暂停，需在发送中心恢复。"
@@ -1657,17 +1723,29 @@ function App() {
                 </button>
                 <button
                   className="button primary"
-                  disabled={busy || !sendIds.length}
-                  onClick={() =>
-                    command({ type: "queue", ids: sendIds }, "已加入队列").then(
-                      (ok) => {
-                        if (ok) setModal(null);
-                      },
-                    )
+                  disabled={
+                    busy ||
+                    !queueSenderId ||
+                    !(modal === "approve" ? approveIds.length : sendIds.length)
                   }
+                  onClick={() => {
+                    const ids = modal === "approve" ? approveIds : sendIds;
+                    if (modal === "approve") {
+                      void approve(ids, queueSenderId).then((ok) => {
+                        if (ok) setModal(null);
+                      });
+                      return;
+                    }
+                    void command(
+                      { type: "queue", ids, senderAccountId: queueSenderId },
+                      "已加入队列",
+                    ).then((ok) => {
+                      if (ok) setModal(null);
+                    });
+                  }}
                 >
-                  <Send size={15} />
-                  确认加入
+                  {modal === "approve" ? <Check size={15} /> : <Send size={15} />}
+                  {modal === "approve" ? "批准并排队" : "确认加入"}
                 </button>
               </div>
             </div>

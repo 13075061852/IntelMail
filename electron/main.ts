@@ -38,7 +38,7 @@ import { SenderIcons } from "./sender-icons.js";
 import { fetchDawnriseProductCatalog } from "./product-catalog.js";
 import { discoverLeads } from "./lead-discovery.js";
 import { LeadJobService } from "./lead-jobs.js";
-import { applyCommand } from "../shared/domain.js";
+import { applyCommand, companyForSender } from "../shared/domain.js";
 import type { InboxMessage } from "../shared/gmail.js";
 import {
   commandSchema,
@@ -99,10 +99,15 @@ else {
       senderIcons = new SenderIcons(
         join(app.getPath("userData"), "sender-icons"),
       );
+      const resolveSystemProxy = async (url: string) => {
+        await electronSession.defaultSession.forceReloadProxyConfig();
+        return electronSession.defaultSession.resolveProxy(url);
+      };
       modelAuth = new ModelAuthService(
         store,
         (flow) => window?.webContents.send("auth", flow),
         (url) => shell.openExternal(url),
+        resolveSystemProxy,
       );
       const balances = new ProviderBalanceService(
         modelAuth.vault,
@@ -151,10 +156,6 @@ else {
           }
         },
       });
-      const resolveSystemProxy = async (url: string) => {
-        await electronSession.defaultSession.forceReloadProxyConfig();
-        return electronSession.defaultSession.resolveProxy(url);
-      };
       googleGmail = new GoogleGmailService(store, () => {
         void mailbox?.refresh();
         window?.webContents.send("changed");
@@ -328,8 +329,14 @@ else {
           ),
       );
       mailer.start();
-      mailDrafts = new MailDrafts(store, mailboxSource, (id) =>
-        mailbox.peek(id),
+      mailDrafts = new MailDrafts(
+        store,
+        mailboxSource,
+        (id) => mailbox.peek(id),
+        (account) =>
+          mailer
+            .senderAccounts()
+            .some((sender) => sender.email.toLowerCase() === account.toLowerCase()),
       );
       electronSession.defaultSession.setPermissionRequestHandler(
         (_wc, _permission, callback) => callback(false),
@@ -408,6 +415,7 @@ else {
       );
       handle("state", () => store.get());
       handle("mail:queue", () => mailer.status());
+      handle("mail:senders", () => mailer.senderAccounts());
       handle("company:product-catalog", () => fetchDawnriseProductCatalog());
       const leadSearchContext = async (): Promise<
         import("./lead-search.js").LeadSearchContext
@@ -480,18 +488,6 @@ else {
         const c = commandSchema.parse(data);
         if ((c.type === "demo" || c.type === "clearDemo") && hasSendingMail())
           throw new Error("正在发送邮件，请稍后切换工作区");
-        if (
-          c.type === "queue" &&
-          store.get().settings.mailTransport === "codex-gmail" &&
-          !codexGmail.status().connected
-        )
-          throw new Error("请先连接 Gmail");
-        if (
-          c.type === "queue" &&
-          store.get().settings.mailTransport === "google-api" &&
-          !googleGmail.status().connected
-        )
-          throw new Error("请先连接 Google 邮箱");
         if (c.type === "settings") {
           if (
             c.settings.mailTransport === "codex-gmail" &&
@@ -520,19 +516,35 @@ else {
             throw new Error("正在发送邮件，请稍后修改邮箱账户");
         }
         const before = store.get();
-        const next = applyCommand(before, c);
-        // Approval can queue a mail, and every queued mail belongs to the
-        // sending identity that approved it.
+        let command = c;
+        let selectedSender: ReturnType<Mailer["senderAccounts"]>[number] | undefined;
         if (c.type === "queue" || c.type === "approve") {
-          const sender =
-            next.settings.mailTransport === "codex-gmail"
-              ? codexGmail.status().email
-              : next.settings.mailTransport === "google-api"
-                ? googleGmail.status().email
-                : next.settings.smtpUser;
+          const saved = mailer.senderAccounts();
+          selectedSender = c.senderAccountId
+            ? saved.find((account) => account.id === c.senderAccountId)
+            : saved[0];
+          if (!selectedSender)
+            throw new Error("请选择一个已保存且可发送的邮箱账号");
+          command = { ...c, senderAccountId: selectedSender.id };
+        }
+        // Approval snapshots the company identity of the selected sender.
+        // Keep the page's currently edited profile unchanged afterwards.
+        const commandState =
+          c.type === "approve" && selectedSender
+            ? { ...before, company: companyForSender(before, selectedSender.email) }
+            : before;
+        const next = applyCommand(commandState, command);
+        if (commandState !== before) next.company = before.company;
+        // The selected saved sender is retained per mail. The scheduler uses
+        // this value rather than the inbox account currently open on screen.
+        if ((c.type === "queue" || c.type === "approve") && selectedSender) {
+          const sender = selectedSender;
+          if (!sender) throw new Error("所选发件账号已不可用，请重新选择");
           for (const customer of next.customers)
-            if (c.ids.includes(customer.id) && customer.status === "queued")
-              customer.senderAccount = sender;
+            if (c.ids.includes(customer.id) && customer.status === "queued") {
+              customer.senderAccount = sender.email;
+              customer.senderAccountId = sender.id;
+            }
         }
         if (c.type === "settings") {
           if (

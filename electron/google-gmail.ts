@@ -748,15 +748,23 @@ export class GoogleGmailService {
     for (const id of ids) await this.setUnread(id, unread);
     return { ids, unread };
   }
-  /** Send through the active mailbox, using the Gmail API message endpoint. */
-  async send(mail: GmailMail) {
-    const account = this.active();
-    if (!account) throw new Error("请先连接 Google 邮箱");
-    if (normalizeGoogleEmail(mail.from) !== account.email || !this.connected)
-      throw new GmailFailure(
-        `发件账号与当前 Google 账号不一致（${account.email}），请先在设置中切换`,
-        401,
-      );
+  /** Accounts with locally encrypted OAuth tokens, including non-active inboxes. */
+  senderAccounts() {
+    this.loadSaved();
+    return [...this.accounts.keys()];
+  }
+  async verifyAccount(email: string) {
+    const account = this.ensureAccount(email);
+    if (!account) throw new GmailFailure("此 Google 邮箱的登录信息已失效，请重新连接", 401);
+    const profile = await account.gmail.users.getProfile({ userId: "me" });
+    if (normalizeGoogleEmail(profile.data.emailAddress ?? "") !== account.email)
+      throw new GmailFailure("Google 邮箱身份已变化，请重新连接", 401);
+    return true;
+  }
+  async sendFrom(email: string, mail: GmailMail) {
+    const account = this.ensureAccount(email);
+    if (!account || normalizeGoogleEmail(mail.from) !== normalizeGoogleEmail(email))
+      throw new GmailFailure("此 Google 邮箱的登录信息已失效，请重新连接", 401);
     const raw = await encodeGmailMessage(mail);
     const result = await account.gmail.users.messages.send({
       userId: "me",
@@ -770,6 +778,18 @@ export class GoogleGmailService {
       id: result.data.id,
       threadId: result.data.threadId ?? undefined,
     };
+  }
+  /** Send through the active mailbox, using the Gmail API message endpoint. */
+  async send(mail: GmailMail) {
+    const account = this.active();
+    if (!account || !this.connected)
+      throw new Error("请先连接 Google 邮箱");
+    if (normalizeGoogleEmail(mail.from) !== account.email)
+      throw new GmailFailure(
+        `发件账号与当前 Google 账号不一致（${account.email}），请先在设置中切换`,
+        401,
+      );
+    return this.sendFrom(account.email, mail);
   }
   /** Sign out one mailbox; without an address the active mailbox is dropped. */
   async disconnect(email?: string) {

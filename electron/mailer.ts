@@ -5,7 +5,7 @@ import {
   type SystemProxyResolver,
 } from "./mail-network.js";
 import { suppressed } from "../shared/workspace.js";
-import { latest, log } from "../shared/domain.js";
+import { companyForSender, latest, log } from "../shared/domain.js";
 import type { Store } from "./store.js";
 import { GmailFailure, type GmailMail } from "./mail-types.js";
 import type { CodexGmailService } from "./codex-gmail.js";
@@ -21,11 +21,13 @@ import {
 import { includeBusinessCard } from "../shared/business-card.js";
 import {
   PERSONAL_CARD_CID,
-  PERSONAL_CARD_TEXT,
   personalCardImage,
+  personalCardText,
 } from "../shared/personal-card.js";
 import type { MailDraft } from "../shared/outgoing.js";
 import { submittedToday, type MailQueueStatus } from "../shared/mail-queue.js";
+import { savedMailAccounts } from "../shared/mail-accounts.js";
+import type { SenderAccount, Settings } from "../shared/domain.js";
 export class Mailer {
   private running = false;
   private nextAt = 0;
@@ -56,26 +58,67 @@ export class Mailer {
   stop() {
     clearInterval(this.timer);
   }
+  /** Saved accounts that can send without changing the inbox's active identity. */
+  senderAccounts(): SenderAccount[] {
+    const state = this.store.get();
+    const senders: SenderAccount[] = [];
+    for (const account of savedMailAccounts(state.settings)) {
+      if (account.smtpUser && account.smtpPasswordSet)
+        senders.push({
+          id: `smtp:${account.id}`,
+          email: account.smtpUser,
+          transport: "smtp",
+          label: `${account.smtpUser} · ${account.smtpHost}`,
+        });
+    }
+    for (const email of this.googleGmail?.senderAccounts() ?? [])
+      senders.push({
+        id: `google:${email.toLowerCase()}`,
+        email,
+        transport: "google-api",
+        label: `${email} · Google Gmail`,
+      });
+    const codex = this.codexGmail?.status();
+    if (codex?.connected && codex.email)
+      senders.push({
+        id: `codex:${codex.email.toLowerCase()}`,
+        email: codex.email,
+        transport: "codex-gmail",
+        label: `${codex.email} · Codex Gmail`,
+      });
+    return senders;
+  }
+  private sender(id?: string, email?: string) {
+    const normalized = email?.toLowerCase();
+    const senders = this.senderAccounts();
+    if (!id && !normalized) {
+      const settings = this.store.get().settings;
+      const activeEmail =
+        settings.mailTransport === "google-api"
+          ? this.googleGmail?.status().email
+          : settings.mailTransport === "codex-gmail"
+            ? this.codexGmail?.status().email
+            : settings.smtpUser;
+      return (
+        senders.find(
+          (sender) => sender.email.toLowerCase() === activeEmail?.toLowerCase(),
+        ) ?? senders[0]
+      );
+    }
+    return senders.find(
+      (sender) =>
+        (id && sender.id === id) ||
+        (!id && normalized && sender.email.toLowerCase() === normalized),
+    );
+  }
   /** Live counters for 发送中心; read-only, never changes queue behaviour. */
   status(): MailQueueStatus {
     const state = this.store.get();
-    const activeSender =
-      state.settings.mailTransport === "codex-gmail"
-        ? this.codexGmail?.status().email
-        : state.settings.mailTransport === "google-api"
-          ? this.googleGmail?.status().email
-          : state.settings.smtpUser;
-    // The send-center list is scoped to the active sending account. Keep its
-    // counter scoped the same way so another account's retained queue never
-    // appears as a phantom queued message.
-    const queued = activeSender
-      ? state.customers.filter(
-          (customer) =>
-            customer.status === "queued" &&
-            customer.senderAccount?.toLowerCase() ===
-              activeSender.toLowerCase(),
-        ).length
-      : 0;
+    // Queues now retain their selected sender, so all scheduled accounts are
+    // counted rather than only whichever inbox happens to be open.
+    const queued = state.customers.filter(
+      (customer) => customer.status === "queued",
+    ).length;
     const nextAt =
       this.running || queued === 0
         ? 0
@@ -148,6 +191,7 @@ export class Mailer {
   private async transport(
     s = this.store.get().settings,
     mode: "send" | "test" = "send",
+    smtpPassword?: string,
   ) {
     if (s.mailTransport === "google-api") {
       const google = this.googleGmail;
@@ -186,10 +230,34 @@ export class Mailer {
         route,
       };
     }
-    const pass = this.store.secret("smtp");
+    const pass = smtpPassword ?? this.store.secret("smtp");
     if (!s.smtpHost || !s.smtpUser || !pass)
       throw new Error("请先配置发件邮箱");
-    const route = await resolveMailRoute(s, this.resolveProxy);
+    let route = await resolveMailRoute(s, this.resolveProxy);
+
+    // Some local HTTP proxy listeners acknowledge CONNECT yet immediately reset
+    // SMTPS traffic. Check the unauthenticated TLS session first so a Zoho
+    // account does not fail only after a queued message is submitted.
+    if (route.kind !== "direct") {
+      const probe = createMailTransport(s, route, undefined, "test");
+      try {
+        await probe.verify();
+      } catch {
+        const directRoute = {
+          kind: "direct" as const,
+          label: `${route.label}（SMTP TLS 不可用，已改用直连）`,
+        };
+        const directProbe = createMailTransport(s, directRoute, undefined, "test");
+        try {
+          await directProbe.verify();
+          route = directRoute;
+        } finally {
+          directProbe.close();
+        }
+      } finally {
+        probe.close();
+      }
+    }
     return {
       transport: createMailTransport(
         s,
@@ -200,6 +268,56 @@ export class Mailer {
       route,
       from: s.smtpUser,
     };
+  }
+  private async transportFor(sender: SenderAccount, mode: "send" | "test" = "send") {
+    const state = this.store.get();
+    if (sender.transport === "smtp") {
+      const accountId = sender.id.slice("smtp:".length);
+      const account = savedMailAccounts(state.settings).find(
+        (item) => item.id === accountId,
+      );
+      const password = account && this.store.secret(`mail-account:${account.id}`);
+      if (!account || !password) throw new Error("该发件账号已被删除或缺少授权码");
+      const settings: Settings = {
+        ...state.settings,
+        ...account,
+        mailTransport: "smtp",
+      };
+      return this.transport(settings, mode, password);
+    }
+    if (sender.transport === "google-api") {
+      const google = this.googleGmail;
+      if (!google || !google.senderAccounts().some((email) => email.toLowerCase() === sender.email.toLowerCase()))
+        throw new Error("请先重新连接此 Google 邮箱");
+      return {
+        transport: {
+          verify: () => google.verifyAccount(sender.email),
+          sendMail: (mail: GmailMail) => google.sendFrom(sender.email, mail),
+          close: () => {},
+        },
+        from: sender.email,
+        route: { kind: "direct" as const, label: "Google Gmail API" },
+      };
+    }
+    if (sender.transport === "codex-gmail") {
+      const gmail = this.codexGmail;
+      const status = gmail?.status();
+      if (!gmail || !status?.connected || status.email?.toLowerCase() !== sender.email.toLowerCase())
+        throw new Error("请先重新连接此 Codex Gmail 邮箱");
+      return {
+        transport: {
+          verify: () => gmail.verify(),
+          sendMail: (mail: GmailMail) => gmail.send(mail),
+          close: () => {},
+        },
+        from: sender.email,
+        route: { kind: "direct" as const, label: "Codex Gmail" },
+      };
+    }
+    return this.transport(
+      { ...state.settings, mailTransport: sender.transport },
+      mode,
+    );
   }
   async test() {
     if (this.testing) throw new Error("已有邮箱连接测试正在进行，请等待结果");
@@ -233,38 +351,13 @@ export class Mailer {
         `请遵守发信间隔，${Math.ceil((this.nextAt - Date.now()) / 1000)} 秒后再确认发送`,
       );
     const initial = this.store.get();
-    const gmail = this.codexGmail;
-    const codexIdentity = gmail?.status();
-    const googleIdentity =
-      initial.settings.mailTransport === "google-api"
-        ? this.googleGmail?.status()
-        : undefined;
-    const useCodex =
-      !googleIdentity &&
-      !!codexIdentity?.connected &&
-      !!codexIdentity.email &&
-      (initial.settings.mailTransport === "codex-gmail" ||
-        !initial.settings.smtpUser);
-    const identity = useCodex
-      ? codexIdentity
-      : googleIdentity
-        ? {
-            connected: googleIdentity.connected && !!googleIdentity.email,
-            email: googleIdentity.email,
-            connectionRevision: googleIdentity.connectionRevision,
-          }
-        : {
-            connected:
-              !!initial.settings.smtpUser && !!this.store.secret("smtp"),
-            email: initial.settings.smtpUser,
-            connectionRevision: undefined,
-          };
-    if (!identity?.connected || !identity.email)
-      throw new Error("请先连接邮箱");
     if (initial.demo) throw new Error("请退出示例工作区后再发送真实邮件");
-    const draft = initial.mailDrafts?.find(
-      (d) => d.id === id && d.account === identity.email,
-    );
+    const draft = initial.mailDrafts?.find((d) => d.id === id);
+    const sender = draft && this.sender(undefined, draft.account);
+    if (!sender) throw new Error("此草稿的发件账号未保存或已断开，请重新选择账号后保存");
+    const useCodex = sender.transport === "codex-gmail";
+    if (!draft || draft.account.toLowerCase() !== sender.email.toLowerCase())
+      throw new Error("草稿的发件账号无效，请重新选择账号后保存");
     if (
       !draft ||
       draft.version !== version ||
@@ -290,29 +383,22 @@ export class Mailer {
       const resolved = useCodex
         ? {
             transport: {
-              verify: () => gmail!.verify(),
-              sendMail: (mail: GmailMail) => gmail!.send(mail),
+              verify: () => this.codexGmail!.verify(),
+              sendMail: (mail: GmailMail) => this.codexGmail!.send(mail),
               close: () => {},
             },
           }
-        : await this.transport(initial.settings, "send");
+        : await this.transportFor(sender, "send");
       transport = resolved.transport;
       await transport.verify();
       const current = this.store.get(),
-        row = current.mailDrafts?.find((d) => d.id === id);
-      const status = useCodex
-        ? gmail?.status()
-        : googleIdentity
-          ? this.googleGmail?.status()
-          : identity;
+        row = current.mailDrafts?.find((d) => d.id === id),
+        currentSender = this.sender(sender.id);
       if (
         current.demo ||
         suppressed(current, draft.to) ||
-        JSON.stringify(current.settings) !== JSON.stringify(initial.settings) ||
-        !status?.connected ||
-        status.email !== draft.account ||
-        ((useCodex || !!googleIdentity) &&
-          status.connectionRevision !== identity.connectionRevision) ||
+        !currentSender ||
+        currentSender.email.toLowerCase() !== draft.account.toLowerCase() ||
         !row ||
         row.version !== version ||
         row.approvedVersion !== version ||
@@ -328,7 +414,7 @@ export class Mailer {
       });
       submitted = true;
       const personalCompany = {
-        ...initial.company,
+        ...companyForSender(initial, draft.account),
         attachPersonalCard: draft.attachPersonalCard === true,
         personalCardImage: draft.personalCardImage,
       };
@@ -338,7 +424,9 @@ export class Mailer {
         subject: draft.subject,
         text:
           draft.body +
-          (draft.attachPersonalCard ? `\n\n${PERSONAL_CARD_TEXT}` : ""),
+          (draft.attachPersonalCard
+            ? `\n\n${personalCardText(personalCompany)}`
+            : ""),
         ...(draft.attachPersonalCard
           ? {
               html: outreachHtml(
@@ -419,7 +507,6 @@ export class Mailer {
   async tick() {
     if (this.running || Date.now() < this.nextAt) return;
     const state = this.store.get();
-    const useCodex = state.settings.mailTransport === "codex-gmail";
     if (state.queuePaused || state.demo) return;
     if (!this.canSendScheduled(state)) return;
     const dayStart = new Date();
@@ -428,19 +515,14 @@ export class Mailer {
       (a) => a.action === "提交发送" && new Date(a.at) >= dayStart,
     ).length;
     if (submittedToday >= state.settings.dailyLimit) return;
-    const activeSender =
-      state.settings.mailTransport === "codex-gmail"
-        ? this.codexGmail?.status().email
-        : state.settings.mailTransport === "google-api"
-          ? this.googleGmail?.status().email
-          : state.settings.smtpUser;
-    const c = state.customers.find(
-      (c) =>
-        c.status === "queued" &&
-        (!c.senderAccount ||
-          c.senderAccount.toLowerCase() === activeSender?.toLowerCase()),
+    const queued = state.customers.filter((row) => row.status === "queued");
+    const c = queued.find((row) =>
+      !!this.sender(row.senderAccountId, row.senderAccount),
     );
     if (!c) return;
+    const sender = this.sender(c.senderAccountId, c.senderAccount);
+    if (!sender) return;
+    const useCodex = sender.transport === "codex-gmail";
     const draft = latest(c);
     const approvedCompany = draft?.approvedCompany ?? state.company;
     if (
@@ -462,17 +544,18 @@ export class Mailer {
     let submitted = false;
     let providerMessageId: string | undefined;
     let threadId: string | undefined;
-    const messageId = `<${crypto.randomUUID()}@${state.settings.smtpUser.split("@")[1] || "intelmail.local"}>`;
+    const messageId = `<${crypto.randomUUID()}@${sender.email.split("@")[1] || "intelmail.local"}>`;
     try {
-      const { transport: t, from } = await this.transport(state.settings);
+      const { transport: t, from } = await this.transportFor(sender);
       const current = this.store.get();
       const pending = current.customers.find((row) => row.id === c.id);
       if (
         current.queuePaused ||
-        JSON.stringify(current.settings) !== JSON.stringify(state.settings) ||
+        !this.sender(sender.id) ||
         !pending ||
         pending.blocked ||
         suppressed(current, pending.email) ||
+        (pending.senderAccountId && pending.senderAccountId !== sender.id) ||
         (pending.senderAccount &&
           pending.senderAccount.toLowerCase() !== from.toLowerCase()) ||
         pending.status !== "queued" ||
@@ -523,7 +606,7 @@ export class Mailer {
           text:
             draft.body +
             (approvedCompany.attachPersonalCard
-              ? `\n\n${PERSONAL_CARD_TEXT}`
+              ? `\n\n${personalCardText(approvedCompany)}`
               : ""),
           html,
           attachments: useCodex
@@ -559,6 +642,7 @@ export class Mailer {
         const row = s.customers.find((row) => row.id === c.id)!;
         row.status = "sent";
         row.senderAccount = from;
+        row.senderAccountId = sender.id;
         row.sentAt = new Date().toISOString();
         const record = s.sendRecords?.find((r) => r.id === messageId);
         if (record) {
@@ -587,16 +671,10 @@ export class Mailer {
           c.id,
         );
       });
-      // Only notify when this account's scheduled queue has actually drained.
-      // Queued mail belonging to another saved sender must not suppress it.
+      // Notify only after all scheduled accounts have drained.
       const queueDrained = !this.store
         .get()
-        .customers.some(
-          (row) =>
-            row.status === "queued" &&
-            (!row.senderAccount ||
-              row.senderAccount.toLowerCase() === from.toLowerCase()),
-        );
+        .customers.some((row) => row.status === "queued");
       if (queueDrained) {
         try {
           this.onQueueComplete?.();

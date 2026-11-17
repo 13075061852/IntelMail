@@ -151,6 +151,20 @@ if (!existing.has(assetName)) {
   console.log(`已存在，跳过 ${assetName}`);
 }
 
+// Keep GitHub downloads unambiguous: once the new installer is available,
+// remove installer assets from older releases while preserving their tags and notes.
+const releases = await api(`/repos/${OWNER}/${REPO}/releases?per_page=100`);
+for (const older of releases) {
+  if (older.id === release.id) continue;
+  for (const asset of older.assets ?? []) {
+    if (/^IntelMail-Setup-.*-x64\.exe$/i.test(asset.name)) {
+      await api(`/repos/${OWNER}/${REPO}/releases/assets/${asset.id}`, {
+        method: "DELETE",
+      });
+      console.log(`已移除旧安装包 ${asset.name}`);
+    }
+  }
+}
 const hash = createHash("sha256").update(readFileSync(exe)).digest("hex");
 console.log(`完成：https://github.com/${OWNER}/${REPO}/releases/tag/${tag}`);
 console.log(`安装包 SHA-256：${hash}`);

@@ -79,8 +79,10 @@ export type Customer = CustomerInput & {
   messageId?: string;
   providerMessageId?: string;
   sentAt?: string;
-  /** Sending identity used to isolate queue and sent history between accounts. */
+  /** Email address shown in the queue and stored with sending history. */
   senderAccount?: string;
+  /** Saved sending-account identifier used to deliver even when it is not active. */
+  senderAccountId?: string;
   blocked: boolean;
 };
 export type Company = {
@@ -99,6 +101,17 @@ export type Company = {
   cardImage?: string;
   attachPersonalCard?: boolean;
   personalCardImage?: string;
+  personalName?: string;
+  personalTitle?: string;
+  personalEmail?: string;
+  personalWebsite?: string;
+};
+export type SenderAccount = {
+  /** Opaque local ID; never contains a password or OAuth token. */
+  id: string;
+  email: string;
+  transport: "smtp" | "codex-gmail" | "google-api";
+  label: string;
 };
 export type MailAccount = {
   id: string;
@@ -143,6 +156,8 @@ export type Audit = {
   detail: string;
 };
 export type AppState = {
+  /** Per-sender company identity and card artwork. The legacy company is the fallback. */
+  companyProfiles?: Record<string, Company>;
   emailTemplates?: import("./email-templates.js").EmailTemplate[];
   sendRecords?: SendRecord[];
   customerReplies?: CustomerReply[];
@@ -186,9 +201,15 @@ export type Command =
   | { type: "customer-delete"; ids: string[] }
   | { type: "mail-account-delete"; id: string }
   | { type: "edit"; id: string; subject: string; body: string }
-  | { type: "approve" | "queue" | "cancel" | "block"; ids: string[] }
+  | {
+      type: "approve" | "queue";
+      ids: string[];
+      /** The saved account which owns this queued mail. */
+      senderAccountId?: string;
+    }
+  | { type: "cancel" | "block"; ids: string[] }
   | { type: "reject"; ids: string[]; feedback: string }
-  | { type: "company"; company: Company }
+  | { type: "company"; company: Company; account?: string }
   | {
       type: "settings";
       settings: Settings;
@@ -255,6 +276,7 @@ export interface Bridge {
   setWindowModal(active: boolean): Promise<void>;
   getState(): Promise<AppState>;
   getMailQueue(): Promise<import("./mail-queue.js").MailQueueStatus>;
+  getSenderAccounts(): Promise<SenderAccount[]>;
   startLeadDiscovery(request: {
     need: string;
     country?: string;
@@ -325,6 +347,10 @@ export const defaultCompany: Company = {
   signature:
     "Best regards,\n\nDawson\nFounder, DawnriseCamp\nwww.dawnrisecamp.com",
   language: "English",
+  personalName: "TOM ZHANG",
+  personalTitle: "Sales Manager, Outdoor Gear",
+  personalEmail: "tom@dawnriseteam.com",
+  personalWebsite: "dawnrisecamp.com",
 };
 export const emptyState = (): AppState => ({
   customers: [],
@@ -355,6 +381,9 @@ export const emptyState = (): AppState => ({
   demo: false,
 });
 export const latest = (c: Customer) => c.drafts.at(-1);
+/** Sender-specific company identity, with the original global profile as fallback. */
+export const companyForSender = (state: AppState, account?: string) =>
+  (account && state.companyProfiles?.[account.toLowerCase()]) || state.company;
 const now = () => new Date().toISOString();
 /**
  * Whether an approved outreach can wait in the send queue right away.
@@ -515,7 +544,9 @@ export function applyCommand(original: AppState, command: Command): AppState {
     };
   }
   if (command.type === "company") {
-    s.company = command.company;
+    if (command.account)
+      (s.companyProfiles ??= {})[command.account.toLowerCase()] = command.company;
+    else s.company = command.company;
     return s;
   }
   if (command.type === "settings") {
@@ -715,8 +746,9 @@ export function applyCommand(original: AppState, command: Command): AppState {
       d.approvedRecipient = c.email.toLowerCase();
       d.approvedCompany = structuredClone(s.company);
       c.status = "approved";
-      // An approved outreach waits in the send center; no second queue click.
-      if (queueable(s, c, d)) c.status = "queued";
+      // A chosen saved sender can queue immediately even when it is not the
+      // account currently open in the inbox.
+      if (command.senderAccountId || queueable(s, c, d)) c.status = "queued";
     } else if (command.type === "queue") {
       if (s.demo) throw new Error("示例客户不能发送真实邮件");
       if (!z.string().email().safeParse(c.email).success)

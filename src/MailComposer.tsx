@@ -9,7 +9,9 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { Dialog } from "./Dialog";
+import { Select } from "./Select";
 import { api } from "./bridge";
+import type { Company, SenderAccount } from "../shared/domain";
 import type { MailDraft } from "../shared/outgoing";
 import { personalCardHtml } from "../shared/personal-card";
 import "./mail-composer.css";
@@ -36,6 +38,10 @@ export function MailComposer({
   close: () => void;
 }) {
   const [resolveOpen, setResolveOpen] = useState(false);
+  const [senderAccounts, setSenderAccounts] = useState<SenderAccount[]>([]);
+  const [selectedAccount, setSelectedAccount] = useState(
+    initial?.account || account,
+  );
   const [attachPersonalCard, setAttachPersonalCard] = useState(
     initial?.attachPersonalCard === true,
   );
@@ -43,26 +49,34 @@ export function MailComposer({
     initial?.personalCardImage,
   );
   const [defaultPersonalCard, setDefaultPersonalCard] = useState(false);
+  const [personalCompany, setPersonalCompany] = useState<Company>();
   const personalChoice = useRef(false);
   useEffect(() => {
     let live = true;
+    void api.getSenderAccounts().then((accounts) => {
+      if (!live) return;
+      setSenderAccounts(accounts);
+      if (!initial && accounts.length && !accounts.some((item) => item.email === selectedAccount))
+        setSelectedAccount(accounts[0].email);
+    }).catch(() => {});
     void api
       .getState()
       .then((state) => {
         if (!live) return;
-        setPersonalImage(
-          initial?.personalCardImage || state.company.personalCardImage,
-        );
+        const company =
+          state.companyProfiles?.[selectedAccount.toLowerCase()] ?? state.company;
+        setPersonalImage(initial?.personalCardImage || company.personalCardImage);
+        setPersonalCompany(company);
         if (!initial && !personalChoice.current) {
-          setAttachPersonalCard(state.company.attachPersonalCard === true);
-          setDefaultPersonalCard(state.company.attachPersonalCard === true);
+          setAttachPersonalCard(company.attachPersonalCard === true);
+          setDefaultPersonalCard(company.attachPersonalCard === true);
         }
       })
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [initial]);
+  }, [initial, selectedAccount]);
   const [draft, setDraft] = useState(initial),
     [to, setTo] = useState(initial?.to || ""),
     [subject, setSubject] = useState(initial?.subject || ""),
@@ -88,7 +102,8 @@ export function MailComposer({
     subject !== (draft?.subject || "") ||
     body !== (draft?.body || "") ||
     attachPersonalCard !==
-      (draft ? draft.attachPersonalCard === true : defaultPersonalCard);
+      (draft ? draft.attachPersonalCard === true : defaultPersonalCard) ||
+    selectedAccount !== (draft?.account || account);
   const locked =
     !!draft && ["sending", "sent", "uncertain"].includes(draft.status);
   const dismiss = () => {
@@ -100,7 +115,7 @@ export function MailComposer({
     const value = await api.mailDraftAction({
       type: "save",
       attachPersonalCard,
-      account,
+      account: selectedAccount,
       ...(draft ? { id: draft.id, version: draft.version } : {}),
       to,
       subject,
@@ -134,7 +149,7 @@ export function MailComposer({
       const sent = await api.mailDraftAction({
         type: "send-now",
         attachPersonalCard,
-        account,
+        account: selectedAccount,
         ...(draft ? { id: draft.id, version: draft.version } : {}),
         to,
         subject,
@@ -174,7 +189,22 @@ export function MailComposer({
           <>
             <div className="mail-compose-field">
               <span>发件人</span>
-              <strong>{account}</strong>
+              {initial?.replyMessageId ? (
+                <strong>{selectedAccount}</strong>
+              ) : senderAccounts.length ? (
+                <Select
+                  ariaLabel="发件账号"
+                  value={selectedAccount}
+                  disabled={busy || locked}
+                  onChange={setSelectedAccount}
+                  options={senderAccounts.map((item) => ({
+                    value: item.email,
+                    label: item.label,
+                  }))}
+                />
+              ) : (
+                <strong>{selectedAccount}</strong>
+              )}
             </div>
             <label className="mail-compose-field">
               <span>收件人</span>
@@ -278,6 +308,7 @@ export function MailComposer({
                 className="personal-card-preview"
                 dangerouslySetInnerHTML={{
                   __html: personalCardHtml({
+                    ...personalCompany,
                     personalCardImage: personalImage,
                   }),
                 }}

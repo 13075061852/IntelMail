@@ -49,6 +49,8 @@ export class MailDrafts {
     >,
     /** Optional body cache so replying reuses an already-loaded message. */
     private cached?: (id: string) => InboxMessage | undefined,
+    /** Saved non-active senders allowed for new hand-written mail. */
+    private senderAvailable?: (account: string) => boolean,
   ) {}
   private account() {
     const status = this.gmail.status();
@@ -62,8 +64,15 @@ export class MailDrafts {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
   save(action: Extract<MailDraftAction, { type: "save" }>): MailDraft {
-    const account = this.account();
-    if (action.account !== account)
+    // A new hand-written mail may intentionally use another saved sender.
+    // Reply/forward paths still pass the currently open mailbox themselves.
+    const account = action.account.trim().toLowerCase();
+    if (!email.safeParse(account).success)
+      throw new Error("请选择有效的发件邮箱");
+    if (
+      account !== this.account().toLowerCase() &&
+      !this.senderAvailable?.(account)
+    )
       throw new Error("邮箱已切换，请重新打开编辑器");
     let saved!: MailDraft;
     this.store.mutate((s) => {

@@ -63,6 +63,7 @@ const bridge: Bridge = {
   setWindowModal: (active) => ipcRenderer.invoke("window:modal", active),
   getState: () => ipcRenderer.invoke("state"),
   getMailQueue: () => ipcRenderer.invoke("mail:queue"),
+  getSenderAccounts: () => ipcRenderer.invoke("mail:senders"),
   startLeadDiscovery: (request) => ipcRenderer.invoke("leads:start", request),
   getLeadJob: () => ipcRenderer.invoke("leads:status"),
   cancelLeadDiscovery: () => ipcRenderer.invoke("leads:cancel"),

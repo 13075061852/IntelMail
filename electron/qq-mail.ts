@@ -68,6 +68,7 @@ export class QQMailService {
   private connecting = false;
   private error?: string;
   private generation = 0;
+  private imapDirect = false;
   private idleClient?: ImapFlow;
   private factory: QQFactory;
 
@@ -146,12 +147,14 @@ export class QQMailService {
     return { email, password };
   }
 
-  private async client(socketTimeout = 30000) {
+  private async client(socketTimeout = 30000, direct = this.imapDirect) {
     const { email, password } = this.credentials();
-    const route = await resolveMailRoute(
-      { smtpHost: this.imapHost, smtpPort: QQ_PORT },
-      this.proxyResolver,
-    );
+    const route = direct
+      ? undefined
+      : await resolveMailRoute(
+          { smtpHost: this.imapHost, smtpPort: QQ_PORT },
+          this.proxyResolver,
+        );
     return this.factory({
       host: this.imapHost,
       port: QQ_PORT,
@@ -162,7 +165,7 @@ export class QQMailService {
       connectionTimeout: 15000,
       greetingTimeout: 10000,
       socketTimeout,
-      proxy: route.proxyUrl,
+      proxy: route?.proxyUrl,
       logger: false,
     });
   }
@@ -183,9 +186,10 @@ export class QQMailService {
     work: (client: ImapFlow) => Promise<T>,
   ) {
     let client: ImapFlow | undefined;
-    try {
-      client = await this.client();
+    const openMailbox = async (direct = false) => {
+      client = await this.client(30000, direct);
       await client.connect();
+      if (direct) this.imapDirect = true;
       const path = folder === "inbox" ? "INBOX" : await this.sentPath(client);
       const lock = await client.getMailboxLock(path);
       try {
@@ -193,8 +197,39 @@ export class QQMailService {
       } finally {
         lock.release();
       }
-    } catch (error) {
-      if (error instanceof GmailFailure) throw error;
+    };
+    try {
+      return await openMailbox();
+    } catch (initialError) {
+      const detail = `${String(initialError)}`;
+      const canRetryDirect =
+        !(initialError instanceof GmailFailure) &&
+        /TLS|SSL|ECONNRESET|ESOCKET|ECONNECTION|CONN/i.test(detail) &&
+        !/AUTH|LOGIN|AUTHENTICATION/i.test(detail);
+      if (canRetryDirect) {
+        client?.close();
+        client = undefined;
+        try {
+          return await openMailbox(true);
+        } catch (error) {
+          if (error instanceof GmailFailure) throw error;
+          return this.handleMailboxFailure(error);
+        }
+      }
+      if (initialError instanceof GmailFailure) throw initialError;
+      return this.handleMailboxFailure(initialError);
+    } finally {
+      if (client) {
+        try {
+          await client.logout();
+        } catch {
+          client.close();
+        }
+      }
+    }
+  }
+
+  private handleMailboxFailure(error: unknown): never {
       const failure = error as {
         code?: string;
         responseText?: string;
@@ -237,15 +272,6 @@ export class QQMailService {
       throw new GmailFailure(
         `${this.providerName}连接失败，请检查 IMAP 设置和网络`,
       );
-    } finally {
-      if (client) {
-        try {
-          await client.logout();
-        } catch {
-          client.close();
-        }
-      }
-    }
   }
 
   private withInbox<T>(work: (client: ImapFlow) => Promise<T>) {
