@@ -773,7 +773,7 @@ function App() {
                       ))}
                     </div>
                     {page === "queue" && (
-                      <label className="queue-sender-filter">
+                      <div className="queue-sender-filter">
                         <span>发件邮箱</span>
                         <Select
                           ariaLabel="按发件邮箱筛选"
@@ -781,7 +781,7 @@ function App() {
                           onChange={setQueueSenderFilter}
                           options={queueSenderOptions}
                         />
-                      </label>
+                      </div>
                     )}
                     </div>
                     <div className="search">
