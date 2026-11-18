@@ -31,6 +31,8 @@ export function mergeState(
 ): AppState {
   if (delta.full) return delta.full;
   if (!previous) throw new Error("工作区状态已失效，请重新打开");
+  if (!Object.keys(delta.fields ?? {}).length && !Object.keys(delta.lists ?? {}).length)
+    return previous;
   const next = { ...previous, ...delta.fields };
   for (const kind of entityKeys) {
     const patch = delta.lists?.[kind];
@@ -52,6 +54,7 @@ export class StateFeed {
   private previous?: AppState;
   read(state: AppState, version: number): StateDelta {
     const old = this.previous;
+    if (state === old && version === this.version) return { version };
     this.previous = state;
     const previousVersion = this.version++;
     if (!old || version !== previousVersion)
@@ -60,22 +63,25 @@ export class StateFeed {
       lists: StateDelta["lists"] = {};
     for (const key of Object.keys(state) as (keyof AppState)[]) {
       if ((entityKeys as readonly string[]).includes(key)) continue;
+      if (old[key] === state[key]) continue;
       if (JSON.stringify(old[key]) !== JSON.stringify(state[key]))
         fields[key] = state[key];
     }
     for (const key of entityKeys) {
+      if (old[key] === state[key]) continue;
       const before = new Map(
         (old[key] ?? []).map((item) => [
           entityId(key, item),
-          JSON.stringify(item),
+          item,
         ]),
       );
       const after = state[key] ?? [];
       const order = after.map((item) => entityId(key, item));
       const values: [string, unknown][] = after
-        .filter(
-          (item) => before.get(entityId(key, item)) !== JSON.stringify(item),
-        )
+        .filter((item) => {
+          const oldItem = before.get(entityId(key, item));
+          return oldItem !== item && JSON.stringify(oldItem) !== JSON.stringify(item);
+        })
         .map((item) => [entityId(key, item), item]);
       if (
         values.length ||

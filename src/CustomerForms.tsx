@@ -1,5 +1,5 @@
 import { FileText, Loader2, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   type Customer,
   type CustomerInput,
@@ -7,7 +7,6 @@ import {
 } from "../shared/domain";
 import {
   importCustomersFromRows,
-  inferImportMapping,
 } from "../shared/import-analysis";
 import { Select } from "./Select";
 import { useDirtyForm, finishFormSave } from "./UnsavedChanges";
@@ -139,14 +138,12 @@ export function ImportCustomers({
   selectFixed,
   fixedPath,
   existing,
-  readFile,
   submit,
   close,
 }: {
   selectFixed: () => Promise<{ path: string; imported: number }>;
   fixedPath?: string;
   existing: Customer[];
-  readFile: (file: File) => Promise<Record<string, string>[]>;
   submit: (
     customers: CustomerInput[],
     overwrite?: ("name" | "website" | "country" | "contact" | "industry")[],
@@ -167,31 +164,60 @@ export function ImportCustomers({
     duplicates: number;
     added: number;
   }>();
-  const customers = mapping ? importCustomersFromRows(rows, mapping) : [];
+  const parser = useRef<Worker | undefined>(undefined);
+  const [parsePhase, setParsePhase] = useState<"read" | "mapping">();
+  useEffect(() => () => parser.current?.terminate(), []);
+  const customers = useMemo(() => mapping ? importCustomersFromRows(rows, mapping) : [], [rows, mapping]);
   // Counted against the list as it was before the import, so the numbers stay put afterwards.
-  const counts = result ?? importCounts(customers, existing);
+  const counts = useMemo(() => result ?? importCounts(customers, existing), [result, customers, existing]);
   const importError = (e: unknown) =>
     (e instanceof Error ? e.message : String(e)).replace(
       /^Error invoking remote method '[^']+': (?:Error: )?/,
       "",
     );
-  async function choose(file: File) {
+  function cancelParse() {
+    parser.current?.terminate();
+    parser.current = undefined;
+    setParsePhase(undefined);
+    setBusy(false);
+  }
+  function choose(file: File) {
+    if (busy && !parser.current) return;
+    parser.current?.terminate();
     setBusy(true);
+    setParsePhase("read");
     setError("");
     setMapping(undefined);
     setRows([]);
     setFileName("");
     setDone(false);
+    setResult(undefined);
     try {
-      const parsed = await readFile(file);
-      if (!parsed.length) throw new Error("文档中没有可读取的数据");
-      setRows(parsed);
-      setFileName(file.name);
-      setMapping(inferImportMapping(parsed).mapping);
-    } catch (e) {
-      setError(importError(e));
-    } finally {
-      setBusy(false);
+      const worker = new Worker(new URL("./customer-import.worker.ts", import.meta.url));
+      parser.current = worker;
+      worker.onmessage = ({ data }) => {
+        if (parser.current !== worker) return;
+        if (data.phase === "mapping") {
+          setParsePhase("mapping");
+          return;
+        }
+        if (data.error) setError(data.error);
+        else {
+          setRows(data.rows);
+          setFileName(file.name);
+          setMapping(data.mapping);
+        }
+        cancelParse();
+      };
+      worker.onerror = () => {
+        if (parser.current !== worker) return;
+        setError("无法解析客户名单，请重试");
+        cancelParse();
+      };
+      worker.postMessage(file);
+    } catch (error) {
+      setError(importError(error));
+      cancelParse();
     }
   }
   async function confirm() {
@@ -254,7 +280,8 @@ export function ImportCustomers({
       {busy && (
         <div className="task-indicator">
           <Loader2 size={15} className="spin" />
-          正在识别客户字段…
+          <span role="status">{parsePhase === "read" ? "正在读取名单文件…" : parsePhase === "mapping" ? "正在识别客户字段…" : "正在保存客户…"}</span>
+          {parsePhase && <button type="button" className="button" onClick={cancelParse}>取消读取</button>}
         </div>
       )}
       {error && <div className="warning">{error}</div>}

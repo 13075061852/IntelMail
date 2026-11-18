@@ -1,0 +1,248 @@
+.product-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.product-page-heading h1,
+.product-refresh {
+  flex: none;
+  white-space: nowrap;
+}
+
+.product-workspace.content-workspace {
+  position: static;
+  flex-direction: column;
+  box-shadow: none;
+}
+
+.product-catalog-toolbar.list-toolbar {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-block: 10px;
+}
+
+.product-search {
+  display: flex;
+  flex: 0 1 320px;
+  flex-direction: row;
+  align-items: center;
+  min-width: 140px;
+  padding-inline: 10px;
+  gap: 8px;
+  border: 1px solid #dde5ef;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.product-search:focus-within {
+  border-color: #9dc4f8;
+  box-shadow: 0 0 0 3px #1f6feb14;
+}
+
+.product-search svg {
+  flex: none;
+}
+
+.product-search input[type="search"] {
+  min-height: 34px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+}
+
+.product-category-select {
+  flex: 0 1 180px;
+  min-width: 130px;
+}
+
+.product-results-count {
+  margin-inline-start: auto;
+  color: var(--secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.product-results-count:empty {
+  display: none;
+}
+
+.product-results-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.product-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 188px), 1fr));
+  gap: 14px;
+}
+
+.product-catalog-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.product-catalog-image {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  min-width: 0;
+  overflow: hidden;
+  background: #fff;
+}
+
+.product-catalog-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.product-image-empty {
+  display: grid;
+  place-items: center;
+  gap: 6px;
+  color: #6b7f96;
+  font-size: 11px;
+  text-align: center;
+}
+
+.product-card-copy {
+  display: flex;
+  flex: 1;
+  min-height: 102px;
+  flex-direction: column;
+  gap: 6px;
+  margin-inline: 12px;
+  padding-block: 11px 12px;
+  border-top: 1px solid var(--hair);
+}
+
+.product-card-copy small {
+  overflow: hidden;
+  color: var(--secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.product-card-copy h2 {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.product-skeletons .product-catalog-image,
+.product-skeleton-category,
+.product-skeleton-name {
+  background: #eef2f7;
+}
+
+.product-skeleton-category,
+.product-skeleton-name {
+  display: block;
+  height: 10px;
+  border-radius: 4px;
+}
+
+.product-skeleton-category {
+  width: 36%;
+}
+
+.product-skeleton-name {
+  width: 88%;
+}
+
+.product-skeleton-name.short {
+  width: 62%;
+}
+
+.product-state {
+  display: grid;
+  flex: 1;
+  min-height: 180px;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 16px;
+  color: var(--secondary);
+  text-align: center;
+}
+
+.product-state svg {
+  color: var(--muted);
+}
+
+.product-state h2,
+.product-state p {
+  margin: 0;
+}
+
+.product-state h2 {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.product-state .button {
+  margin-top: 2px;
+}
+
+.product-sync-error {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 16px 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
+.product-sync-error svg {
+  flex: none;
+}
+
+@media (max-width: 760px) {
+  .product-search {
+    flex: 1 1 160px;
+  }
+
+  .product-results-scroll {
+    padding: 10px;
+  }
+
+  .product-card-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 132px), 1fr));
+    gap: 10px;
+  }
+}

@@ -29,21 +29,20 @@ export function pickCustomerListColumns(
 ): CustomerListColumn[] {
   if (!customers.length) return [];
   const minimum = Math.max(2, Math.ceil(customers.length * coverage));
-  const picked: CustomerListColumn[] = [];
-  for (const label of customerListCandidates) {
-    if (picked.length >= limit) break;
-    const values = new Map<string, string>();
-    for (const customer of customers) {
-      const value =
-        customerProfileFields(customer).find(
-          ([field]) => field === label,
-        )?.[1] ?? "";
-      if (value.trim()) values.set(customer.id, value.trim());
+  const valuesByLabel = new Map<string, Map<string, string>>(
+    customerListCandidates.map((label) => [label, new Map()]),
+  );
+  for (const customer of customers) {
+    for (const [label, value] of customerProfileFields(customer)) {
+      const trimmed = value.trim();
+      if (trimmed) valuesByLabel.get(label)?.set(customer.id, trimmed);
     }
+  }
+  const picked: CustomerListColumn[] = [];
+  for (const [label, values] of valuesByLabel) {
+    if (picked.length >= limit) break;
     if (values.size < minimum) continue;
-    // A column where every customer shows the same text wastes width.
-    if (new Set([...values.values()].map((v) => v.toLowerCase())).size < 2)
-      continue;
+    if (new Set([...values.values()].map((value) => value.toLowerCase())).size < 2) continue;
     picked.push({ label, values });
   }
   return picked;

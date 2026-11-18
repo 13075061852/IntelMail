@@ -57,11 +57,7 @@ function policy(loadRemoteImages: boolean) {
   );
 }
 
-function documentFor(
-  html: string,
-  outgoing: boolean,
-  loadRemoteImages: boolean,
-) {
+function documentFor(html: string, loadRemoteImages: boolean) {
   return [
     '<!doctype html><html><head><meta charset="utf-8">',
     `<meta http-equiv="Content-Security-Policy" content="${policy(loadRemoteImages)}">`,
@@ -79,14 +75,15 @@ export function MailHtml({
 }: {
   html: string;
   outgoing?: boolean;
-  /** Remote images can reveal that the message was opened, so stay opt-in. */
+  /** Mailbox messages may load HTTPS images. Draft previews keep them blocked. */
   loadRemoteImages?: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(0);
+  const [imageFailureDoc, setImageFailureDoc] = useState<string>();
   const doc = useMemo(
-    () => documentFor(html, outgoing, loadRemoteImages),
-    [html, outgoing, loadRemoteImages],
+    () => documentFor(html, loadRemoteImages),
+    [html, loadRemoteImages],
   );
 
   useEffect(() => {
@@ -94,6 +91,8 @@ export function MailHtml({
     if (!node) return;
     let live = true;
     let observer: ResizeObserver | undefined;
+    let innerDocument: Document | null = null;
+    let animation = 0;
     const measure = () => {
       const inner = node.contentDocument;
       if (!live || !inner?.documentElement) return;
@@ -124,27 +123,56 @@ export function MailHtml({
         );
       }
     };
+    const queueMeasure = () => {
+      if (animation) return;
+      animation = requestAnimationFrame(() => {
+        animation = 0;
+        measure();
+      });
+    };
+    const imageChanged = (event: Event) => {
+      const image = event.target as HTMLImageElement | null;
+      if (image?.tagName !== "IMG") return;
+      if (loadRemoteImages && event.type === "error") setImageFailureDoc(doc);
+      queueMeasure();
+    };
+    const detachImages = () => {
+      innerDocument?.removeEventListener("error", imageChanged, true);
+      innerDocument?.removeEventListener("load", imageChanged, true);
+    };
     const attach = () => {
       if (!live) return;
-      measure();
       const inner = node.contentDocument;
       if (!inner?.documentElement) return;
+      detachImages();
+      innerDocument = inner;
+      inner.addEventListener("error", imageChanged, true);
+      inner.addEventListener("load", imageChanged, true);
+      if (loadRemoteImages && Array.from(inner.images).some((image) =>
+        /^https:/i.test(image.src) && image.complete && !image.naturalWidth,
+      )) setImageFailureDoc(doc);
       observer?.disconnect();
-      observer = new ResizeObserver(measure);
+      observer = new ResizeObserver(queueMeasure);
       observer.observe(inner.documentElement);
       if (inner.body) observer.observe(inner.body);
+      queueMeasure();
     };
     node.addEventListener("load", attach);
     if (node.contentDocument?.readyState === "complete") attach();
     return () => {
       live = false;
       node.removeEventListener("load", attach);
+      detachImages();
+      cancelAnimationFrame(animation);
       observer?.disconnect();
     };
-  }, [doc]);
+  }, [doc, loadRemoteImages, outgoing]);
 
   return (
     <div className="gmail-message-html">
+      {loadRemoteImages && imageFailureDoc === doc && (
+        <p className="gmail-image-status" role="status">部分邮件图片加载失败</p>
+      )}
       <iframe
         ref={frame}
         className="gmail-message-frame"

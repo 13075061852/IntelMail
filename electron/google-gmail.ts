@@ -7,8 +7,8 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 import { shell } from "electron";
-import { google, type gmail_v1 } from "googleapis";
-import { PubSub } from "@google-cloud/pubsub";
+import type { gmail_v1 } from "googleapis";
+import type { PubSub } from "@google-cloud/pubsub";
 import type { Store } from "./store.js";
 import { log } from "../shared/domain.js";
 import { GmailFailure, type GmailMail } from "./mail-types.js";
@@ -108,7 +108,7 @@ export class GoogleGmailService {
   private error?: string;
   private generation = 0;
   private connecting = false;
-  private loaded = false;
+  private loading?: Promise<void>;
   private renewTimer?: ReturnType<typeof setInterval>;
   private onChange?: () => void;
   constructor(
@@ -119,8 +119,6 @@ export class GoogleGmailService {
     onChange?: () => void,
   ) {
     this.onChange = onChange;
-    // Saved mailboxes are visible immediately, whichever provider is active.
-    this.loadSaved();
   }
   /** Credentials imported in the app win over machine-specific legacy files. */
   private oauthConfig() {
@@ -195,6 +193,8 @@ export class GoogleGmailService {
   }
   status(): GmailStatus {
     const active = this.active();
+    const saved = this.savedEmails();
+    const activeEmail = this.activeEmail ?? (normalizeGoogleEmail(this.store.secret(GOOGLE_ACTIVE_SECRET) ?? "") || saved[0]);
     return {
       configured: true,
       connected: this.connected && !!active,
@@ -204,13 +204,14 @@ export class GoogleGmailService {
       readStateSupported: this.connected,
       flow: this.connecting ? "authorizing" : this.error ? "error" : "idle",
       error: this.error,
-      googleAccounts: [...this.accounts.values()].map((account) => ({
-        email: account.email,
-        active: account.email === this.activeEmail,
-        ...(account.watchExpiresAt
-          ? { watchExpiresAt: new Date(account.watchExpiresAt).toISOString() }
-          : {}),
-      })),
+      googleAccounts: [...new Set([...saved, ...this.accounts.keys()])].map((email) => {
+        const expires = this.accounts.get(email)?.watchExpiresAt;
+        return {
+          email,
+          active: email === activeEmail,
+          ...(expires ? { watchExpiresAt: new Date(expires).toISOString() } : {}),
+        };
+      }),
       oauthConfigured: this.oauthConfigured(),
       pushConfigured: this.pushConfigured(),
     };
@@ -224,9 +225,10 @@ export class GoogleGmailService {
   private changed() {
     this.onChange?.();
   }
-  private clientFor(credentials: object): any {
+  private async clientFor(credentials: object) {
+    const { auth } = await import("googleapis/build/src/apis/gmail/index.js");
     const installed = this.oauthConfig();
-    const client = new google.auth.OAuth2(
+    const client = new auth.OAuth2(
       installed.client_id,
       installed.client_secret,
       "http://localhost",
@@ -235,7 +237,7 @@ export class GoogleGmailService {
     return client;
   }
   /** Rebuild an account from its stored token; undefined when the token is gone. */
-  private ensureAccount(email: string): GoogleAccount | undefined {
+  private async ensureAccount(email: string): Promise<GoogleAccount | undefined> {
     const key = normalizeGoogleEmail(email);
     const existing = this.accounts.get(key);
     if (existing) return existing;
@@ -243,7 +245,7 @@ export class GoogleGmailService {
     if (!token) return;
     let client;
     try {
-      client = this.clientFor(token);
+      client = await this.clientFor(token);
     } catch {
       // Without an OAuth client the saved token cannot be used yet; keep it.
       return;
@@ -254,10 +256,13 @@ export class GoogleGmailService {
         JSON.stringify({ ...(client.credentials || {}), ...tokens }),
       ),
     );
+    const { gmail } = await import("googleapis/build/src/apis/gmail/index.js");
+    const registered = this.accounts.get(key);
+    if (registered) return registered;
     const account: GoogleAccount = {
       email: key,
       client,
-      gmail: google.gmail({ version: "v1", auth: client }),
+      gmail: gmail({ version: "v1", auth: client }),
       ...(this.store.secret(googleHistorySecret(key))
         ? { historyId: this.store.secret(googleHistorySecret(key)) }
         : {}),
@@ -266,19 +271,19 @@ export class GoogleGmailService {
     return account;
   }
   /** Restore the saved account list without ever opening a browser. */
+  private savedEmails() {
+    return parseGoogleAccounts(this.store.secret(GOOGLE_ACCOUNTS_SECRET));
+  }
   private loadSaved() {
-    if (this.loaded) return;
-    this.loaded = true;
-    for (const email of parseGoogleAccounts(
-      this.store.secret(GOOGLE_ACCOUNTS_SECRET),
-    ))
-      this.ensureAccount(email);
-    const saved = normalizeGoogleEmail(
-      this.store.secret(GOOGLE_ACTIVE_SECRET) ?? "",
-    );
-    this.activeEmail = this.accounts.has(saved)
-      ? saved
-      : [...this.accounts.keys()][0];
+    this.loading ??= (async () => {
+      await Promise.all(this.savedEmails().map((email) => this.ensureAccount(email)));
+      const saved = normalizeGoogleEmail(this.store.secret(GOOGLE_ACTIVE_SECRET) ?? "");
+      this.activeEmail = this.accounts.has(saved) ? saved : [...this.accounts.keys()][0];
+    })().catch((error) => {
+      this.loading = undefined;
+      throw error;
+    });
+    return this.loading;
   }
   private persist() {
     this.store.setSecret(
@@ -292,9 +297,10 @@ export class GoogleGmailService {
     const legacy = parseJson(this.store.secret(LEGACY_GOOGLE_TOKEN_SECRET));
     if (!legacy) return;
     try {
-      const gmail = google.gmail({
+      const { gmail: createGmail } = await import("googleapis/build/src/apis/gmail/index.js");
+      const gmail = createGmail({
         version: "v1",
-        auth: this.clientFor(legacy),
+        auth: await this.clientFor(legacy),
       });
       const profile = await gmail.users.getProfile({ userId: "me" });
       const email = normalizeGoogleEmail(profile.data.emailAddress ?? "");
@@ -302,8 +308,8 @@ export class GoogleGmailService {
         this.store.setSecret(googleTokenSecret(email), JSON.stringify(legacy));
         const history = this.store.secret(LEGACY_GOOGLE_HISTORY_SECRET);
         if (history) this.store.setSecret(googleHistorySecret(email), history);
-        this.loaded = false;
-        this.loadSaved();
+        this.loading = undefined;
+        await this.loadSaved();
         if (!this.activeEmail) this.activeEmail = email;
         this.persist();
       }
@@ -319,7 +325,8 @@ export class GoogleGmailService {
     this.error = undefined;
     this.changed();
     try {
-      const client = this.clientFor({});
+      const client = await this.clientFor({});
+      let redirectUri = "";
       const code = await new Promise<string>((resolve, reject) => {
         const server = createServer((req, res) => {
           try {
@@ -338,9 +345,10 @@ export class GoogleGmailService {
         });
         server.listen(0, "localhost", () => {
           const port = (server.address() as any).port;
-          client.redirectUri = `http://localhost:${port}`;
+          redirectUri = `http://localhost:${port}`;
           shell.openExternal(
             client.generateAuthUrl({
+              redirect_uri: redirectUri,
               access_type: "offline",
               // Always let the user choose the mailbox, even when one is saved.
               prompt: "select_account consent",
@@ -349,9 +357,10 @@ export class GoogleGmailService {
           );
         });
       });
-      const token = await client.getToken(code);
+      const token = await client.getToken({ code, redirect_uri: redirectUri });
       client.setCredentials(token.tokens);
-      const gmail = google.gmail({ version: "v1", auth: client });
+      const { gmail: createGmail } = await import("googleapis/build/src/apis/gmail/index.js");
+      const gmail = createGmail({ version: "v1", auth: client });
       const profile = await gmail.users.getProfile({ userId: "me" });
       const email = normalizeGoogleEmail(profile.data.emailAddress ?? "");
       if (!email) throw new Error("Google 未返回邮箱地址，请重试");
@@ -390,13 +399,13 @@ export class GoogleGmailService {
   }
   /** Add or re-authorize a mailbox; always shows Google's account chooser. */
   async addAccount() {
-    this.loadSaved();
+    await this.loadSaved();
     await this.migrateLegacy();
     return this.authorize();
   }
   async connect() {
     this.error = undefined;
-    this.loadSaved();
+    await this.loadSaved();
     await this.migrateLegacy();
     if (!this.accounts.size) return this.authorize();
     await this.reconnect();
@@ -404,7 +413,7 @@ export class GoogleGmailService {
   /** Rebuild clients for every saved mailbox and resume push. */
   async restore() {
     this.error = undefined;
-    this.loadSaved();
+    await this.loadSaved();
     await this.migrateLegacy();
     if (!this.accounts.size) {
       this.changed();
@@ -466,9 +475,9 @@ export class GoogleGmailService {
     this.changed();
   }
   async switchTo(email: string) {
-    this.loadSaved();
+    await this.loadSaved();
     const key = normalizeGoogleEmail(email);
-    if (!this.accounts.has(key) && !this.ensureAccount(key))
+    if (!this.accounts.has(key) && !(await this.ensureAccount(key)))
       throw new Error("这个 Google 账号尚未连接");
     const account = this.accounts.get(key)!;
     this.error = undefined;
@@ -550,6 +559,7 @@ export class GoogleGmailService {
     if (this.subscription) return;
     const config = this.pubsubConfig();
     if (!config) return;
+    const { PubSub } = await import("@google-cloud/pubsub");
     this.pubsub = new PubSub(config as any);
     this.subscription = this.pubsub.subscription(SUBSCRIPTION);
     this.subscription.on("message", async (msg: any) => {
@@ -750,11 +760,10 @@ export class GoogleGmailService {
   }
   /** Accounts with locally encrypted OAuth tokens, including non-active inboxes. */
   senderAccounts() {
-    this.loadSaved();
-    return [...this.accounts.keys()];
+    return this.savedEmails().filter((email) => !!this.store.secret(googleTokenSecret(email)));
   }
   async verifyAccount(email: string) {
-    const account = this.ensureAccount(email);
+    const account = await this.ensureAccount(email);
     if (!account) throw new GmailFailure("此 Google 邮箱的登录信息已失效，请重新连接", 401);
     const profile = await account.gmail.users.getProfile({ userId: "me" });
     if (normalizeGoogleEmail(profile.data.emailAddress ?? "") !== account.email)
@@ -762,7 +771,7 @@ export class GoogleGmailService {
     return true;
   }
   async sendFrom(email: string, mail: GmailMail) {
-    const account = this.ensureAccount(email);
+    const account = await this.ensureAccount(email);
     if (!account || normalizeGoogleEmail(mail.from) !== normalizeGoogleEmail(email))
       throw new GmailFailure("此 Google 邮箱的登录信息已失效，请重新连接", 401);
     const raw = await encodeGmailMessage(mail);
@@ -793,7 +802,7 @@ export class GoogleGmailService {
   }
   /** Sign out one mailbox; without an address the active mailbox is dropped. */
   async disconnect(email?: string) {
-    this.loadSaved();
+    await this.loadSaved();
     const key = normalizeGoogleEmail(email ?? this.activeEmail ?? "");
     if (key) {
       const account = this.accounts.get(key);

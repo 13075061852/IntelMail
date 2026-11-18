@@ -87,6 +87,6 @@ export type InboxMessage = {
   snippet: string;
   unread: boolean;
   body?: string;
-  /** Sanitized, image-free HTML for rich mail rendering. */
+  /** Sanitized HTML for rich mail rendering. */
   htmlBody?: string;
 };

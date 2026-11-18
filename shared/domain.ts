@@ -267,6 +267,7 @@ export interface Bridge {
   onMailboxOpen(callback: () => void): () => void;
   gmailAction(action: import("./gmail.js").GmailAction): Promise<void>;
   gmailInbox(): Promise<import("./gmail.js").InboxMessage[]>;
+  getCachedSentMail(): Promise<import("./gmail.js").InboxMessage[]>;
   gmailSent(): Promise<import("./gmail.js").InboxMessage[]>;
   gmailRead(id: string): Promise<import("./gmail.js").InboxMessage>;
   gmailDelete(id: string): Promise<{ id: string }>;
@@ -306,6 +307,7 @@ export interface Bridge {
       message: string;
     }) => void,
   ): () => void;
+  getCachedProductCatalog(): Promise<Awaited<ReturnType<Bridge["getProductCatalog"]>> | undefined>;
   getProductCatalog(): Promise<{
     sourceUrl: string;
     fetchedAt: string;
@@ -441,6 +443,37 @@ export function log(
     customerId,
   });
 }
+export function applySettings(
+  previous: Settings,
+  command: Extract<Command, { type: "settings" }>,
+): Settings {
+  if (
+    command.settings.intervalSeconds < 10 ||
+    command.settings.dailyLimit < 1
+  )
+    throw new Error("发送间隔至少 10 秒，每日限额至少 1 封");
+  const concurrency = command.settings.generationConcurrency ?? 3;
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 5)
+    throw new Error("同时分析客户数必须为 1–5");
+  const scheduleTime = command.settings.sendScheduleTime ?? "20:00";
+  const batchMin = command.settings.sendBatchMin ?? 10;
+  const batchMax = command.settings.sendBatchMax ?? 20;
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduleTime))
+    throw new Error("定时发送时间格式应为 HH:MM");
+  if (!Number.isInteger(batchMin) || !Number.isInteger(batchMax) || batchMin < 1 || batchMax < batchMin || batchMax > 1000)
+    throw new Error("批量发送范围应为 1–1000，且上限不能小于下限");
+  return {
+    ...command.settings,
+    generationConcurrency: concurrency,
+    sendScheduleEnabled: command.settings.sendScheduleEnabled === true,
+    sendScheduleTime: scheduleTime,
+    sendBatchMin: batchMin,
+    sendBatchMax: batchMax,
+    apiKeySet: previous.apiKeySet || !!command.apiKey,
+    smtpPasswordSet: previous.smtpPasswordSet || !!command.smtpPassword,
+  };
+}
+
 export function applyCommand(original: AppState, command: Command): AppState {
   const s = structuredClone(original);
   if (command.type === "template-save") {
@@ -570,31 +603,7 @@ export function applyCommand(original: AppState, command: Command): AppState {
     return s;
   }
   if (command.type === "settings") {
-    if (
-      command.settings.intervalSeconds < 10 ||
-      command.settings.dailyLimit < 1
-    )
-      throw new Error("发送间隔至少 10 秒，每日限额至少 1 封");
-    const concurrency = command.settings.generationConcurrency ?? 3;
-    if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 5)
-      throw new Error("同时分析客户数必须为 1–5");
-    const scheduleTime = command.settings.sendScheduleTime ?? "20:00";
-    const batchMin = command.settings.sendBatchMin ?? 10;
-    const batchMax = command.settings.sendBatchMax ?? 20;
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduleTime))
-      throw new Error("定时发送时间格式应为 HH:MM");
-    if (!Number.isInteger(batchMin) || !Number.isInteger(batchMax) || batchMin < 1 || batchMax < batchMin || batchMax > 1000)
-      throw new Error("批量发送范围应为 1–1000，且上限不能小于下限");
-    s.settings = {
-      ...command.settings,
-      generationConcurrency: concurrency,
-      sendScheduleEnabled: command.settings.sendScheduleEnabled === true,
-      sendScheduleTime: scheduleTime,
-      sendBatchMin: batchMin,
-      sendBatchMax: batchMax,
-      apiKeySet: s.settings.apiKeySet || !!command.apiKey,
-      smtpPasswordSet: s.settings.smtpPasswordSet || !!command.smtpPassword,
-    };
+    s.settings = applySettings(s.settings, command);
     return s;
   }
   if (command.type === "pause") {

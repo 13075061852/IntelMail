@@ -704,6 +704,11 @@
   margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
+.gmail-image-status {
+  margin: 0 0 8px;
+  color: #63718a;
+  font-size: 12px;
+}
 .gmail-message-html {
   max-width: 100%;
   user-select: text;

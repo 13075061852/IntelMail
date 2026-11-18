@@ -29,8 +29,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import Papa from "papaparse";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   companyForSender,
@@ -44,7 +43,6 @@ import {
 import { draftDurationLabel, draftTimeLabel } from "../shared/draft-timing";
 import { displayError } from "../shared/error-text";
 import type { InboxMessage } from "../shared/gmail";
-import { uniqueImportHeaders } from "../shared/import-analysis";
 import { api, isDesktop } from "./bridge";
 import { CustomerEditForm, ImportCustomers } from "./CustomerForms";
 import { LeadDiscovery, useLeadJob } from "./LeadDiscovery";
@@ -61,7 +59,7 @@ import {
 import { GmailInbox, useMailbox } from "./Gmail";
 import { LinkifiedText } from "./LinkifiedText";
 import { PaneDivider } from "./ListPreferences";
-import { MailComposer } from "./MailComposer";
+import { useCustomerWindow } from "./useCustomerWindow";
 import { ResearchReport } from "./ResearchReport";
 import { pickCustomerListColumns } from "../shared/customer-fields";
 
@@ -76,6 +74,7 @@ import "./ui-consistency.css";
 const CompanyForm = React.lazy(() =>
   import("./SettingsPage").then((m) => ({ default: m.CompanyForm })),
 );
+const MailComposer = React.lazy(() => import("./MailComposer").then((m) => ({ default: m.MailComposer })));
 const EmailTemplatesPage = React.lazy(() =>
   import("./EmailTemplatesPage").then((m) => ({
     default: m.EmailTemplatesPage,
@@ -146,12 +145,14 @@ const nav = [
   { id: "queue", icon: Send, label: "发送中心" },
   { id: "inbox", icon: Inbox, label: "邮箱" },
 ];
+const emptyCustomers: Customer[] = [];
 function App() {
   const mailbox = useMailbox();
   const mailboxUnread = mailbox.messages.filter((mail) => mail.unread).length;
   const [state, setState] = useState<AppState>();
   const [senderAccounts, setSenderAccounts] = useState<SenderAccount[]>([]);
   const [queueSenderId, setQueueSenderId] = useState("");
+  const queueSenderMailboxRef = useRef("");
   const [queueSenderFilter, setQueueSenderFilter] = useState("all");
   const customerColumns = useMemo(
     () => pickCustomerListColumns(state?.customers ?? []),
@@ -160,7 +161,8 @@ function App() {
   const [page, setPage] = useState("customers");
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
+  const deferredQuery = useDeferredValue(query).toLowerCase();
+  const [selected, setSelected] = useState(() => new Set<string>());
   // The customer pane stays open, so the last customer opened is remembered.
   const [activeId, setActiveId] = useState<string | undefined>(
     () => localStorage.getItem("intelmail.customerFocus") ?? undefined,
@@ -270,7 +272,7 @@ function App() {
     return () => clearTimeout(t);
   }, [toast]);
   useEffect(() => {
-    setSelected([]);
+    setSelected(new Set());
     // A located customer wins over the remembered one when the page changes.
     const located = locateTarget.current;
     locateTarget.current = undefined;
@@ -338,10 +340,19 @@ function App() {
       .then((accounts) => {
         if (!live) return;
         setSenderAccounts(accounts);
+        const mailboxAccount = (mailbox.account ?? "").toLowerCase();
+        const active =
+          accounts.find((account) => account.active) ||
+          accounts.find(
+            (account) => account.email.toLowerCase() === mailboxAccount,
+          );
+        const mailboxChanged =
+          queueSenderMailboxRef.current !== mailboxAccount;
+        queueSenderMailboxRef.current = mailboxAccount;
         setQueueSenderId((current) =>
-          accounts.some((account) => account.id === current)
+          !mailboxChanged && accounts.some((account) => account.id === current)
             ? current
-            : accounts[0]?.id || "",
+            : active?.id || accounts[0]?.id || "",
         );
       })
       .catch(() => {
@@ -362,37 +373,30 @@ function App() {
         void refresh();
       });
   };
+  const hasQuery = Boolean(deferredQuery);
   const searchIndex = useMemo(
-    () =>
-      new Map(
+    () => hasQuery
+      ? new Map(
         (state?.customers ?? []).map((c) => [
           c.id,
           `${c.name} ${c.email} ${c.contact} ${c.country} ${c.industry} ${c.senderAccount ?? ""} ${latest(c)?.subject ?? ""} ${c.workflow?.tags.join(" ") ?? ""} ${JSON.stringify(c.sourceRows ?? [])}`.toLowerCase(),
         ]),
-      ),
-    [state?.customers],
+      )
+      : undefined,
+    [hasQuery, state?.customers],
   );
   useEffect(() => {
-    setSelected([]);
+    setSelected(new Set());
   }, [query, filter, queueSenderFilter]);
-  if (!state)
-    return (
-      <div className="loading">
-        <Loader2 className="spin" /> 正在打开工作区
-      </div>
-    );
-  const all = state.customers;
+  const all = state?.customers ?? emptyCustomers;
   const reviewCount = all.filter((c) => c.status === "review").length;
-  const base =
-    page === "review"
-      ? all.filter((c) => ["review", "approved"].includes(c.status))
-      : page === "queue"
-        ? all.filter((c) =>
-            ["queued", "sending", "sent", "failed", "uncertain"].includes(
-              c.status,
-            ),
-          )
-        : all;
+  const base = useMemo(() => {
+    if (page === "review") return all.filter((c) => ["review", "approved"].includes(c.status));
+    if (page === "queue") return all.filter((c) =>
+      ["queued", "sending", "sent", "failed", "uncertain"].includes(c.status),
+    );
+    return all;
+  }, [all, page]);
   const queueSenders = Array.from(
     new Set(
       [...senderAccounts.map((account) => account.email), ...base.map((c) => c.senderAccount)]
@@ -410,7 +414,7 @@ function App() {
       ? [{ value: "unassigned", label: "未设置发件账号" }]
       : []),
   ];
-  const rows = base.filter(
+  const rows = useMemo(() => base.filter(
     (c) =>
       (filter === "all" || c.status === filter) &&
       (page !== "queue" ||
@@ -418,8 +422,22 @@ function App() {
         (queueSenderFilter === "unassigned"
           ? !c.senderAccount
           : c.senderAccount?.trim().toLowerCase() === queueSenderFilter)) &&
-      (searchIndex.get(c.id) ?? "").includes(query.toLowerCase()),
-  );
+      (!deferredQuery || !!searchIndex?.get(c.id)?.includes(deferredQuery)),
+  ), [base, deferredQuery, filter, page, queueSenderFilter, searchIndex]);
+  const customerWindow = useCustomerWindow(rows.length, JSON.stringify([page, filter, deferredQuery, queueSenderFilter]));
+  const revealCustomer = useRef(customerWindow.reveal);
+  revealCustomer.current = customerWindow.reveal;
+  useLayoutEffect(() => {
+    if (activeId) revealCustomer.current(rows.findIndex((customer) => customer.id === activeId));
+    // Reveal explicit selections without pulling the scroll position back on list refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, customerWindow.ready, page]);
+  if (!state)
+    return (
+      <div className="loading">
+        <Loader2 className="spin" /> 正在打开工作区
+      </div>
+    );
   // A remembered customer is valid only on the current page. Never render a
   // stale detail pane when the current list is empty (or the customer was
   // deleted, filtered out, or moved to another status).
@@ -450,7 +468,9 @@ function App() {
         )
         .map((r) => r.message)
     : [];
-  const chosen = all.filter((c) => selected.includes(c.id));
+  const columnCount = 4 + listColumns.length + (page === "review" || page === "queue" ? 2 : 0) + (queueMeta ? 3 : 0);
+  const allSelected = rows.length > 0 && rows.every((customer) => selected.has(customer.id));
+  const chosen = selected.size ? all.filter((c) => selected.has(c.id)) : emptyCustomers;
   const approveIds = chosen
     .filter((c) => c.status === "review" && !c.blocked)
     .map((c) => c.id);
@@ -485,9 +505,12 @@ function App() {
       setActiveId(undefined);
     });
   const toggle = (id: string) =>
-    setSelected((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const pick = (c: Customer) =>
     navigateSafely(() => {
       setEditorDirty(false);
@@ -495,46 +518,6 @@ function App() {
       localStorage.setItem(focusKey(page), c.id);
       setTab("mail");
     });
-  async function readImportFile(file: File): Promise<Record<string, string>[]> {
-    let data: Record<string, string>[];
-    if (/\.xlsx$/i.test(file.name)) {
-      const Excel = await import("exceljs");
-      const workbook = new Excel.Workbook();
-      await workbook.xlsx.load(await file.arrayBuffer());
-      const sheet = workbook.worksheets[0];
-      if (!sheet) throw new Error("工作簿为空");
-      const headers = uniqueImportHeaders(
-        Array.from(
-          { length: sheet.columnCount },
-          (_, i) => sheet.getRow(1).getCell(i + 1).text,
-        ),
-      );
-      data = [];
-      sheet.eachRow((row, index) => {
-        if (index > 1) {
-          const item: Record<string, string> = {};
-          headers.forEach((h, i) => {
-            const cell = row.getCell(i + 1);
-            item[h] = cell.text;
-          });
-          data.push(item);
-        }
-      });
-    } else {
-      const parsed = Papa.parse<Record<string, unknown>>(await file.text(), {
-        header: true,
-        skipEmptyLines: true,
-      });
-      if (parsed.errors.length)
-        throw new Error("CSV 格式错误，请检查引号和分隔符");
-      data = parsed.data.map((row) =>
-        Object.fromEntries(
-          Object.entries(row).map(([k, v]) => [k, String(v ?? "")]),
-        ),
-      );
-    }
-    return data;
-  }
   return (
     <div
       className={`app ${collapsed ? "compact" : ""} ${isDesktop ? "desktop-shell" : ""}`}
@@ -769,7 +752,7 @@ function App() {
                           className={filter === id ? "selected" : ""}
                           onClick={() => {
                             setFilter(id);
-                            setSelected([]);
+                            setSelected(new Set());
                           }}
                         >
                           {label}
@@ -790,15 +773,10 @@ function App() {
                       />
                     </div>
                   </div>
-                  <div className="table-scroll">
+                  <div className="table-scroll" ref={customerWindow.ref} onScroll={customerWindow.onScroll}>
                     <table
-                      className={
-                        page === "customers"
-                          ? "customer-data-table"
-                          : page === "queue"
-                            ? "queue-data-table"
-                            : undefined
-                      }
+                      className={`virtual-customer-table ${page === "customers" ? "customer-data-table" : page === "queue" ? "queue-data-table" : ""}`}
+                      aria-rowcount={rows.length + 1}
                       style={
                         page === "customers"
                           ? {
@@ -818,16 +796,14 @@ function App() {
                               ref={(el) => {
                                 if (el)
                                   el.indeterminate =
-                                    rows.some((c) => selected.includes(c.id)) &&
-                                    !rows.every((c) => selected.includes(c.id));
+                                    rows.some((c) => selected.has(c.id)) &&
+                                    !allSelected;
                               }}
-                              checked={
-                                rows.length > 0 &&
-                                rows.every((c) => selected.includes(c.id))
-                              }
+                              checked={allSelected}
+                              disabled={query.toLowerCase() !== deferredQuery}
                               onChange={(e) =>
                                 setSelected(
-                                  e.target.checked ? rows.map((c) => c.id) : [],
+                                  e.target.checked ? new Set(rows.map((c) => c.id)) : new Set(),
                                 )
                               }
                             />
@@ -875,14 +851,34 @@ function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {rows.map((c, i) => (
+                        {customerWindow.before > 0 && (
+                          <tr aria-hidden="true" className="customer-spacer">
+                            <td colSpan={columnCount} style={{ height: customerWindow.before }} />
+                          </tr>
+                        )}
+                        {rows.slice(customerWindow.start, customerWindow.end).map((c, offset) => {
+                          const index = customerWindow.start + offset;
+                          return (
                           <tr
                             key={c.id}
                             className={active?.id === c.id ? "active-row" : ""}
                             tabIndex={0}
+                            data-customer-index={index}
+                            aria-rowindex={index + 2}
                             aria-selected={active?.id === c.id}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter") pick(c);
+                              if (e.key === "Enter" && e.target === e.currentTarget) pick(c);
+                              let next = -1;
+                              if (e.key === "ArrowDown") next = index + 1;
+                              if (e.key === "ArrowUp") next = index - 1;
+                              if (e.key === "Tab" && !e.shiftKey && e.target !== e.currentTarget && index + 1 === customerWindow.end)
+                                next = index + 1;
+                              if (e.key === "Tab" && e.shiftKey && e.target === e.currentTarget && index === customerWindow.start)
+                                next = index - 1;
+                              if (next >= 0 && next < rows.length) {
+                                e.preventDefault();
+                                customerWindow.reveal(next, true);
+                              }
                             }}
                             onClick={() => pick(c)}
                           >
@@ -890,7 +886,7 @@ function App() {
                               <input
                                 type="checkbox"
                                 aria-label={`选择 ${c.name}`}
-                                checked={selected.includes(c.id)}
+                                checked={selected.has(c.id)}
                                 onChange={() => toggle(c.id)}
                               />
                             </td>
@@ -980,7 +976,13 @@ function App() {
                               <ChevronRight className="row-arrow" size={15} />
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
+                        {customerWindow.after > 0 && (
+                          <tr aria-hidden="true" className="customer-spacer">
+                            <td colSpan={columnCount} style={{ height: customerWindow.after }} />
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                     {rows.length === 0 && (
@@ -1023,9 +1025,9 @@ function App() {
                       </div>
                     )}
                   </div>
-                  {selected.length > 0 && (
+                  {selected.size > 0 && (
                     <div className="selection-bar">
-                      <span>已选 {selected.length} 项</span>
+                      <span>已选 {selected.size} 项</span>
                       <div>
                         {page === "queue" ? (
                           cancelIds.length > 0 && (
@@ -1039,7 +1041,7 @@ function App() {
                                       ids: cancelIds,
                                     }),
                                   "已取消排队",
-                                ).then((ok) => ok && setSelected([]))
+                                ).then((ok) => ok && setSelected(new Set()))
                               }
                             >
                               <XCircle size={14} />
@@ -1121,7 +1123,7 @@ function App() {
                         <button
                           className="icon-button"
                           aria-label="取消选择"
-                          onClick={() => setSelected([])}
+                          onClick={() => setSelected(new Set())}
                         >
                           <X size={14} />
                         </button>
@@ -1477,7 +1479,7 @@ function App() {
                                     className="button"
                                     disabled={busy || editorDirty}
                                     onClick={() => {
-                                      setSelected([active.id]);
+                                      setSelected(new Set([active.id]));
                                       setModal("reject");
                                     }}
                                   >
@@ -1507,7 +1509,7 @@ function App() {
                                       busy || editorDirty || active.blocked
                                     }
                                     onClick={() => {
-                                      setSelected([active.id]);
+                                      setSelected(new Set([active.id]));
                                       setModal("send");
                                     }}
                                   >
@@ -1524,7 +1526,7 @@ function App() {
                                       active.status === "failed"
                                     }
                                     onClick={() => {
-                                      setSelected([active.id]);
+                                      setSelected(new Set([active.id]));
                                       setModal("approve");
                                     }}
                                   >
@@ -1647,11 +1649,13 @@ function App() {
       )}
 
       {replyComposer && (
+        <React.Suspense fallback={<div role="status">正在打开写邮件…</div>}>
         <MailComposer
           account={replyComposer.account}
           initial={replyComposer}
           close={() => setReplyComposer(undefined)}
         />
+        </React.Suspense>
       )}
 
       {modal && (
@@ -1685,7 +1689,6 @@ function App() {
                 );
                 return result;
               }}
-              readFile={readImportFile}
               submit={async (customers, overwrite) => {
                 if (
                   !(await command(
@@ -1726,7 +1729,7 @@ function App() {
                 const feedback = String(
                   new FormData(e.currentTarget).get("feedback"),
                 );
-                if (!selected.length) return;
+                if (!selected.size) return;
                 const ids = [...selected];
                 command(
                   { type: "reject", ids, feedback },
@@ -1897,7 +1900,7 @@ function App() {
                 ).then((ok) => {
                   if (!ok) return;
                   setDraftDelete(undefined);
-                  setSelected((list) => list.filter((id) => !ids.includes(id)));
+                  setSelected((list) => new Set([...list].filter((id) => !ids.includes(id))));
                   if (active && ids.includes(active.id)) setActiveId(undefined);
                 });
               }}
@@ -1954,7 +1957,7 @@ function App() {
                 ).then((ok) => {
                   if (!ok) return;
                   setCustomerDelete(undefined);
-                  setSelected((list) => list.filter((id) => !ids.includes(id)));
+                  setSelected((list) => new Set([...list].filter((id) => !ids.includes(id))));
                   if (active && ids.includes(active.id)) setActiveId(undefined);
                 });
               }}

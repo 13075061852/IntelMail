@@ -21,7 +21,7 @@ export function useUnsaved(dirty: boolean, save: () => Promise<boolean>) {
 export function finishFormSave(form: HTMLFormElement, success: boolean) {
   form.dispatchEvent(new CustomEvent("saved", { detail: success }));
 }
-export function useDirtyForm() {
+export function useDirtyForm(resetKey?: string) {
   const ref = useRef<HTMLFormElement>(null);
   const [dirty, setDirty] = useState(false);
   useEffect(() => {
@@ -32,6 +32,7 @@ export function useDirtyForm() {
         [...new FormData(form)].filter(([name]) => !/password/i.test(name)),
       );
     let baseline = serialize();
+    setDirty(false);
     const change = () =>
       queueMicrotask(() => setDirty(serialize() !== baseline));
     const saved = (event: Event) => {
@@ -48,7 +49,7 @@ export function useDirtyForm() {
       form.removeEventListener("change", change);
       form.removeEventListener("saved", saved);
     };
-  }, []);
+  }, [resetKey]);
   useUnsaved(
     dirty,
     () =>

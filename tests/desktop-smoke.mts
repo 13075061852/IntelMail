@@ -1292,6 +1292,15 @@ try {
     await expect(bulkDelete).toBeDisabled();
     await page.getByRole("button", { name: "完成", exact: true }).click();
     await expect(page.locator(".gmail-row-select")).toHaveCount(0);
+    await page.route("https://tracker.invalid/pixel", (route) =>
+      route.fulfill({
+        contentType: "image/png",
+        body: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCGUAAAAASUVORK5CYII=",
+          "base64",
+        ),
+      }),
+    );
     await page.locator(".gmail-row").click();
     await expect(
       page.frameLocator(".gmail-message-frame").locator("body"),
@@ -1299,8 +1308,17 @@ try {
     await expect(
       page.locator(".gmail-reader img,.gmail-reader script"),
     ).toHaveCount(0);
+    const mailFrame = page.frameLocator(".gmail-message-frame");
+    await expect(mailFrame.locator("script")).toHaveCount(0);
+    await expect
+      .poll(() =>
+        mailFrame
+          .locator('img[src="https://tracker.invalid/pixel"]')
+          .evaluate((image: HTMLImageElement) => image.naturalWidth),
+      )
+      .toBe(1);
     await expect(
-      page.frameLocator(".gmail-message-frame").locator("script,img"),
+      page.getByRole("button", { name: "显示邮件图片" }),
     ).toHaveCount(0);
     const mailFrameHeight = await page
       .locator(".gmail-message-frame")

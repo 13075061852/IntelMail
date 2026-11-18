@@ -63,6 +63,7 @@ test("Zoho Mail uses its IMAP endpoint and becomes the active inbox provider", a
     (opts) => {
       options.push(opts);
       return {
+        usable: true,
         connect: async () => {},
         getMailboxLock: async () => ({ release() {} }),
         mailbox: { path: "INBOX" },
@@ -77,8 +78,10 @@ test("Zoho Mail uses its IMAP endpoint and becomes the active inbox provider", a
   );
 
   await service.connect();
+  await Promise.all([service.verify(), service.verify()]);
 
-  assert.ok(options.length > 0);
+  // The command socket handles all three commands, alongside one IDLE socket.
+  assert.equal(options.length, 2);
   for (const option of options) {
     assert.equal(option.host, "imap.zoho.com");
     assert.equal(option.port, 993);

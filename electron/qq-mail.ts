@@ -24,7 +24,7 @@ const idPattern = /^(?:qq|zoho|fastmail)-(?:([a-z]+)-)?(\d{1,20})$/;
 type QQStore = Pick<
   Store,
   "get" | "secret" | "mutate" | "setSecret" | "deleteSecret"
->;
+> & Partial<Pick<Store, "settings">>;
 type QQFactory = (
   options: ConstructorParameters<typeof ImapFlow>[0],
 ) => ImapFlow;
@@ -70,6 +70,10 @@ export class QQMailService {
   private generation = 0;
   private imapDirect = false;
   private idleClient?: ImapFlow;
+  private commandClient?: ImapFlow;
+  private commandTimer?: ReturnType<typeof setTimeout>;
+  private sentFolder?: string;
+  private commands: Promise<unknown> = Promise.resolve();
   private factory: QQFactory;
 
   constructor(
@@ -83,11 +87,15 @@ export class QQMailService {
   }
 
   // The same IMAP implementation serves QQ, Fastmail and Zoho Mail.
+  private settings() {
+    return this.store.settings?.() ?? this.store.get().settings;
+  }
+
   private get fastmail() {
-    return this.store.get().settings.smtpHost === "smtp.fastmail.com";
+    return this.settings().smtpHost === "smtp.fastmail.com";
   }
   private get zoho() {
-    const host = this.store.get().settings.smtpHost.toLowerCase();
+    const host = this.settings().smtpHost.toLowerCase();
     return host === "smtp.zoho.com" || host === "smtppro.zoho.com";
   }
   private get provider() {
@@ -114,7 +122,7 @@ export class QQMailService {
         : QQ_HOST;
   }
   status(): GmailStatus {
-    const settings = this.store.get().settings;
+    const settings = this.settings();
     let email = settings.smtpUser || undefined;
     try {
       const saved = this.store.secret(this.accountSecret);
@@ -137,7 +145,7 @@ export class QQMailService {
   }
 
   private credentials() {
-    const settings = this.store.get().settings;
+    const settings = this.settings();
     const email = settings.smtpUser.trim();
     const password = this.store.secret("smtp");
     if (!email || !password)
@@ -181,52 +189,75 @@ export class QQMailService {
     return path;
   }
 
-  private async withMailbox<T>(
-    folder: QQFolder,
-    work: (client: ImapFlow) => Promise<T>,
-  ) {
-    let client: ImapFlow | undefined;
-    const openMailbox = async (direct = false) => {
-      client = await this.client(30000, direct);
-      await client.connect();
-      if (direct) this.imapDirect = true;
-      const path = folder === "inbox" ? "INBOX" : await this.sentPath(client);
-      const lock = await client.getMailboxLock(path);
+  private closeCommandClient() {
+    clearTimeout(this.commandTimer);
+    this.commandClient?.close();
+    this.commandClient = undefined;
+    this.sentFolder = undefined;
+  }
+
+  private withMailbox<T>(folder: QQFolder, work: (client: ImapFlow) => Promise<T>) {
+    const generation = this.generation;
+    const request = this.commands.then(async () => {
+      if (generation !== this.generation)
+        throw new GmailFailure("邮箱已切换，请重新打开邮件");
+      clearTimeout(this.commandTimer);
+      let started = false;
+      const useMailbox = async (direct = this.imapDirect) => {
+        let client = this.commandClient;
+        if (!client?.usable) {
+          this.closeCommandClient();
+          client = await this.client(30_000, direct);
+          if (generation !== this.generation) {
+            client.close();
+            throw new GmailFailure("邮箱已切换，请重新打开邮件");
+          }
+          this.commandClient = client;
+          await client.connect();
+          if (generation !== this.generation) {
+            client.close();
+            throw new GmailFailure("邮箱已切换，请重新打开邮件");
+          }
+          if (direct) this.imapDirect = true;
+        }
+        const path = folder === "inbox" ? "INBOX" : (this.sentFolder ??= await this.sentPath(client));
+        const lock = await client.getMailboxLock(path);
+        try {
+          if (generation !== this.generation)
+            throw new GmailFailure("邮箱已切换，请重新打开邮件");
+          started = true;
+          return await work(client);
+        } finally {
+          lock.release();
+        }
+      };
       try {
-        return await work(client);
+        return await useMailbox();
+      } catch (error) {
+        this.closeCommandClient();
+        const detail = String(error);
+        const retryDirect = !started && !this.imapDirect && generation === this.generation &&
+          !(error instanceof GmailFailure) &&
+          /TLS|SSL|ECONNRESET|ESOCKET|ECONNECTION|CONN/i.test(detail) &&
+          !/AUTH|LOGIN|AUTHENTICATION/i.test(detail);
+        if (retryDirect) {
+          try {
+            return await useMailbox(true);
+          } catch (retryError) {
+            this.closeCommandClient();
+            if (retryError instanceof GmailFailure) throw retryError;
+            return this.handleMailboxFailure(retryError);
+          }
+        }
+        if (error instanceof GmailFailure) throw error;
+        return this.handleMailboxFailure(error);
       } finally {
-        lock.release();
+        if (this.commandClient)
+          this.commandTimer = setTimeout(() => this.closeCommandClient(), 25_000).unref();
       }
-    };
-    try {
-      return await openMailbox();
-    } catch (initialError) {
-      const detail = `${String(initialError)}`;
-      const canRetryDirect =
-        !(initialError instanceof GmailFailure) &&
-        /TLS|SSL|ECONNRESET|ESOCKET|ECONNECTION|CONN/i.test(detail) &&
-        !/AUTH|LOGIN|AUTHENTICATION/i.test(detail);
-      if (canRetryDirect) {
-        client?.close();
-        client = undefined;
-        try {
-          return await openMailbox(true);
-        } catch (error) {
-          if (error instanceof GmailFailure) throw error;
-          return this.handleMailboxFailure(error);
-        }
-      }
-      if (initialError instanceof GmailFailure) throw initialError;
-      return this.handleMailboxFailure(initialError);
-    } finally {
-      if (client) {
-        try {
-          await client.logout();
-        } catch {
-          client.close();
-        }
-      }
-    }
+    });
+    this.commands = request.catch(() => {});
+    return request;
   }
 
   private handleMailboxFailure(error: unknown): never {
@@ -286,12 +317,13 @@ export class QQMailService {
     return !!this.idleClient && this.connected;
   }
 
-  private async startIdle() {
+  private async startIdle(generation: number) {
     this.idleClient?.close();
     this.idleClient = undefined;
     let client: ImapFlow | undefined;
     try {
       client = await this.client(0);
+      if (generation !== this.generation) { client.close(); return; }
       client.on("exists", () => this.mailChanged?.());
       client.on("close", () => {
         if (this.idleClient === client) {
@@ -301,6 +333,7 @@ export class QQMailService {
       });
       await client.connect();
       await client.mailboxOpen("INBOX", { readOnly: true });
+      if (generation !== this.generation) { client.close(); return; }
       this.idleClient = client;
       void client.idle().catch(() => {
         if (this.idleClient === client) {
@@ -311,7 +344,7 @@ export class QQMailService {
       });
     } catch {
       client?.close();
-      this.idleClient = undefined;
+      if (generation === this.generation) this.idleClient = undefined;
     }
   }
 
@@ -322,6 +355,8 @@ export class QQMailService {
     this.error = undefined;
     this.changed();
     const generation = ++this.generation;
+    this.closeCommandClient();
+    this.imapDirect = false;
     try {
       await this.withInbox(async (client) => {
         if (!client.mailbox)
@@ -339,16 +374,16 @@ export class QQMailService {
         }
         state.settings.smtpUser = email;
         state.queuePaused = true;
-      });
-      this.store.mutate((state) => {
         logQQ(state, `${this.providerName}已连接`, email);
       });
       this.storeSecret(email);
       this.connected = true;
-      await this.startIdle();
+      await this.startIdle(generation);
+      if (generation !== this.generation) return;
       this.connecting = false;
       this.changed();
     } catch (error) {
+      if (generation !== this.generation) return;
       this.connecting = false;
       this.connected = false;
       this.error =
@@ -537,13 +572,18 @@ export class QQMailService {
     return { id, unread: result.unread };
   }
 
-  disconnect() {
+  close() {
     this.generation++;
+    this.closeCommandClient();
     this.idleClient?.close();
     this.idleClient = undefined;
     this.connected = false;
     this.connecting = false;
     this.error = undefined;
+  }
+
+  disconnect() {
+    this.close();
     this.store.deleteSecret(this.accountSecret);
     this.store.mutate((state) => {
       if (state.settings.inboxProvider === this.inboxProvider)

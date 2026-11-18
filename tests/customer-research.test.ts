@@ -93,8 +93,23 @@ test("fetch failure, inaccessible website or empty pages preserve offline drafti
   });
   assert.equal(evidence.sources.length, 0);
   assert.match(evidence.attempts[0].outcome, /不允许/);
-  const payload = customerResearchPayload(c, emptyState().company, evidence);
+  const payload = customerResearchPayload(
+    c,
+    {
+      ...emptyState().company,
+      cardImage: "data:image/png;base64,large-card",
+      personalCardImage: "data:image/png;base64,large-personal-card",
+    },
+    evidence,
+  );
   assert.equal(payload.customer.originalSpreadsheetData[0].Title, "Buyer");
+  assert.equal((payload.company as Record<string, unknown>).cardImage, undefined);
+  assert.equal(
+    (payload.company as Record<string, unknown>).personalCardImage,
+    undefined,
+  );
+  assert.equal((payload.company as Record<string, unknown>).signature, undefined);
+  assert.equal(payload.senderIdentity?.companyName, emptyState().company.name);
   assert.equal(payload.customer.website, "https://example.com");
   assert.ok(payload.researchLimitations.length);
 });

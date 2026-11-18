@@ -1,7 +1,7 @@
 {
   "name": "intelmail",
   "productName": "IntelMail",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "private": true,
   "type": "module",
   "description": "AI customer research and human-reviewed email outreach",

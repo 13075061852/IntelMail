@@ -46,7 +46,7 @@ export class Mailer {
     if (last)
       this.nextAt =
         new Date(last.at).getTime() +
-        store.get().settings.intervalSeconds * 1000;
+        (store.settings?.() ?? store.get().settings).intervalSeconds * 1000;
   }
   start() {
     this.timer = setInterval(() => {
@@ -60,10 +60,10 @@ export class Mailer {
   }
   /** Saved accounts that can send without changing the inbox's active identity. */
   senderAccounts(): SenderAccount[] {
-    const state = this.store.get();
+    const settings = this.settings();
     const senders: SenderAccount[] = [];
-    const active = this.activeSenderEmail();
-    for (const account of savedMailAccounts(state.settings)) {
+    const active = this.activeSenderEmail(settings);
+    for (const account of savedMailAccounts(settings)) {
       if (account.smtpUser && account.smtpPasswordSet)
         senders.push({
           id: `smtp:${account.id}`,
@@ -92,8 +92,10 @@ export class Mailer {
       });
     return senders;
   }
-  private activeSenderEmail() {
-    const settings = this.store.get().settings;
+  private settings() {
+    return this.store.settings?.() ?? this.store.get().settings;
+  }
+  private activeSenderEmail(settings = this.settings()) {
     if (settings.mailTransport === "google-api")
       return this.googleGmail?.status().email;
     if (settings.mailTransport === "codex-gmail")
@@ -104,7 +106,7 @@ export class Mailer {
     const normalized = email?.toLowerCase();
     const senders = this.senderAccounts();
     if (!id && !normalized) {
-      const settings = this.store.get().settings;
+      const settings = this.settings();
       const activeEmail =
         settings.mailTransport === "google-api"
           ? this.googleGmail?.status().email
@@ -201,7 +203,7 @@ export class Mailer {
     return now >= start && this.scheduledSentToday(state, start) < this.batchTarget(state);
   }
   private async transport(
-    s = this.store.get().settings,
+    s = this.settings(),
     mode: "send" | "test" = "send",
     smtpPassword?: string,
   ) {
@@ -335,7 +337,7 @@ export class Mailer {
     if (this.testing) throw new Error("已有邮箱连接测试正在进行，请等待结果");
     this.testing = true;
     const started = Date.now();
-    const settings = this.store.get().settings;
+    const settings = this.settings();
     try {
       const { transport: t, route } = await this.transport(settings, "test");
       try {
@@ -517,7 +519,7 @@ export class Mailer {
     return result;
   }
   async tick() {
-    if (this.running || Date.now() < this.nextAt) return;
+    if (this.running || Date.now() < this.nextAt || this.store.queueIsPaused?.()) return;
     const state = this.store.get();
     if (state.queuePaused || state.demo) return;
     if (!this.canSendScheduled(state)) return;

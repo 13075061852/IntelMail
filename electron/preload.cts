@@ -45,6 +45,7 @@ const bridge: Bridge = {
   },
   gmailAction: (action) => ipcRenderer.invoke("gmail:action", action),
   gmailInbox: () => ipcRenderer.invoke("gmail:inbox"),
+  getCachedSentMail: () => ipcRenderer.invoke("gmail:sent-cache"),
   gmailSent: () => ipcRenderer.invoke("gmail:sent"),
   gmailRead: (id) => ipcRenderer.invoke("gmail:read", id),
   gmailDelete: (id) => ipcRenderer.invoke("gmail:delete", id),
@@ -89,6 +90,7 @@ const bridge: Bridge = {
     ipcRenderer.on("leads:progress", listener);
     return () => ipcRenderer.removeListener("leads:progress", listener);
   },
+  getCachedProductCatalog: () => ipcRenderer.invoke("company:product-catalog-cache"),
   getProductCatalog: () => ipcRenderer.invoke("company:product-catalog"),
   command: (command) => ipcRenderer.invoke("command", command),
   generate: (ids) => ipcRenderer.invoke("generate", ids),

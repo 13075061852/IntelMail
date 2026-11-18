@@ -3,6 +3,7 @@ import {
   Building2,
   Check,
   Clock3,
+  Contact,
   Image as ImageIcon,
   Mail,
   Loader2,
@@ -27,8 +28,9 @@ import { Dialog } from "./Dialog";
 import { MailAccounts } from "./MailAccounts";
 import { ModelSettings } from "./ModelAuth";
 import { Select } from "./Select";
-import { finishFormSave, useDirtyForm } from "./UnsavedChanges";
+import { finishFormSave, navigateSafely, useDirtyForm } from "./UnsavedChanges";
 import { WorkspacePanel } from "./WorkspacePanel";
+import "./company-page.css";
 type ProductCatalog = Awaited<ReturnType<typeof api.getProductCatalog>>;
 
 export function CompanyForm({
@@ -38,12 +40,13 @@ export function CompanyForm({
   state: AppState;
   save: (c: AppState["company"], account?: string) => Promise<boolean>;
 }) {
-  const { ref: companyFormRef, dirty } = useDirtyForm();
   const [accounts, setAccounts] = useState<SenderAccount[]>([]);
   const [account, setAccount] = useState("");
+  const { ref: companyFormRef, dirty } = useDirtyForm(account);
   const activeAccountRef = useRef("");
   const accountReady = accounts.length === 0 || !!account;
-  const profile = state.companyProfiles?.[account.toLowerCase()] ?? state.company;
+  const profile =
+    state.companyProfiles?.[account.toLowerCase()] ?? state.company;
   const [preview, setPreview] = useState<Company>(profile);
   const [cardOpen, setCardOpen] = useState(false);
   const [personalCardOpen, setPersonalCardOpen] = useState(false);
@@ -117,38 +120,54 @@ export function CompanyForm({
       attachPersonalCard: data.get("attachPersonalCard") === "on",
     } as Company);
   };
-  const previewEmail = account || state.settings.smtpUser || "dawson@dawnrisecamp.com";
+  const previewEmail =
+    account || state.settings.smtpUser || "dawson@dawnrisecamp.com";
   const saveCard = async (image?: string, personal = false) => {
     const form = companyFormRef.current;
     if (!form || !accountReady || !form.reportValidity()) return false;
     const data = new FormData(form);
-    const ok = await save({
-      ...profile,
-      ...Object.fromEntries(data),
-      attachBusinessCard: data.get("attachBusinessCard") === "on",
-      attachPersonalCard: data.get("attachPersonalCard") === "on",
-      ...(personal ? { personalCardImage: image } : { cardImage: image }),
-    } as Company, account || undefined);
+    const ok = await save(
+      {
+        ...profile,
+        ...Object.fromEntries(data),
+        attachBusinessCard: data.get("attachBusinessCard") === "on",
+        attachPersonalCard: data.get("attachPersonalCard") === "on",
+        ...(personal ? { personalCardImage: image } : { cardImage: image }),
+      } as Company,
+      account || undefined,
+    );
     finishFormSave(form, ok);
     return ok;
   };
   return (
-    <div className="form-page company-page">
-      <div className="page-heading company-page-heading">
+    <div className="company-page">
+      <header className="page-heading company-page-header">
         <h1>公司资料</h1>
-        <div className="company-page-actions">
-          <button
-            className={`button company-save-button${dirty ? " primary" : ""}`}
-            type="submit"
-            form="company-profile-form"
-            disabled={!dirty || !accountReady}
-          >
-            保存资料
-          </button>
-        </div>
-      </div>
+        {accounts.length > 0 && (
+          <Select
+            className="company-profile-account"
+            ariaLabel="公司资料所属发件账号"
+            value={account}
+            onChange={(next) => navigateSafely(() => setAccount(next))}
+            menuMinWidth={320}
+            options={accounts.map((item) => ({
+              value: item.email,
+              label: item.label,
+            }))}
+          />
+        )}
+        <button
+          className={`button company-save-button${dirty ? " primary" : ""}`}
+          type="submit"
+          form="company-profile-form"
+          disabled={!dirty || !accountReady}
+        >
+          保存资料
+        </button>
+      </header>
       <form
         id="company-profile-form"
+        className="company-page-scroll"
         ref={companyFormRef}
         onChange={updatePreview}
         onSubmit={async (e) => {
@@ -156,113 +175,112 @@ export function CompanyForm({
           if (!accountReady) return;
           const form = e.currentTarget;
           const data = new FormData(form);
-          const ok = await save({
-            ...profile,
-            ...(Object.fromEntries(data) as unknown as AppState["company"]),
-            attachBusinessCard: data.get("attachBusinessCard") === "on",
-            attachPersonalCard: data.get("attachPersonalCard") === "on",
-            // The card editor is a dialog, so its image never reaches FormData.
-            ...(profile.cardImage
-              ? { cardImage: profile.cardImage }
-              : {}),
-          }, account || undefined);
+          const ok = await save(
+            {
+              ...profile,
+              ...(Object.fromEntries(data) as unknown as AppState["company"]),
+              attachBusinessCard: data.get("attachBusinessCard") === "on",
+              attachPersonalCard: data.get("attachPersonalCard") === "on",
+              // The card editor is a dialog, so its image never reaches FormData.
+              ...(profile.cardImage ? { cardImage: profile.cardImage } : {}),
+            },
+            account || undefined,
+          );
           finishFormSave(form, ok);
         }}
       >
-        <div className="settings-section" key={account}>
-          {accounts.length > 0 && (
-            <div className="company-profile-switcher">
-              <div className="company-profile-identity">
-                <span className="company-profile-icon" aria-hidden="true">
-                  <Mail size={15} />
-                </span>
-                <span>
-                  <strong>当前发件身份</strong>
-                  <small>资料、签名和名片将随此账号发送</small>
-                </span>
+        <div className="company-page-content" key={account}>
+          <div className="company-details">
+            <section
+              className="company-panel"
+              aria-labelledby="company-info-title"
+            >
+              <div className="company-panel-heading">
+                <Building2 size={20} aria-hidden="true" />
+                <h2 id="company-info-title">公司信息</h2>
               </div>
-              <label className="company-profile-account">
-                <Select
-                  ariaLabel="公司资料所属发件账号"
-                  value={account}
-                  onChange={setAccount}
-                  options={accounts.map((item) => ({
-                    value: item.email,
-                    label: item.label,
-                  }))}
-                />
-              </label>
-            </div>
-          )}
-          <div className="form-grid" key={account}>
-            <label>
-              公司名称
-              <input name="name" defaultValue={profile.name} required />
-            </label>
-            <label>
-              网站
-              <input
-                name="website"
-                type="url"
-                defaultValue={profile.website}
-              />
-            </label>
-            <label>
-              联系人
-              <input
-                name="contactName"
-                defaultValue={profile.contactName}
-                required
-              />
-            </label>
-            <label>
-              联系电话
-              <input name="phone" defaultValue={profile.phone} />
-            </label>
-            <label>
-              地址
-              <input name="address" defaultValue={profile.address} />
-            </label>
-            <label className="full">
-              产品与服务
-              <textarea
-                name="products"
-                rows={4}
-                defaultValue={profile.products}
-                required
-              />
-            </label>
-            <label className="full">
-              优势与写作约束
-              <textarea
-                name="advantages"
-                rows={3}
-                defaultValue={profile.advantages}
-              />
-            </label>
-            <label>
-              邮件语言
-              <Select
-                name="language"
-                ariaLabel="邮件语言"
-                defaultValue={profile.language}
-                options={[
-                  { value: "English", label: "English" },
-                  { value: "简体中文", label: "简体中文" },
-                  { value: "Deutsch", label: "Deutsch" },
-                  { value: "Français", label: "Français" },
-                  { value: "Español", label: "Español" },
-                ]}
-              />
-            </label>
-            <label className="full">
-              签名
-              <textarea
-                name="signature"
-                rows={3}
-                defaultValue={profile.signature}
-              />
-            </label>
+              <div className="form-grid">
+                <label>
+                  公司名称
+                  <input name="name" defaultValue={profile.name} required />
+                </label>
+                <label>
+                  网站
+                  <input
+                    name="website"
+                    type="url"
+                    defaultValue={profile.website}
+                  />
+                </label>
+                <label>
+                  联系人
+                  <input
+                    name="contactName"
+                    defaultValue={profile.contactName}
+                    required
+                  />
+                </label>
+                <label>
+                  联系电话
+                  <input name="phone" defaultValue={profile.phone} />
+                </label>
+                <label className="full">
+                  地址
+                  <input name="address" defaultValue={profile.address} />
+                </label>
+                <label className="full">
+                  产品与服务
+                  <textarea
+                    name="products"
+                    rows={4}
+                    defaultValue={profile.products}
+                    required
+                  />
+                </label>
+              </div>
+            </section>
+            <section
+              className="company-panel"
+              aria-labelledby="company-mail-title"
+            >
+              <div className="company-panel-heading">
+                <Mail size={20} aria-hidden="true" />
+                <h2 id="company-mail-title">邮件设置</h2>
+              </div>
+              <div className="company-mail-fields form-grid">
+                <label>
+                  邮件语言
+                  <Select
+                    name="language"
+                    ariaLabel="邮件语言"
+                    defaultValue={profile.language}
+                    options={[
+                      { value: "English", label: "English" },
+                      { value: "简体中文", label: "简体中文" },
+                      { value: "Deutsch", label: "Deutsch" },
+                      { value: "Français", label: "Français" },
+                      { value: "Español", label: "Español" },
+                    ]}
+                  />
+                </label>
+                <label>
+                  优势与写作约束
+                  <textarea
+                    name="advantages"
+                    rows={3}
+                    defaultValue={profile.advantages}
+                  />
+                </label>
+                <label>
+                  签名
+                  <textarea
+                    name="signature"
+                    rows={5}
+                    defaultValue={profile.signature}
+                  />
+                </label>
+              </div>
+            </section>
           </div>
           {catalog && false && (
             <section
@@ -333,112 +351,121 @@ export function CompanyForm({
               )}
             </section>
           )}
-          <div className="card-previews" aria-label="名片预览">
-            <section className="card-preview-panel">
-              <div className="section-title">
-                <ImageIcon size={18} />
-                <h2>开发信名片预览</h2>
-                <button
-                  type="button"
-                  className="text-button card-edit-button"
-                  onClick={() => setCardOpen(true)}
+          <section
+            className="company-panel company-cards"
+            aria-labelledby="company-cards-title"
+          >
+            <div className="company-panel-heading">
+              <Contact size={20} aria-hidden="true" />
+              <h2 id="company-cards-title">名片</h2>
+            </div>
+            <div className="card-previews">
+              <section className="card-preview-panel">
+                <div className="section-title">
+                  <ImageIcon size={18} />
+                  <h3>开发信名片预览</h3>
+                  <button
+                    type="button"
+                    className="text-button card-edit-button"
+                    onClick={() => setCardOpen(true)}
+                  >
+                    <Pencil size={13} />
+                    编辑名片
+                  </button>
+                  <label className="card-attach-toggle">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      name="attachBusinessCard"
+                      defaultChecked={profile.attachBusinessCard !== false}
+                    />
+                    附带名片
+                  </label>
+                </div>
+                <div
+                  className={`company-card-frame card-preview-canvas ${
+                    includeBusinessCard(preview) ? "" : "disabled"
+                  }`.trim()}
                 >
-                  <Pencil size={13} />
-                  编辑名片
-                </button>
-                <label className="card-attach-toggle">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    name="attachBusinessCard"
-                    defaultChecked={preview.attachBusinessCard !== false}
-                  />
-                  附带名片
-                </label>
-              </div>
-              <div
-                className={`company-card-frame card-preview-canvas ${
-                  includeBusinessCard(preview) ? "" : "disabled"
-                }`.trim()}
-              >
-                <img
-                  src={businessCardDataUrl(preview, previewEmail)}
-                  alt={`${preview.name || "公司"}开发信名片预览`}
-                />
-              </div>
-            </section>
-            <section className="card-preview-panel">
-              <div className="section-title">
-                <ImageIcon size={18} />
-                <h2>个人名片</h2>
-                <button
-                  type="button"
-                  className="text-button card-edit-button"
-                  onClick={() => setPersonalCardOpen(true)}
-                >
-                  <Pencil size={13} />
-                  替换图片
-                </button>
-                <label className="card-attach-toggle">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    name="attachPersonalCard"
-                    defaultChecked={profile.attachPersonalCard === true}
-                  />
-                  附带个人名片
-                </label>
-              </div>
-              <div className="personal-card-editor card-preview-canvas">
-                <div className="personal-card-image-preview">
                   <img
-                    src={personalCardImage(preview)}
-                    alt="个人名片图片预览"
+                    src={businessCardDataUrl(preview, previewEmail)}
+                    alt={`${preview.name || "公司"}开发信名片预览`}
                   />
                 </div>
-                <div className="personal-card-fields">
-                  <label>
-                    姓名
+              </section>
+              <section className="card-preview-panel">
+                <div className="section-title">
+                  <ImageIcon size={18} />
+                  <h3>个人名片</h3>
+                  <button
+                    type="button"
+                    className="text-button card-edit-button"
+                    onClick={() => setPersonalCardOpen(true)}
+                  >
+                    <Pencil size={13} />
+                    替换图片
+                  </button>
+                  <label className="card-attach-toggle">
                     <input
-                      name="personalName"
-                      defaultValue={profile.personalName || "TOM ZHANG"}
-                      maxLength={100}
+                      type="checkbox"
+                      role="switch"
+                      name="attachPersonalCard"
+                      defaultChecked={profile.attachPersonalCard === true}
                     />
-                  </label>
-                  <label>
-                    职位
-                    <input
-                      name="personalTitle"
-                      defaultValue={
-                        profile.personalTitle || "Sales Manager, Outdoor Gear"
-                      }
-                      maxLength={160}
-                    />
-                  </label>
-                  <label>
-                    邮箱
-                    <input
-                      name="personalEmail"
-                      type="email"
-                      defaultValue={
-                        profile.personalEmail || "tom@dawnriseteam.com"
-                      }
-                    />
-                  </label>
-                  <label>
-                    网站
-                    <input
-                      name="personalWebsite"
-                      defaultValue={
-                        profile.personalWebsite || "dawnrisecamp.com"
-                      }
-                      maxLength={200}
-                    />
+                    附带个人名片
                   </label>
                 </div>
-              </div>
-            </section>
-          </div>
+                <div className="personal-card-editor card-preview-canvas">
+                  <div className="personal-card-image-preview">
+                    <img
+                      src={personalCardImage(preview)}
+                      alt="个人名片图片预览"
+                    />
+                  </div>
+                  <div className="personal-card-fields">
+                    <label>
+                      姓名
+                      <input
+                        name="personalName"
+                        defaultValue={profile.personalName || "TOM ZHANG"}
+                        maxLength={100}
+                      />
+                    </label>
+                    <label>
+                      职位
+                      <input
+                        name="personalTitle"
+                        defaultValue={
+                          profile.personalTitle || "Sales Manager, Outdoor Gear"
+                        }
+                        maxLength={160}
+                      />
+                    </label>
+                    <label>
+                      邮箱
+                      <input
+                        name="personalEmail"
+                        type="email"
+                        defaultValue={
+                          profile.personalEmail || "tom@dawnriseteam.com"
+                        }
+                      />
+                    </label>
+                    <label>
+                      网站
+                      <input
+                        name="personalWebsite"
+                        defaultValue={
+                          profile.personalWebsite || "dawnrisecamp.com"
+                        }
+                        maxLength={200}
+                      />
+                    </label>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </section>
         </div>
       </form>
       {personalCardOpen && (
@@ -567,6 +594,7 @@ function CardEditor({
     </div>
   );
 }
+
 export function SettingsForm({
   state,
   save,
@@ -590,7 +618,7 @@ export function SettingsForm({
         <div className="page-heading settings-heading">
           <div>
             <h1>设置</h1>
-            <span className="save-state">{dirty ? "未保存" : "已保存"}</span>
+            {dirty && <span className="save-state">未保存</span>}
           </div>
           <button
             className="button primary settings-save"

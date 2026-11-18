@@ -5,11 +5,14 @@ const safeStorage = electron.safeStorage;
 import { mkdirSync, writeFileSync } from "node:fs";
 import { exportBusiness } from "../shared/backup.js";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { entityKeys } from "../shared/state-delta.js";
 import {
   defaultCompany,
   emptyState,
   log,
   type AppState,
+  type Settings,
 } from "../shared/domain.js";
 import { retireGoogleApi, retiredGoogleSecrets } from "./mail-migration.js";
 export class Store {
@@ -35,7 +38,7 @@ export class Store {
       throw new Error("数据库版本高于当前程序，请使用更新版本打开");
     }
     this.db.exec(
-      "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS secrets (id TEXT PRIMARY KEY, value BLOB NOT NULL); CREATE TABLE IF NOT EXISTS mail_bodies (account TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY(account,id)); CREATE TABLE IF NOT EXISTS mailbox_snapshots (account TEXT PRIMARY KEY, messages TEXT NOT NULL, saved_at INTEGER NOT NULL);", 
+      "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS secrets (id TEXT PRIMARY KEY, value BLOB NOT NULL); CREATE TABLE IF NOT EXISTS mail_bodies (account TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY(account,id)); CREATE TABLE IF NOT EXISTS mailbox_snapshots (account TEXT PRIMARY KEY, messages TEXT NOT NULL, saved_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS runtime_cache (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     );
     if (
       !this.db.prepare("SELECT id FROM state WHERE id=1").get() &&
@@ -69,8 +72,10 @@ export class Store {
           "CREATE TABLE IF NOT EXISTS entities (kind TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS workspace_meta (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
         );
         this.entitiesReady = true;
-        this.writeEntities(previous);
+        const written = this.writeEntities(previous);
         this.db.exec("PRAGMA user_version=1; DELETE FROM state; COMMIT");
+        this.serialized = written.serialized;
+        this.cached = written.snapshot;
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw error;
@@ -145,6 +150,10 @@ export class Store {
     }
   }
   get(): AppState {
+    return structuredClone(this.snapshot());
+  }
+  /** Published snapshots are immutable. Call get() before changing workspace data. */
+  snapshot(): AppState {
     if (!this.cached) {
       if (!this.entitiesReady)
         this.cached = JSON.parse(
@@ -162,14 +171,7 @@ export class Store {
               .get() as { value: string }
           ).value,
         );
-        for (const kind of [
-          "customers",
-          "audit",
-          "mailDrafts",
-          "sendRecords",
-          "customerReplies",
-          "contactRules",
-        ]) {
+        for (const kind of entityKeys) {
           const rows = this.db
             .prepare("SELECT value FROM entities WHERE kind=? ORDER BY rowid")
             .all(kind) as { value: string }[];
@@ -187,29 +189,53 @@ export class Store {
         this.cached = meta;
       }
     }
-    return structuredClone(this.cached!);
+    return this.cached!;
+  }
+  settings(): Settings {
+    return structuredClone(this.snapshot().settings);
+  }
+  queueIsPaused() {
+    const { queuePaused, demo } = this.snapshot();
+    return queuePaused || demo;
+  }
+  saveSettings(settings: Settings, queuePaused: boolean) {
+    const next = structuredClone(settings);
+    this.db.prepare(
+      "UPDATE workspace_meta SET value=json_set(value,'$.settings',json(?),'$.queuePaused',json(?)) WHERE id=1",
+    ).run(JSON.stringify(next), JSON.stringify(queuePaused));
+    this.cached = { ...this.snapshot(), settings: next, queuePaused };
+    this.changed();
+  }
+  runtimeCache(key: string): string | undefined {
+    return (this.db.prepare("SELECT value FROM runtime_cache WHERE key=?").get(key) as
+      | { value: string }
+      | undefined)?.value;
+  }
+  saveRuntimeCache(key: string, value: string) {
+    this.db.prepare(
+      "INSERT INTO runtime_cache(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    ).run(key, value);
+  }
+  clearRuntimeCache(key: string) {
+    this.db.prepare("DELETE FROM runtime_cache WHERE key=?").run(key);
   }
   private writeEntities(state: AppState) {
     const meta = { ...state } as Record<string, unknown>;
+    const previous = this.cached;
+    const nextLists: Partial<Record<(typeof entityKeys)[number], unknown[]>> = {};
     const order: Record<string, string[]> = {};
     const keep = new Set<string>();
     const nextSerialized = new Map<string, string>();
     const upsert = this.db.prepare(
       "INSERT INTO entities(kind,id,value) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET value=excluded.value",
     );
-    for (const kind of [
-      "customers",
-      "audit",
-      "mailDrafts",
-      "sendRecords",
-      "customerReplies",
-      "contactRules",
-    ] as const) {
+    for (const kind of entityKeys) {
       order[kind] = [];
       const list = state[kind] ?? [];
-      list.forEach((item, index) => {
+      const previousList = previous?.[kind] ?? [];
+      const rowId = (item: unknown, index: number) => {
         const row = item as unknown as Record<string, unknown>;
-        const id = String(
+        return String(
           row.id ??
             (kind === "contactRules"
               ? row.email
@@ -217,13 +243,27 @@ export class Store {
                 ? `${row.account}:${(row.message as { id: string }).id}`
                 : index),
         );
+      };
+      const byId = new Map(previousList.map((item, index) => [rowId(item, index), item]));
+      let sameOrder = list.length === previousList.length;
+      const retained = list.map((item, index) => {
+        const id = rowId(item, index);
         order[kind].push(id);
-        const key = `${kind}:${id}`,
-          value = JSON.stringify({ key: id, value: item });
+        const key = `${kind}:${id}`;
+        const existing = this.serialized.get(key);
+        const oldItem = byId.get(id);
+        const unchanged = existing !== undefined && oldItem !== undefined &&
+          (item === oldItem || isDeepStrictEqual(item, oldItem));
+        const value = unchanged ? existing : JSON.stringify({ key: id, value: item });
+        const published = unchanged ? oldItem : structuredClone(item);
         keep.add(key);
         nextSerialized.set(key, value);
-        if (this.serialized.get(key) !== value) upsert.run(kind, id, value);
+        if (existing !== value) upsert.run(kind, id, value);
+        sameOrder &&= published === previousList[index];
+        return published;
       });
+      if (state[kind] !== undefined)
+        nextLists[kind] = sameOrder && previous?.[kind] !== undefined ? previousList : retained;
       delete meta[kind];
     }
     for (const key of this.serialized.keys())
@@ -233,35 +273,38 @@ export class Store {
           .prepare("DELETE FROM entities WHERE kind=? AND id=?")
           .run(key.slice(0, colon), key.slice(colon + 1));
       }
-    meta.entityOrder = order;
     this.db
       .prepare(
         "INSERT INTO workspace_meta(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
       )
-      .run(JSON.stringify(meta));
-    return nextSerialized;
+      .run(JSON.stringify({ ...meta, entityOrder: order }));
+    return {
+      serialized: nextSerialized,
+      snapshot: { ...structuredClone(meta), ...nextLists } as AppState,
+    };
   }
   save(state: AppState) {
-    if (!this.entitiesReady)
+    if (!this.entitiesReady) {
       this.db
         .prepare(
           "INSERT INTO state(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
         )
         .run(JSON.stringify(state));
-    else {
+      this.cached = structuredClone(state);
+    } else {
       const ownTransaction = !this.db.isTransaction;
       if (ownTransaction) this.db.exec("BEGIN IMMEDIATE");
-      let nextSerialized: Map<string, string>;
+      let written: ReturnType<Store["writeEntities"]>;
       try {
-        nextSerialized = this.writeEntities(state);
+        written = this.writeEntities(state);
         if (ownTransaction) this.db.exec("COMMIT");
       } catch (error) {
         if (ownTransaction) this.db.exec("ROLLBACK");
         throw error;
       }
-      this.serialized = nextSerialized!;
+      this.serialized = written.serialized;
+      this.cached = written.snapshot;
     }
-    this.cached = structuredClone(state);
     this.changed();
   }
   backup() {
@@ -345,6 +388,9 @@ export class Store {
     } catch {
       return undefined;
     }
+  }
+  removeMailboxSnapshot(account: string) {
+    this.db.prepare("DELETE FROM mailbox_snapshots WHERE account=?").run(account);
   }
   saveMailboxSnapshot(account: string, messages: unknown[]) {
     this.db

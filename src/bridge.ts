@@ -66,6 +66,7 @@ const browser: Bridge = {
   gmailInbox: async () => {
     throw new Error("浏览器预览不能读取真实邮件");
   },
+  getCachedSentMail: async () => [],
   gmailSent: async () => {
     throw new Error("浏览器预览不能读取真实邮件");
   },
@@ -103,6 +104,7 @@ const browser: Bridge = {
     label: "仅桌面应用可用",
   }),
   onLeadProgress: () => () => {},
+  getCachedProductCatalog: async () => undefined,
   getProductCatalog: async () => ({
     sourceUrl:
       "https://dawnrisecamp-api.743122882.workers.dev/api/bootstrap?lang=en&lite=1",

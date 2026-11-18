@@ -1,6 +1,6 @@
 import { MailSearchPanel } from "./MailSearch";
 import { Select } from "./Select";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Mail,
@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { api, isDesktop } from "./bridge";
 import { Dialog } from "./Dialog";
-import { MailComposer } from "./MailComposer";
+
 import { MailHtml } from "./MailHtml";
 import { cleanMailTemplateMarkers } from "../shared/mail-template";
 import { SenderBadge } from "./SenderBadge";
@@ -45,6 +45,8 @@ const friendly = (e: unknown) =>
     /^Error invoking remote method '[^']+': (?:Error: )?/,
     "",
   );
+const MailComposer = lazy(() => import("./MailComposer").then((m) => ({ default: m.MailComposer })));
+
 export function useGmail() {
   const [status, setStatus] = useState<GmailStatus>({
     configured: false,
@@ -59,7 +61,7 @@ export function useGmail() {
         .getGmail()
         .then((value) => {
           if (live) {
-            setStatus(value);
+            setStatus((previous) => JSON.stringify(previous) === JSON.stringify(value) ? previous : value);
             setError("");
           }
         })
@@ -69,7 +71,7 @@ export function useGmail() {
     };
     reload();
     const off = api.onChange(reload);
-    const timer = setInterval(reload, 3000);
+    const timer = setInterval(reload, 15_000);
     return () => {
       live = false;
       off();
@@ -672,7 +674,6 @@ export function GmailInbox() {
     >({}),
     [translationBusy, setTranslationBusy] = useState(false),
     [showOriginal, setShowOriginal] = useState(false),
-    [remoteImagesFor, setRemoteImagesFor] = useState<string>(),
     [confirmDelete, setConfirmDelete] = useState<{
       ids: string[];
       subject?: string;
@@ -684,10 +685,11 @@ export function GmailInbox() {
     [bulkBusy, setBulkBusy] = useState(false),
     [filter, setFilter] = useState<"all" | "unread" | "read">("all"),
     [folder, setFolder] = useState<"inbox" | "sent">("inbox"),
-    [sentMessages, setSentMessages] = useState<InboxMessage[]>([]),
+    [sentMessages, setSentMessages] = useState<{ key: string; rows: InboxMessage[] }>(),
     [sentLoading, setSentLoading] = useState(false);
   const [searchMessages, setSearchMessages] = useState<InboxMessage[]>();
   const [switchingMailbox, setSwitchingMailbox] = useState(false);
+  const sentRequest = useRef(0);
   const request = useRef(0),
     mounted = useRef(true),
     bodyCache = useRef(new Map<string, InboxMessage>()),
@@ -710,7 +712,7 @@ export function GmailInbox() {
   const messages =
     searchMessages ??
     (mailboxVisible && folder === "sent"
-      ? sentMessages
+      ? (sentMessages?.key === viewKey ? sentMessages.rows : [])
       : snapshot.account === status.email && mailboxVisible
         ? snapshot.messages
         : []);
@@ -758,7 +760,7 @@ export function GmailInbox() {
     setFilter("all");
     setFolder("inbox");
     setSearchMessages(undefined);
-    setSentMessages([]);
+    setSentMessages(undefined);
     setSelectedIds([]);
     setSelectMode(false);
     bodyCache.current.clear();
@@ -774,20 +776,38 @@ export function GmailInbox() {
     setSelectMode(false);
     bodyCache.current.clear();
   }, [folder, mailboxVisible]);
+  async function loadSent(key: string, showCached = false) {
+    const serial = ++sentRequest.current;
+    const current = () => mounted.current && sentRequest.current === serial && accountRef.current === key;
+    setSentLoading(true);
+    if (showCached) {
+      try {
+        const rows = await api.getCachedSentMail();
+        if (current() && rows.length) setSentMessages({ key, rows });
+      } catch {
+        // The live list is still available if local cache cannot be read.
+      }
+    }
+    if (!current()) return;
+    try {
+      const rows = await api.gmailSent();
+      if (current()) setSentMessages({ key, rows });
+    } catch (e) {
+      if (current()) setError(friendly(e));
+    } finally {
+      if (current()) setSentLoading(false);
+    }
+  }
+  useEffect(() => {
+    if (folder === "sent" && status.connected && !switchingMailbox)
+      void loadSent(viewKey, true);
+    return () => { sentRequest.current++; };
+  }, [folder, status.connected, switchingMailbox, viewKey]);
+
   async function refresh() {
-    const key = viewKey;
     setError("");
     if (folder === "sent") {
-      setSentLoading(true);
-      try {
-        const messages = await api.gmailSent();
-        if (mounted.current && accountRef.current === key)
-          setSentMessages(messages);
-      } catch (e) {
-        if (mounted.current) setError(friendly(e));
-      } finally {
-        if (mounted.current) setSentLoading(false);
-      }
+      await loadSent(viewKey);
       return;
     }
     try {
@@ -825,26 +845,10 @@ export function GmailInbox() {
     setSelection(undefined);
     setLoadingId("");
     setShowOriginal(false);
-    setRemoteImagesFor(undefined);
     setSelectedIds([]);
     setFolder(next);
     setError("");
-    if (next === "sent") {
-      const key = `${accountKey}:sent`;
-      setSentLoading(true);
-      void api
-        .gmailSent()
-        .then((rows) => {
-          if (mounted.current && accountRef.current === key)
-            setSentMessages(rows);
-        })
-        .catch((e) => {
-          if (mounted.current) setError(friendly(e));
-        })
-        .finally(() => {
-          if (mounted.current) setSentLoading(false);
-        });
-    }
+    setSentLoading(next === "sent");
   }
   const selectionStorageKey = `intelmail:last-mail:${status.provider || "mail"}:${status.email || ""}:${folder}`;
   function rememberSelection(id: string) {
@@ -870,7 +874,6 @@ export function GmailInbox() {
     // Reopening an already-read mail shows the cached copy immediately.
     setSelection({ key, mail: cached ? merge(cached) : row });
     setShowOriginal(false);
-    setRemoteImagesFor(undefined);
     setError("");
     if (cached) {
       setLoadingId("");
@@ -968,7 +971,9 @@ export function GmailInbox() {
       setSearchMessages((rows) => rows?.filter((row) => !gone.has(row.id)));
       if (selected && gone.has(selected.id)) setSelection(undefined);
       if (isSent)
-        setSentMessages((rows) => rows.filter((row) => !gone.has(row.id)));
+        setSentMessages((previous) => previous?.key === key
+          ? { key, rows: previous.rows.filter((row) => !gone.has(row.id)) }
+          : previous);
       setSelectedIds((previous) => previous.filter((id) => !gone.has(id)));
     } catch (e) {
       setError(friendly(e));
@@ -1067,10 +1072,6 @@ export function GmailInbox() {
   const problem =
     error || statusError || (folder === "inbox" ? snapshot.error : "");
   const showingTranslation = !!selected && !!translation && !showOriginal;
-  const hasRemoteImages =
-    !!selected?.htmlBody &&
-    /<img\b[^>]*\bsrc=["']https:\/\//i.test(selected.htmlBody);
-  const showRemoteImages = remoteImagesFor === selected?.id;
   return (
     <div className="gmail-page">
       {switchingMailbox && (
@@ -1459,18 +1460,6 @@ export function GmailInbox() {
                     <Trash2 size={13} />
                     删除
                   </button>
-                  {selected.htmlBody &&
-                    hasRemoteImages &&
-                    !showRemoteImages && (
-                      <button
-                        className="text-button"
-                        disabled={!!loadingId}
-                        title="远程图片可能告知发件人这封邮件已被打开"
-                        onClick={() => setRemoteImagesFor(selected.id)}
-                      >
-                        显示邮件图片
-                      </button>
-                    )}
                   {folder === "inbox" && (
                     <>
                       <button
@@ -1574,10 +1563,7 @@ export function GmailInbox() {
                         />
                       </div>
                     ) : selected.htmlBody ? (
-                      <MailHtml
-                        html={selected.htmlBody}
-                        loadRemoteImages={showRemoteImages}
-                      />
+                      <MailHtml html={selected.htmlBody} loadRemoteImages />
                     ) : (
                       <div className="gmail-message-text">
                         {selected.body === undefined ? (
@@ -1604,12 +1590,14 @@ export function GmailInbox() {
         </div>
       )}
       {composer && composer.account === status.email && (
+        <Suspense fallback={<div role="status">正在打开写邮件…</div>}>
         <MailComposer
           key={composer.draft?.id || "new"}
           account={composer.account}
           initial={composer.draft}
           close={() => setComposer(null)}
         />
+        </Suspense>
       )}
       {confirmDelete && (
         <Dialog

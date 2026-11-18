@@ -318,9 +318,7 @@ export function sanitizeMailHtml(value: string) {
       }
       const raw = String($(node).attr(name) ?? "");
       if (key === "src") {
-        // The reader initially blocks remote sources. Retaining only ordinary
-        // HTTPS images lets the user opt in to a faithful rich-mail layout
-        // without allowing active formats or local file access.
+        // Only keep HTTPS images and supported inline raster images.
         if (
           !/^(https:\/\/|data:image\/(?:png|jpe?g|gif|webp);base64,)/i.test(
             raw.trim(),

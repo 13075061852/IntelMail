@@ -409,7 +409,7 @@ test("missing label permission never pretends a message is remotely marked read"
     await f.cleanup();
   }
 });
-test("HTML-only mail retains paragraph breaks and preserves safe images for opt-in rendering", () => {
+test("HTML-only mail retains paragraph breaks and preserves supported images", () => {
   const m = codexMessage(
     {
       id: "html1",

@@ -7,6 +7,7 @@
  * while the rest of the app (mail, model APIs) still works.
  */
 import { net } from "electron";
+import type { Store } from "./store.js";
 
 export const dawnriseProductCatalogUrl =
   "https://dawnrisecamp-api.743122882.workers.dev/api/bootstrap?lang=en";
@@ -94,4 +95,57 @@ export async function fetchDawnriseProductCatalog(): Promise<ProductCatalog> {
     products: products.slice(0, 160),
     items: items.slice(0, 160),
   };
+}
+
+const catalogKey = "product-catalog-v1";
+const freshForMs = 15 * 60 * 1000;
+
+export class ProductCatalogCache {
+  private catalog?: ProductCatalog;
+  private loaded = false;
+  private flight?: Promise<ProductCatalog>;
+  private lastAttempt = 0;
+
+  constructor(private store: Pick<Store, "runtimeCache" | "saveRuntimeCache">) {}
+
+  cached() {
+    if (!this.loaded) {
+      this.loaded = true;
+      try {
+        const stored = this.store.runtimeCache(catalogKey);
+        const parsed = stored ? JSON.parse(stored) as ProductCatalog : undefined;
+        if (parsed?.sourceUrl === dawnriseProductCatalogUrl && parsed.items?.length)
+          this.catalog = parsed;
+      } catch {
+        // An unreadable cache can be rebuilt from the feed.
+      }
+    }
+    return this.catalog;
+  }
+
+  refresh() {
+    this.lastAttempt = Date.now();
+    this.flight ??= fetchDawnriseProductCatalog()
+      .then((catalog) => {
+        this.catalog = catalog;
+        this.loaded = true;
+        try {
+          this.store.saveRuntimeCache(catalogKey, JSON.stringify(catalog));
+        } catch {
+          // A cache write must not turn a successful refresh into a failure.
+        }
+        return catalog;
+      })
+      .finally(() => { this.flight = undefined; });
+    return this.flight;
+  }
+
+  async forWriting() {
+    const catalog = this.cached();
+    const timestamp = catalog ? Date.parse(catalog.fetchedAt) : 0;
+    const now = Date.now();
+    if (now - timestamp > freshForMs && now - this.lastAttempt > 60_000)
+      void this.refresh().catch(() => {});
+    return catalog;
+  }
 }

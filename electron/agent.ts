@@ -89,7 +89,7 @@ export class Composer {
       onProgress?: (progress: GenerationProgress) => void;
       collectResearch?: typeof collectCustomerResearch;
       /** Optional only in tests; desktop supplies the live company catalog. */
-      productCatalog?: () => Promise<ProductCatalog>;
+      productCatalog?: () => Promise<ProductCatalog | undefined>;
       /** Current mailbox sender, used to select its company profile. */
       senderEmail?: () => string | undefined;
       createSession?: typeof import("@earendil-works/pi-coding-agent").createAgentSession;
@@ -605,10 +605,8 @@ export class Composer {
           systemPrompt: customerOutreachSystemPrompt,
         });
         await loader.reload();
-        // The public catalog is retrieved once for the complete batch so every
-        // draft uses the same current product snapshot without delaying each
-        // individual customer task. A temporary catalog outage never prevents
-        // a draft based on the saved company profile.
+        // Freeze the cached catalog for this batch. The production cache refreshes
+        // independently so a slow feed does not delay the first draft.
         const productCatalog = await this.dependencies
           .productCatalog?.()
           .catch(() => undefined);
