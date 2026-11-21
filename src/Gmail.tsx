@@ -38,6 +38,7 @@ import {
   type GmailStatus,
   type GmailAction,
   type InboxMessage,
+  type MailboxSnapshot,
 } from "../shared/gmail";
 import "./gmail.css";
 const friendly = (e: unknown) =>
@@ -648,14 +649,13 @@ function ReadBadge({ unread }: { unread: boolean }) {
     </span>
   );
 }
-export function GmailInbox() {
+export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
   const { status, error: statusError } = useGmail();
   const [composer, setComposer] = useState<{
     account: string;
     draft?: MailDraft;
   } | null>(null);
   const [replyBusy, setReplyBusy] = useState(false);
-  const snapshot = useMailbox();
   const [selection, setSelection] = useState<{
     key: string;
     mail: InboxMessage;
@@ -871,15 +871,16 @@ export function GmailInbox() {
       subject: mail.subject === "（无主题）" ? row.subject : mail.subject,
     });
     const cached = bodyCache.current.get(row.id);
-    // Reopening an already-read mail shows the cached copy immediately.
+    // Display cached content immediately, but still confirm a read when
+    // the user opens a message that has since been marked unread.
     setSelection({ key, mail: cached ? merge(cached) : row });
     setShowOriginal(false);
     setError("");
-    if (cached) {
+    if (cached && (!row.unread || !status.readStateSupported || folder === "sent")) {
       setLoadingId("");
       return;
     }
-    setLoadingId(row.id);
+    setLoadingId(cached ? "" : row.id);
     try {
       const mail = await api.gmailRead(row.id);
       if (
@@ -912,6 +913,11 @@ export function GmailInbox() {
     const requestKey = `${viewKey}:${saved}:${snapshot.limit}`;
     if (restoreRequested.current === requestKey) return;
     const row = messages.find((mail) => mail.id === saved);
+    const restore = (target: InboxMessage) => {
+      restoredEntry.current = viewKey;
+      // Opening the mailbox must not consume an unread message.
+      if (folder === "sent" || !target.unread) void read(target);
+    };
     if (
       folder === "inbox" &&
       saved &&
@@ -922,16 +928,13 @@ export function GmailInbox() {
       restoreRequested.current = requestKey;
       void api.loadMoreMail().catch(() => {
         if (mounted.current && restoredEntry.current !== viewKey) {
-          restoredEntry.current = viewKey;
-          void read(messages[0]);
+          restore(messages[0]);
         }
       });
       return;
     }
     restoreRequested.current = requestKey;
-    restoredEntry.current = viewKey;
-    const target = row || messages[0];
-    if (target) void read(target);
+    restore(row ?? messages[0]);
   }, [
     viewKey,
     folder,

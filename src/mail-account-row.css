@@ -34,6 +34,35 @@
   color: #607c9e;
   flex-shrink: 0;
 }
+.mail-account-color-field {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.mail-account-color-field legend {
+  margin-bottom: 8px;
+  color: #52627b;
+  font-size: 12px;
+}
+.mail-account-color-options {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.mail-account-color-swatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgb(24 39 75 / 12%);
+  cursor: pointer;
+}
+.mail-account-color-swatch.selected {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px #263b69;
+}
 .mail-connection-status {
   flex-shrink: 0;
   color: #8993a2;

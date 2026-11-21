@@ -36,16 +36,18 @@ async function download(
   signal?.throwIfAborted();
   const address = await publicAddress(url.hostname);
   return new Promise((resolve, reject) => {
+    const options: https.RequestOptions & { autoSelectFamily: boolean } = {
+      signal,
+      autoSelectFamily: false,
+      headers: {
+        "User-Agent": "IntelMailResearch/0.1",
+        Accept: "text/html,text/plain",
+      },
+      lookup: (_host, _opts, cb) => cb(null, address.address, address.family),
+    };
     const req = https.get(
       url,
-      {
-        signal,
-        headers: {
-          "User-Agent": "IntelMailResearch/0.1",
-          Accept: "text/html,text/plain",
-        },
-        lookup: (_host, _opts, cb) => cb(null, address.address, address.family),
-      },
+      options,
       (res) => {
         if ([301, 302, 303, 307, 308].includes(res.statusCode ?? 0)) {
           res.resume();
@@ -92,6 +94,7 @@ async function download(
 export async function research(
   website: string,
   signal?: AbortSignal,
+  maxRelatedPages = 2,
 ): Promise<Source[]> {
   if (!website.trim()) return [];
   const url = new URL(website);
@@ -128,6 +131,7 @@ export async function research(
     });
   }
   extract(home);
+  if (!maxRelatedPages) return sources;
   const $ = load(home.text);
   const links = new Set<string>();
   $("a[href]").each((_i, el) => {
@@ -148,7 +152,7 @@ export async function research(
     robots.getCrawlDelay("IntelMailResearch") ?? 1,
   );
   if (crawlDelay > 30) return sources;
-  for (const link of [...links].slice(0, 2)) {
+  for (const link of [...links].slice(0, maxRelatedPages)) {
     signal?.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       const abort = () => {

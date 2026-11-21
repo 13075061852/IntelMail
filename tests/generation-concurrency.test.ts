@@ -20,6 +20,15 @@ for (const concurrency of [1, 3, 5, 99])
     try {
       const state = emptyState();
       state.settings.generationConcurrency = concurrency;
+      state.emailTemplates = ["Initial", "Appended"].map((name) => ({
+        id: crypto.randomUUID(),
+        name,
+        subject: name,
+        body: name,
+        enabled: true,
+        updatedAt: new Date().toISOString(),
+      }));
+      const [initialTemplate, appendedTemplate] = state.emailTemplates;
       state.customers = Array.from(
         { length: 8 },
         (_, i) =>
@@ -94,6 +103,17 @@ for (const concurrency of [1, 3, 5, 99])
                 active++;
                 peak = Math.max(peak, active);
                 try {
+                  const first = payload.customer.name === "Lead 0";
+                  assert.equal(payload.company.language, first ? "日本語" : "Português");
+                  assert.equal(payload.referenceTemplates[0].name, first ? "Initial" : "Appended");
+                  if (first) {
+                    assert.equal(
+                      await composer.generate(state.customers.map(({ id }) => id), [appendedTemplate.id], "pt"),
+                      "queued",
+                    );
+                    assert.equal(composer.generationProgress()?.total, 8);
+                    assert.ok(composer.generationProgress()?.pending.some(({ customerId }) => customerId === "id7"));
+                  }
                   await delay(40);
                   if (payload.customer.name === "Lead 2")
                     throw new Error("isolated model failure");
@@ -114,7 +134,7 @@ for (const concurrency of [1, 3, 5, 99])
         }) as any,
       });
       await assert.rejects(
-        () => composer.generate([...state.customers.map((c) => c.id), "id0"]),
+        () => composer.generate(["id0", "id0"], [initialTemplate.id], "ja"),
         /1 位客户未完成/,
       );
       assert.equal(peak, Math.min(concurrency, 5));
@@ -136,6 +156,7 @@ for (const concurrency of [1, 3, 5, 99])
           new RegExp(`Unique clue ${index}`),
         );
         assert.equal(customer.drafts[0].approvedVersion, undefined);
+        assert.equal(customer.drafts[0].company?.language, index === 0 ? "日本語" : "Português");
       }
       const last = composer.generationProgress()!;
       assert.equal(last.processed, 8);

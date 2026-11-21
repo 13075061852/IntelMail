@@ -60,6 +60,7 @@ function fixture(cache?: BodyCache) {
     deletes = 0,
     deleteBatches = 0,
     batches = 0;
+  let push = false;
   const limits: number[] = [];
   let readInbox = async () => structuredClone(rows),
     changeLabel = async (id: string, unread: boolean) => {
@@ -73,6 +74,7 @@ function fixture(cache?: BodyCache) {
   const sync = new MailboxSync(
     {
       status: () => status,
+      supportsPush: () => push,
       inbox: (limit: number) => {
         calls++;
         limits.push(limit);
@@ -150,6 +152,9 @@ function fixture(cache?: BodyCache) {
     },
     setStatus: (v: Partial<GmailStatus>) => {
       status = { ...status, ...v };
+    },
+    setPush: (enabled: boolean) => {
+      push = enabled;
     },
     setInbox: (fn: typeof readInbox) => {
       readInbox = fn;
@@ -389,9 +394,38 @@ test("a cached mailbox is restored before its new connection completes", async (
   assert.equal(f.calls, calls);
   assert.equal(f.timers.size, 0);
   f.setStatus({ connected: true });
+  f.setPush(true);
   f.sync.connectionChanged();
-  assert.equal([...f.timers.values()][0].delay, 60000);
+  const initial = [...f.timers.values()][0];
+  assert.equal(initial.delay, 0);
+  f.setRows([row("remembered", undefined, false)]);
+  initial.work();
+  await eventually(() => f.sync.snapshot().messages[0].unread === false);
+  assert.equal(f.calls, calls + 1);
   f.sync.stop();
+});
+test("confirmed single and batch labels survive a restart before the next inbox refresh", async () => {
+  const snapshots = new Map<string, InboxMessage[]>();
+  const cache: BodyCache = {
+    read: () => undefined,
+    write: () => {},
+    readMailbox: (account) => snapshots.get(account),
+    writeMailbox: (account, messages) => snapshots.set(account, messages),
+  };
+  const before = fixture(cache);
+  before.setRows([row("first"), row("second"), row("third")]);
+  await before.sync.refresh();
+  await before.sync.read("first");
+  await eventually(() => before.sync.snapshot().updatingIds.length === 0);
+  await before.sync.setUnreadMany(["second", "third"], false);
+  before.sync.stop();
+  const after = fixture(cache);
+  assert.equal(after.calls, 0);
+  assert.deepEqual(
+    after.sync.snapshot().messages.map((message) => message.unread),
+    [false, false, false],
+  );
+  after.sync.stop();
 });
 test("cached bodies never survive a mailbox switch", async () => {
   const f = fixture();

@@ -57,6 +57,10 @@ export class MailDrafts {
     if (!status.connected || !status.email) throw new Error("请先连接邮箱");
     return status.email;
   }
+  private requireSender(account: string) {
+    if (!this.senderAvailable?.(account) && account !== this.account().toLowerCase())
+      throw new Error("邮箱已切换，请重新打开编辑器");
+  }
   list() {
     const account = this.account();
     return (this.store.get().mailDrafts || [])
@@ -69,11 +73,7 @@ export class MailDrafts {
     const account = action.account.trim().toLowerCase();
     if (!email.safeParse(account).success)
       throw new Error("请选择有效的发件邮箱");
-    if (
-      account !== this.account().toLowerCase() &&
-      !this.senderAvailable?.(account)
-    )
-      throw new Error("邮箱已切换，请重新打开编辑器");
+    this.requireSender(account);
     let saved!: MailDraft;
     this.store.mutate((s) => {
       s.mailDrafts ||= [];
@@ -210,18 +210,16 @@ export class MailDrafts {
     return structuredClone(saved);
   }
   resolve(action: Extract<MailDraftAction, { type: "resolve" }>): MailDraft {
-    const account = this.account();
     let saved!: MailDraft;
     this.store.mutate((s) => {
-      const row = s.mailDrafts?.find(
-        (d) => d.id === action.id && d.account === account,
-      );
+      const row = s.mailDrafts?.find((d) => d.id === action.id);
       if (
         !row ||
         row.version !== action.version ||
         !["uncertain", "failed"].includes(row.status)
       )
         throw new Error("邮件状态已变化，请重新打开");
+      this.requireSender(row.account);
       if (!action.note.trim()) throw new Error("请填写核查依据");
       (row.resolutions ??= []).push({
         outcome: action.outcome,
@@ -245,14 +243,12 @@ export class MailDrafts {
     return saved;
   }
   approve(id: string, version: number): MailDraft {
-    const account = this.account();
     let saved!: MailDraft;
     this.store.mutate((s) => {
-      const row = s.mailDrafts?.find(
-        (d) => d.id === id && d.account === account,
-      );
+      const row = s.mailDrafts?.find((d) => d.id === id);
       if (!row || row.version !== version)
         throw new Error("草稿已变化，请重新审核");
+      this.requireSender(row.account);
       if (!["draft", "approved"].includes(row.status))
         throw new Error("请先编辑并保存草稿，再重新审核");
       validateReadyDraft(row);

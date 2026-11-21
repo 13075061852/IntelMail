@@ -7,13 +7,17 @@ import {
   Loader2,
   FileText,
   CheckCircle2,
+  MessageSquare,
 } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { Select } from "./Select";
+import { contentLanguage, contentLanguageOptions } from "../shared/content-languages";
 import { api } from "./bridge";
 import type { Company, SenderAccount } from "../shared/domain";
 import type { MailDraft } from "../shared/outgoing";
 import { personalCardHtml } from "../shared/personal-card";
+import type { WebsiteReplyRequest } from "../shared/website-reply-assistant";
+import { WebsiteReplyAssistant } from "./WebsiteReplyAssistant";
 import "./mail-composer.css";
 const friendly = (e: unknown) =>
   (e instanceof Error ? e.message : String(e)).replace(
@@ -31,12 +35,24 @@ export const draftStatus: Record<MailDraft["status"], string> = {
 export function MailComposer({
   account,
   initial,
+  websiteReply,
   close,
 }: {
   account: string;
   initial?: MailDraft;
+  websiteReply?: {
+    to: string;
+    subject: string;
+    customer: WebsiteReplyRequest["customer"];
+    messageTranslation?: string;
+    receivedAt?: string;
+    onSent: () => void;
+  };
   close: () => void;
 }) {
+  const isWebsiteReply = !!websiteReply;
+  const [showInquiryTranslation, setShowInquiryTranslation] = useState(false);
+  const [draftLanguage, setDraftLanguage] = useState("");
   const [resolveOpen, setResolveOpen] = useState(false);
   const [senderAccounts, setSenderAccounts] = useState<SenderAccount[]>([]);
   const [selectedAccount, setSelectedAccount] = useState(
@@ -50,6 +66,7 @@ export function MailComposer({
   );
   const [defaultPersonalCard, setDefaultPersonalCard] = useState(false);
   const [personalCompany, setPersonalCompany] = useState<Company>();
+  const [defaultReplyModel, setDefaultReplyModel] = useState<WebsiteReplyRequest["modelSelection"]>();
   const personalChoice = useRef(false);
   useEffect(() => {
     let live = true;
@@ -63,6 +80,10 @@ export function MailComposer({
       .getState()
       .then((state) => {
         if (!live) return;
+        if (isWebsiteReply) {
+          const { provider, model, baseUrl } = state.settings;
+          setDefaultReplyModel(provider !== "custom" || baseUrl ? { provider, model } : undefined);
+        }
         const company =
           state.companyProfiles?.[selectedAccount.toLowerCase()] ?? state.company;
         setPersonalImage(initial?.personalCardImage || company.personalCardImage);
@@ -76,10 +97,10 @@ export function MailComposer({
     return () => {
       live = false;
     };
-  }, [initial, selectedAccount]);
+  }, [initial, selectedAccount, isWebsiteReply]);
   const [draft, setDraft] = useState(initial),
-    [to, setTo] = useState(initial?.to || ""),
-    [subject, setSubject] = useState(initial?.subject || ""),
+    [to, setTo] = useState(initial?.to ?? websiteReply?.to ?? ""),
+    [subject, setSubject] = useState(initial?.subject ?? websiteReply?.subject ?? ""),
     [body, setBody] = useState(initial?.body || "");
   const [stage, setStage] = useState<"edit" | "result">(
       initial && ["sent", "uncertain", "sending"].includes(initial.status)
@@ -98,8 +119,8 @@ export function MailComposer({
     };
   }, []);
   const dirty =
-    to !== (draft?.to || "") ||
-    subject !== (draft?.subject || "") ||
+    to !== (draft?.to ?? websiteReply?.to ?? "") ||
+    subject !== (draft?.subject ?? websiteReply?.subject ?? "") ||
     body !== (draft?.body || "") ||
     attachPersonalCard !==
       (draft ? draft.attachPersonalCard === true : defaultPersonalCard) ||
@@ -158,6 +179,7 @@ export function MailComposer({
       if (live.current) {
         setDraft(sent);
         setStage("result");
+        if (sent.status === "sent") websiteReply?.onSent();
       }
     } catch (e) {
       if (live.current) setError(friendly(e));
@@ -166,19 +188,86 @@ export function MailComposer({
       if (live.current) setBusy(false);
     }
   }
+  async function translateDraftText() {
+    if (!draftLanguage || !body.trim() || busyRef.current || locked) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    setSavedNotice("正在翻译草稿…");
+    try {
+      const result = await api.translateReply(subject, body, contentLanguage.parse(draftLanguage));
+      if (result.subject.length > 300 || result.body.length > 30000)
+        throw new Error("译文超过邮件长度限制。");
+      if (!live.current) return;
+      setSubject(result.subject);
+      setBody(result.body);
+      setSavedNotice("已翻译草稿");
+    } catch (e) {
+      if (live.current) {
+        setSavedNotice("");
+        setError(friendly(e));
+      }
+    } finally {
+      busyRef.current = false;
+      if (live.current) setBusy(false);
+    }
+  }
+  const cardPreview = attachPersonalCard && (
+    <div
+      className="personal-card-preview"
+      dangerouslySetInnerHTML={{
+        __html: personalCardHtml({
+          ...personalCompany,
+          personalCardImage: personalImage,
+        }),
+      }}
+    />
+  );
   return (
     <Dialog
       title={
         stage === "result"
           ? "发送记录"
-          : draft?.replyMessageId
-            ? "回复邮件"
-            : "写邮件"
+          : websiteReply
+            ? "回复网站留言"
+            : draft?.replyMessageId
+              ? "回复邮件"
+              : "写邮件"
       }
       close={dismiss}
       protectChanges={false}
-      className="mail-compose-dialog"
+      className={`mail-compose-dialog${websiteReply && stage === "edit" ? " has-reply-assistant" : ""}`}
     >
+      {websiteReply && stage === "edit" && (
+        <section className="website-reply-inquiry" aria-label="客户留言">
+          <div className="website-reply-inquiry-heading">
+            <h3><MessageSquare size={16} aria-hidden="true" /> 客户留言</h3>
+            {websiteReply.messageTranslation && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => setShowInquiryTranslation((show) => !show)}
+              >
+                {showInquiryTranslation ? "查看留言原文" : "查看留言译文"}
+              </button>
+            )}
+          </div>
+          <div className="website-reply-inquiry-meta">
+            <strong>{websiteReply.customer.name || websiteReply.to}</strong>
+            {websiteReply.customer.company && <span>{websiteReply.customer.company}</span>}
+            {websiteReply.receivedAt && <span>{websiteReply.receivedAt}</span>}
+          </div>
+          <div
+            className="website-reply-inquiry-message"
+            tabIndex={0}
+            aria-label={showInquiryTranslation ? "留言译文" : "留言原文"}
+            lang={showInquiryTranslation ? "zh-CN" : websiteReply.customer.locale}
+            key={showInquiryTranslation ? "translation" : "original"}
+          >
+            {showInquiryTranslation ? websiteReply.messageTranslation : websiteReply.customer.message}
+          </div>
+        </section>
+      )}
       <div className="mail-compose-content">
         {error && (
           <div className="mail-compose-error" role="alert">
@@ -187,6 +276,7 @@ export function MailComposer({
         )}
         {stage === "edit" ? (
           <>
+            {websiteReply && <h3 className="website-reply-editor-heading">撰写回复</h3>}
             <div className="mail-compose-field">
               <span>发件人</span>
               {initial?.replyMessageId ? (
@@ -214,7 +304,7 @@ export function MailComposer({
                 inputMode="email"
                 autoComplete="off"
                 value={to}
-                readOnly={!!draft?.replyMessageId}
+                readOnly={!!(draft?.replyMessageId || websiteReply)}
                 onChange={(e) => {
                   setTo(e.target.value);
                   setSavedNotice("");
@@ -261,6 +351,18 @@ export function MailComposer({
                 }
               />
             </label>
+            {!websiteReply && <div className="mail-compose-translation">
+              <Select ariaLabel="草稿翻译语言" options={[{ value: "", label: "选择翻译语言" }, ...contentLanguageOptions]}
+                value={draftLanguage} onChange={setDraftLanguage} disabled={busy} menuMinWidth={144} />
+              <button type="button" className="button" disabled={busy || !draftLanguage || !body.trim()}
+                onClick={() => void translateDraftText()}>翻译草稿</button>
+            </div>}
+            {websiteReply && cardPreview && (
+              <details className="website-reply-card-details">
+                <summary>预览个人名片</summary>
+                {cardPreview}
+              </details>
+            )}
             <div className="mail-compose-bottom">
               <label className="card-attach-toggle">
                 <input
@@ -303,17 +405,7 @@ export function MailComposer({
                 发送
               </button>
             </div>
-            {attachPersonalCard && (
-              <div
-                className="personal-card-preview"
-                dangerouslySetInnerHTML={{
-                  __html: personalCardHtml({
-                    ...personalCompany,
-                    personalCardImage: personalImage,
-                  }),
-                }}
-              />
-            )}
+            {!websiteReply && cardPreview}
           </>
         ) : (
           <>
@@ -386,6 +478,7 @@ export function MailComposer({
                       setDraft(result);
                       setResolveOpen(false);
                       setStage(result.status === "draft" ? "edit" : "result");
+                      if (result.status === "sent") websiteReply?.onSent();
                     } catch (e) {
                       setError(friendly(e));
                     } finally {
@@ -431,6 +524,25 @@ export function MailComposer({
           </>
         )}
       </div>
+      {websiteReply && (
+        <div className="mail-compose-assistant" hidden={stage !== "edit"}>
+          <WebsiteReplyAssistant
+            customer={websiteReply.customer}
+            sender={selectedAccount}
+            company={personalCompany}
+            attachPersonalCard={attachPersonalCard}
+            personalImage={personalImage}
+            defaultModel={defaultReplyModel}
+            draft={{ subject, body }}
+            disabled={busy || stage !== "edit"}
+            onApply={(suggestion) => {
+              setSubject(suggestion.subject);
+              setBody(suggestion.body);
+              setSavedNotice("");
+            }}
+          />
+        </div>
+      )}
     </Dialog>
   );
 }

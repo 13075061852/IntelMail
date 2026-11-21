@@ -744,7 +744,7 @@ export class GoogleGmailService {
     return { ids: done };
   }
   async setUnread(id: string, unread: boolean) {
-    await this.gmailOf().users.messages.modify({
+    const { data } = await this.gmailOf().users.messages.modify({
       userId: "me",
       id,
       requestBody: {
@@ -752,10 +752,20 @@ export class GoogleGmailService {
         removeLabelIds: unread ? [] : ["UNREAD"],
       },
     });
+    if (data.id !== id || (data.labelIds ?? []).includes("UNREAD") !== unread)
+      throw new GmailFailure("Gmail 未确认邮件的已读状态，请刷新后重试");
     return { id, unread };
   }
   async setUnreadMany(ids: string[], unread: boolean) {
-    for (const id of ids) await this.setUnread(id, unread);
+    if (!ids.length) return { ids, unread };
+    await this.gmailOf().users.messages.batchModify({
+      userId: "me",
+      requestBody: {
+        ids,
+        addLabelIds: unread ? ["UNREAD"] : [],
+        removeLabelIds: unread ? [] : ["UNREAD"],
+      },
+    });
     return { ids, unread };
   }
   /** Accounts with locally encrypted OAuth tokens, including non-active inboxes. */

@@ -151,6 +151,19 @@ export function Select({
 
   useEffect(() => {
     if (!open) return;
+    const list = menu.current;
+    const option = list?.children[active];
+    if (!list || !option) return;
+    const bounds = list.getBoundingClientRect();
+    const row = option.getBoundingClientRect();
+    const top = bounds.top + list.clientTop;
+    const bottom = top + list.clientHeight;
+    if (row.top < top) list.scrollTop += row.top - top;
+    else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom;
+  }, [open, active]);
+
+  useEffect(() => {
+    if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (trigger.current?.contains(target) || menu.current?.contains(target))

@@ -17,6 +17,7 @@ import {
   nativeImage,
   net,
   session as electronSession,
+  type IpcMainInvokeEvent,
 } from "electron";
 import { join, dirname } from "node:path";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
@@ -36,7 +37,18 @@ import { MailDrafts } from "./mail-drafts.js";
 import { CustomerImportWatcher } from "./customer-import.js";
 import { SenderIcons } from "./sender-icons.js";
 import { ProductCatalogCache } from "./product-catalog.js";
+import { WebsiteInquiries } from "./website-inquiries.js";
+import { SubscriptionThanks } from "./subscription-thanks.js";
+import { subscriptionThanksConfigSchema } from "../shared/subscription-thanks.js";
+import { websiteInquiriesRequest } from "../shared/website-inquiries.js";
+import { websiteChatSuggestionRequest, websiteReplyRequestSchema } from "../shared/website-reply-assistant.js";
+import { chatRegionSamples } from "../shared/website-chat-regions.js";
+import { websiteNewsWrite, websiteNewsTranslate, websiteNewsIllustrate, websiteNewsImageData, type WebsiteNewsProgressStep } from "../shared/website-news.js";
+import { websiteProductTranslate } from "../shared/website-product-languages.js";
+import { contentLanguage } from "../shared/content-languages.js";
+import { generateWebsiteNewsImage } from "./website-news-image.js";
 import { discoverLeads } from "./lead-discovery.js";
+import { searchWeb } from "./lead-search.js";
 import { LeadJobService } from "./lead-jobs.js";
 import {
   applyCommand,
@@ -47,7 +59,7 @@ import {
 import type { InboxMessage } from "../shared/gmail.js";
 import {
   commandSchema,
-  idsSchema,
+  generateRequestSchema,
   translationRequestSchema,
   authActionSchema,
   providerBalanceRequestSchema,
@@ -68,6 +80,7 @@ let window: BrowserWindow | null = null;
 let store: Store;
 let mailer: Mailer;
 let mailDrafts: MailDrafts;
+let subscriptionThanks: SubscriptionThanks | undefined;
 let customerImport: CustomerImportWatcher;
 let senderIcons: SenderIcons;
 const hasSendingMail = () => {
@@ -152,6 +165,8 @@ else {
       const notifiedGenerationJobs = new Set<string>();
       const composer = new Composer(store, app.getPath("userData"), modelAuth, {
         productCatalog: () => productCatalog.forWriting(),
+        searchResearch: async (query, limit, signal) =>
+          searchWeb(await leadSearchContext(), query, limit, signal, true),
         senderEmail: () => {
           const settings = store.settings();
           if (settings.mailTransport === "google-api")
@@ -448,7 +463,7 @@ else {
         if (/^https:\/\//i.test(url)) void shell.openExternal(url);
         return { action: "deny" };
       });
-      const handle = (channel: string, fn: (data: unknown) => unknown) =>
+      const handle = (channel: string, fn: (data: unknown, event: IpcMainInvokeEvent) => unknown) =>
         ipcMain.handle(channel, (event, data) => {
           if (
             event.sender !== window?.webContents ||
@@ -456,9 +471,28 @@ else {
             !trusted(event.senderFrame.url)
           )
             throw new Error("非法请求来源");
-          return fn(data);
+          return fn(data, event);
         });
       const stateFeed = new StateFeed();
+      const websiteInquiries = new WebsiteInquiries((input, init) => net.fetch(input, init), store);
+      const thanks = new SubscriptionThanks(websiteInquiries, store, mailDrafts, mailer, (status) =>
+        window?.webContents.send("website:subscription-thanks", status));
+      subscriptionThanks = thanks;
+      thanks.start();
+      void websiteInquiries.restoreSession().then(() => {
+        if (websiteInquiries.isConnected()) thanks.connectionChanged();
+      }).catch(() => {});
+      handle("website:inquiries", async (data) => {
+        const action = websiteInquiriesRequest.parse(data);
+        const result = await websiteInquiries.run(action);
+        if ((action.type === "product-save" || action.type === "product-delete") && "catalog" in result)
+          void productCatalog.refresh().catch(() => {});
+        if (action.type === "login" || action.type === "logout" || !result.connected)
+          thanks.connectionChanged();
+        return result;
+      });
+      handle("website:subscription-thanks", () => thanks.status());
+      handle("website:subscription-thanks-save", (data) => thanks.configure(subscriptionThanksConfigSchema.parse(data)));
       handle("state:delta", (version) =>
         stateFeed.read(
           store.snapshot(),
@@ -547,6 +581,8 @@ else {
       );
       handle("command", async (data) => {
         const c = commandSchema.parse(data);
+        if (c.type === "reject" && c.ids.some((id) => composer.isGeneratingCustomer(id)))
+          throw new Error("客户正在排队或写信，请等处理完成后再重写");
         if ((c.type === "demo" || c.type === "clearDemo") && hasSendingMail())
           throw new Error("正在发送邮件，请稍后切换工作区");
         if (c.type === "settings") {
@@ -750,7 +786,10 @@ else {
         restorePreview = undefined;
         return {};
       });
-      handle("generate", (data) => composer.generate(idsSchema.parse(data)));
+      handle("generate", (data) => {
+        const request = generateRequestSchema.parse(data);
+        return composer.generate(request.ids, request.templateIds, request.targetLanguage);
+      });
       handle("template:recognize-image", (data) =>
         composer.recognizeTemplateImage(templateImageSchema.parse(data)),
       );
@@ -764,13 +803,49 @@ else {
           .object({
             subject: z.string().max(2000),
             body: z.string().min(1).max(50000),
+            targetLanguage: contentLanguage.optional(),
           })
           .parse(data);
-        return composer.translateReply(request.subject, request.body);
+        return composer.translateReply(request.subject, request.body, request.targetLanguage);
       });
       handle("import:analyze", (data) =>
         composer.analyzeImport(importRowsSchema.parse(data)),
       );
+      handle("website:reply-suggestion", (data) =>
+        composer.suggestWebsiteReply(websiteReplyRequestSchema.parse(data)),
+      );
+      handle("website:chat-suggestion", (data) =>
+        composer.suggestWebsiteChat(websiteChatSuggestionRequest.parse(data)),
+      );
+      handle("website:chat-regions", (data) => composer.identifyWebsiteChatRegions(chatRegionSamples.parse(data)));
+      handle("website:translate-news", (data) => composer.translateWebsiteNews(websiteNewsTranslate.parse(data)));
+      handle("website:translate-product", (data) => composer.translateWebsiteProduct(websiteProductTranslate.parse(data)));
+      const reportNews = (event: IpcMainInvokeEvent, requestId: string) => (step: WebsiteNewsProgressStep) => {
+        if (!event.sender.isDestroyed()) event.sender.send("website:news-progress", { requestId, ...step });
+      };
+      handle("website:write-news", async (data, event) => {
+        const { requestId, productName, brief, referenceId, editingId, revision, modelSelection } = websiteNewsWrite.parse(data);
+        const progress = reportNews(event, requestId);
+        progress({ stage: "sources" });
+        const [product, result] = await Promise.all([
+          productCatalog.forNews(productName),
+          websiteInquiries.run({ type: "news" }),
+        ]);
+        if (!result.connected || !("articles" in result)) throw new Error("请先登录网站后台，才能读取参考新闻");
+        const candidates = referenceId ? result.articles :
+          result.articles.filter((article) => article.status === "published" && article.id !== editingId);
+        return composer.writeWebsiteNews(brief, product, candidates, referenceId, { revision, progress, modelSelection });
+      });
+      handle("website:illustrate-news", async (data, event) => {
+        const request = websiteNewsIllustrate.parse(data);
+        return generateWebsiteNewsImage(await productCatalog.forNews(request.productName), request, resolveSystemProxy, reportNews(event, request.requestId));
+      });
+      handle("website:upload-news-image", (data) => {
+        const payload = Buffer.from(websiteNewsImageData.parse(data).split(",")[1], "base64");
+        if (payload[0] !== 0xff || payload[1] !== 0xd8 || payload[2] !== 0xff)
+          throw new Error("新闻配图不是有效的 JPEG 文件");
+        return websiteInquiries.uploadNewsImage(new Uint8Array(payload));
+      });
       handle("customer-import:select", async () => {
         if (!window) throw new Error("窗口尚未准备好");
         const picked = await dialog.showOpenDialog(window, {
@@ -1126,6 +1201,7 @@ else {
     });
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", () => {
+    subscriptionThanks?.stop();
     modelAuth?.cancel();
     mailbox?.stop();
     qqMail?.close();

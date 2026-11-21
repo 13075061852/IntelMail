@@ -100,18 +100,18 @@ function collectSources(details: any, text: string): LeadSearchResult[] {
       snippet: String(snippet ?? ""),
     });
   };
-  for (const source of Array.isArray(details?.sources) ? details.sources : [])
-    push(source?.title, source?.url);
   for (const result of Array.isArray(details?.searchResults)
     ? details.searchResults
     : [])
     push(result?.title, result?.url, result?.citedText);
   for (const citation of Array.isArray(details?.citations) ? details.citations : [])
     push(citation?.title, citation?.url, citation?.citedText);
+  for (const source of Array.isArray(details?.sources) ? details.sources : [])
+    push(source?.title, source?.url);
   // Last resort: links printed in the formatted answer.
   for (const match of text.matchAll(/https:\/\/[^\s)\]>"']+/g)) push("", match[0]);
   const seen = new Set<string>();
-  return items.filter((item) => {
+  return items.sort((a, b) => Number(Boolean(b.snippet.trim())) - Number(Boolean(a.snippet.trim()))).filter((item) => {
     const key = item.url.replace(/\/$/, "");
     if (seen.has(key)) return false;
     seen.add(key);
@@ -124,6 +124,7 @@ export async function searchWeb(
   query: string,
   limit: number,
   signal?: AbortSignal,
+  groundedOnly = false,
 ): Promise<LeadSearchResult[]> {
   signal?.throwIfAborted();
   const search = await loadSearch(context.agentDir);
@@ -147,7 +148,7 @@ export async function searchWeb(
         ? details.error
         : text.replace(/^Failed:\s*/i, "").slice(0, 300) || "搜索失败",
     );
-  const items = collectSources(details, text);
+  const items = collectSources(details, groundedOnly ? "" : text);
   if (!items.length)
     throw new Error(
       text.replace(/^Failed:\s*/i, "").trim().slice(0, 300) ||

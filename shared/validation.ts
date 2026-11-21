@@ -1,12 +1,18 @@
 import { z } from "zod";
 import { emailTemplateSchema } from "./email-templates.js";
 import { customerInput } from "./domain.js";
+import { contentLanguage } from "./content-languages.js";
 const text = z.string().max(30000);
 export const importRowsSchema = z
   .array(z.record(z.string().max(300), z.string().max(30000)))
   .min(1)
   .max(10000);
 const ids = z.array(z.string().max(100)).min(1).max(1000);
+export const generateRequestSchema = z.object({
+  ids,
+  templateIds: z.array(z.string().uuid()).min(1).max(100),
+  targetLanguage: contentLanguage.optional(),
+});
 export const settingsSchema = z.object({
   mailTransport: z.enum(["smtp", "codex-gmail", "google-api"]).optional(),
   inboxProvider: z

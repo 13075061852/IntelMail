@@ -1,7 +1,12 @@
 import { useState } from "react";
 import { Mail, Plus, ArrowLeft } from "lucide-react";
 import type { MailAccount, Settings } from "../shared/domain";
-import { mailAccount, savedMailAccounts } from "../shared/mail-accounts";
+import {
+  defaultMailAccountColor,
+  MAIL_ACCOUNT_COLORS,
+  mailAccount,
+  savedMailAccounts,
+} from "../shared/mail-accounts";
 import { GmailConnect } from "./Gmail";
 import { Dialog } from "./Dialog";
 import { MailAccountRow } from "./MailAccountRow";
@@ -86,6 +91,7 @@ export function MailAccounts({
         smtpSecure: true,
         smtpUser: "",
         smtpPasswordSet: false,
+        color: MAIL_ACCOUNT_COLORS[accounts.length % MAIL_ACCOUNT_COLORS.length],
       },
     );
   }
@@ -103,10 +109,20 @@ export function MailAccounts({
         throw new Error("请填写完整邮箱地址、服务器和有效端口。");
       if (!account.smtpPasswordSet && !secret)
         throw new Error("请输入该账号的密码或授权码。");
+      const nextSettings = { ...settings, ...account };
+      const nextAccountId = mailAccount(nextSettings).id;
+      const nextAccounts = savedMailAccounts(settings).filter(
+        (item) => item.id !== account.id && item.id !== nextAccountId,
+      );
+      nextAccounts.push({
+        ...account,
+        id: nextAccountId,
+        color: account.color || defaultMailAccountColor(nextAccountId),
+      });
       const saved = await save(
         {
-          ...settings,
-          ...account,
+          ...nextSettings,
+          mailAccounts: nextAccounts,
           mailTransport: "smtp",
           inboxProvider: undefined,
         },
@@ -284,6 +300,23 @@ export function MailAccounts({
                 placeholder="name@example.com"
               />
             </label>
+            <fieldset className="mail-account-color-field">
+              <legend>账号颜色</legend>
+              <div className="mail-account-color-options" role="radiogroup" aria-label="账号颜色">
+                {MAIL_ACCOUNT_COLORS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    className={`mail-account-color-swatch${(editor.color || defaultMailAccountColor(editor.id || editor.smtpUser)) === color ? " selected" : ""}`}
+                    style={{ backgroundColor: color }}
+                    aria-label={`选择颜色 ${color}`}
+                    aria-pressed={(editor.color || defaultMailAccountColor(editor.id || editor.smtpUser)) === color}
+                    disabled={locked}
+                    onClick={() => setEditor({ ...editor, color })}
+                  />
+                ))}
+              </div>
+            </fieldset>
             <label>
               {kind === "qq"
                 ? "QQ 邮箱授权码"
@@ -470,6 +503,7 @@ export function MailAccounts({
                 name={account.smtpUser}
                 status={account.id === activeId ? "当前账号" : "已保存"}
                 active={account.id === activeId}
+                color={account.color || defaultMailAccountColor(account.id)}
               >
                 <div className="gmail-actions">
                   {account.id === activeId ? (

@@ -26,7 +26,7 @@ import {
 } from "../shared/personal-card.js";
 import type { MailDraft } from "../shared/outgoing.js";
 import { submittedToday, type MailQueueStatus } from "../shared/mail-queue.js";
-import { savedMailAccounts } from "../shared/mail-accounts.js";
+import { mailAccountColor, savedMailAccounts, defaultMailAccountColor } from "../shared/mail-accounts.js";
 import type { SenderAccount, Settings } from "../shared/domain.js";
 export class Mailer {
   private running = false;
@@ -70,6 +70,7 @@ export class Mailer {
           email: account.smtpUser,
           transport: "smtp",
           label: `${account.smtpUser} · ${account.smtpHost}`,
+          color: mailAccountColor(account),
           active: account.smtpUser.toLowerCase() === active?.toLowerCase(),
         });
     }
@@ -79,6 +80,7 @@ export class Mailer {
         email,
         transport: "google-api",
         label: `${email} · Google Gmail`,
+        color: defaultMailAccountColor(`google:${email.toLowerCase()}`),
         active: email.toLowerCase() === active?.toLowerCase(),
       });
     const codex = this.codexGmail?.status();
@@ -88,6 +90,7 @@ export class Mailer {
         email: codex.email,
         transport: "codex-gmail",
         label: `${codex.email} · Codex Gmail`,
+        color: defaultMailAccountColor(`codex:${codex.email.toLowerCase()}`),
         active: codex.email.toLowerCase() === active?.toLowerCase(),
       });
     return senders;
@@ -358,7 +361,12 @@ export class Mailer {
       this.testing = false;
     }
   }
-  async sendDraft(id: string, version: number): Promise<MailDraft> {
+  canSendAutomaticDraft() {
+    if (this.running || Date.now() < this.nextAt) return false;
+    const state = this.store.snapshot?.() ?? this.store.get();
+    return !state.demo && submittedToday(state) < state.settings.dailyLimit;
+  }
+  async sendDraft(id: string, version: number, automatic?: { senderId: string; canSubmit: () => boolean }): Promise<MailDraft> {
     if (this.running) throw new Error("正在发送另一封邮件，请稍候");
     if (Date.now() < this.nextAt)
       throw new Error(
@@ -367,7 +375,7 @@ export class Mailer {
     const initial = this.store.get();
     if (initial.demo) throw new Error("请退出示例工作区后再发送真实邮件");
     const draft = initial.mailDrafts?.find((d) => d.id === id);
-    const sender = draft && this.sender(undefined, draft.account);
+    const sender = draft && this.sender(automatic?.senderId, draft.account);
     if (!sender) throw new Error("此草稿的发件账号未保存或已断开，请重新选择账号后保存");
     const useCodex = sender.transport === "codex-gmail";
     if (!draft || draft.account.toLowerCase() !== sender.email.toLowerCase())
@@ -410,6 +418,7 @@ export class Mailer {
         currentSender = this.sender(sender.id);
       if (
         current.demo ||
+        (automatic && !automatic.canSubmit()) ||
         suppressed(current, draft.to) ||
         !currentSender ||
         currentSender.email.toLowerCase() !== draft.account.toLowerCase() ||

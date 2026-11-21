@@ -2,6 +2,27 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { LoginFlow } from "../shared/auth.js";
 import type { Bridge } from "../shared/domain.js";
 const bridge: Bridge = {
+  getSubscriptionThanks: () => ipcRenderer.invoke("website:subscription-thanks"),
+  saveSubscriptionThanks: (config) => ipcRenderer.invoke("website:subscription-thanks-save", config),
+  onSubscriptionThanks(callback) {
+    const listener = (_event: unknown, status: import("../shared/subscription-thanks.js").SubscriptionThanksStatus) => callback(status);
+    ipcRenderer.on("website:subscription-thanks", listener);
+    return () => ipcRenderer.removeListener("website:subscription-thanks", listener);
+  },
+  websiteInquiries: (action) => ipcRenderer.invoke("website:inquiries", action),
+  suggestWebsiteReply: (request) => ipcRenderer.invoke("website:reply-suggestion", request),
+  suggestWebsiteChat: (request) => ipcRenderer.invoke("website:chat-suggestion", request),
+  identifyWebsiteChatRegions: (samples) => ipcRenderer.invoke("website:chat-regions", samples),
+  writeWebsiteNews: (request) => ipcRenderer.invoke("website:write-news", request),
+  translateWebsiteNews: (request) => ipcRenderer.invoke("website:translate-news", request),
+  translateWebsiteProduct: (request) => ipcRenderer.invoke("website:translate-product", request),
+  onWebsiteNewsProgress(callback) {
+    const listener = (_event: unknown, progress: import("../shared/website-news.js").WebsiteNewsProgress) => callback(progress);
+    ipcRenderer.on("website:news-progress", listener);
+    return () => ipcRenderer.removeListener("website:news-progress", listener);
+  },
+  illustrateWebsiteNews: (request) => ipcRenderer.invoke("website:illustrate-news", request),
+  uploadWebsiteNewsImage: (dataUrl) => ipcRenderer.invoke("website:upload-news-image", dataUrl),
   setWindowCloseGuard: (enabled) =>
     ipcRenderer.invoke("window:close-guard", enabled),
   closeWindow: () => ipcRenderer.invoke("window:close"),
@@ -93,11 +114,12 @@ const bridge: Bridge = {
   getCachedProductCatalog: () => ipcRenderer.invoke("company:product-catalog-cache"),
   getProductCatalog: () => ipcRenderer.invoke("company:product-catalog"),
   command: (command) => ipcRenderer.invoke("command", command),
-  generate: (ids) => ipcRenderer.invoke("generate", ids),
+  generate: (ids, templateIds, targetLanguage) =>
+    ipcRenderer.invoke("generate", { ids, templateIds, targetLanguage }),
   translateDraft: (customerId, version) =>
     ipcRenderer.invoke("draft:translate", { customerId, version }),
-  translateReply: (subject, body) =>
-    ipcRenderer.invoke("reply:translate", { subject, body }),
+  translateReply: (subject, body, targetLanguage) =>
+    ipcRenderer.invoke("reply:translate", { subject, body, targetLanguage }),
   getGenerationProgress: () => ipcRenderer.invoke("generation:progress"),
   onGenerationProgress(callback) {
     const listener = (

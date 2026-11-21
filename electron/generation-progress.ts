@@ -52,6 +52,18 @@ export class GenerationTracker {
     };
     this.record("preparing", this.value.message);
   }
+  append(plan: { id: string; name: string }[]) {
+    const p = this.value;
+    if (!p?.running) return;
+    p.pending.push(...plan.map(({ id, name }, index) => ({
+      customerId: id,
+      customerName: name,
+      index: p.total + index,
+    })));
+    p.total += plan.length;
+    p.updatedAt = Date.now();
+    this.publish();
+  }
   private record(
     stage: GenerationStage,
     message: string,
@@ -118,7 +130,10 @@ export class GenerationTracker {
     const task = p.active.find((t) => t.customerId === customerId);
     if (customerId && !task) return;
     p.processed++;
-    if (ok) p.succeeded++;
+    if (ok) {
+      p.succeeded++;
+      p.retryIds = p.retryIds?.filter((id) => id !== customerId);
+    }
     else {
       p.failed++;
       if (customerId && !skipped) (p.retryIds ??= []).push(customerId);

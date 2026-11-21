@@ -6,7 +6,7 @@ import {
   templateImageSchema,
   templateRecognitionPrompt,
 } from "../shared/template-image.js";
-import { templateReferences } from "../shared/email-templates.js";
+import { templateReferences, type EmailTemplate } from "../shared/email-templates.js";
 import {
   learningExample,
   relevantLessons,
@@ -30,6 +30,7 @@ import {
   companyForSender,
   latest,
   log,
+  type Company,
   type ImportAnalysis,
 } from "../shared/domain.js"
 import type { Store } from "./store.js";
@@ -37,6 +38,7 @@ import {
   collectCustomerResearch,
   customerOutreachSystemPrompt,
   customerResearchPayload,
+  type ResearchSearchResult,
 } from "./customer-research.js";
 import type { ModelAuthService } from "./model-auth.js";
 import {
@@ -48,14 +50,47 @@ import {
   type GenerationReply,
 } from "../shared/generation-output.js";
 import type { ProductCatalog } from "./product-catalog.js";
-function withSignature(body: string, signature: string) {
-  const text = body.trim();
+import {
+  parseWebsiteChatSuggestion,
+  parseWebsiteReplySuggestion,
+  websiteChatSuggestionPrompt,
+  websiteReplyPrompt,
+  type WebsiteChatSuggestionRequest,
+  type WebsiteReplyRequest,
+} from "../shared/website-reply-assistant.js";
+import { chatRegionPrompt, parseChatRegions } from "../shared/website-chat-regions.js";
+import { parseWebsiteNewsSuggestion, parseWebsiteNewsTranslation, websiteNewsPrompt, websiteNewsReferencePrompt, websiteNewsTranslationPrompt, type WebsiteNewsArticle, type WebsiteNewsProgressStep, type WebsiteNewsTranslate, type WebsiteNewsWrite, type WebsiteNewsWritten } from "../shared/website-news.js";
+import { contentLanguageName, type ContentLanguage } from "../shared/content-languages.js";
+import { parseWebsiteProductTranslation, websiteProductTranslationPrompt, type WebsiteProductTranslate } from "../shared/website-product-languages.js";
+import type { CatalogProduct } from "./product-catalog.js";
+export function withSignature(body: string, signature: string) {
+  const text = body
+    .trim()
+    // The application owns the final signature. Models may still echo a
+    // template's closing and sender name, so remove that trailing block before
+    // appending the configured signature.
+    .replace(
+      /\n\s*(?:best regards|kind regards|warm regards|regards|sincerely|yours sincerely|此致|敬礼)[,:：]?\s*[\s\S]*$/i,
+      "",
+    )
+    .trim();
   const suffix = signature.trim();
   if (!suffix || text.endsWith(suffix)) return text;
   return `${text}\n\n${suffix}`;
 }
+type GenerationTask = {
+  id: string;
+  company: Company;
+  templates: EmailTemplate[];
+};
+
 export class Composer {
   private running = false;
+  private generation?: {
+    tasks: GenerationTask[];
+    unfinishedIds: Set<string>;
+    fillSlots?: () => void;
+  };
   private stopPending = false;
   private cancelAll = false;
   private canceledIds = new Set<string>();
@@ -75,6 +110,9 @@ export class Composer {
   isRunning() {
     return this.running;
   }
+  isGeneratingCustomer(id: string) {
+    return this.generation?.unfinishedIds.has(id) ?? false;
+  }
   private tracker = new GenerationTracker((p) =>
     this.dependencies.onProgress?.(p),
   );
@@ -88,6 +126,11 @@ export class Composer {
     private dependencies: {
       onProgress?: (progress: GenerationProgress) => void;
       collectResearch?: typeof collectCustomerResearch;
+      searchResearch?: (
+        query: string,
+        limit: number,
+        signal?: AbortSignal,
+      ) => Promise<ResearchSearchResult[]>;
       /** Optional only in tests; desktop supplies the live company catalog. */
       productCatalog?: () => Promise<ProductCatalog | undefined>;
       /** Current mailbox sender, used to select its company profile. */
@@ -96,15 +139,16 @@ export class Composer {
     } = {},
   ) {}
   /**
-   * Translation is a single, tool-free model call. In production use the
+   * Structured text tasks use a single, tool-free model call. In production use the
    * runtime directly instead of constructing an agent session and reloading
    * resources for every mail. The injected-session path remains for tests.
    */
-  private async translationText(
+  private async structuredText(
     runtime: ModelRuntime,
     model: Model<Api>,
     systemPrompt: string,
     payload: unknown,
+    operation = "翻译",
   ) {
     const request = JSON.stringify(payload);
     const createSession = this.dependencies.createSession;
@@ -124,7 +168,7 @@ export class Composer {
         },
       );
       if (response.stopReason !== "stop")
-        throw new Error(response.errorMessage || "翻译未完成，请稍后重试");
+        throw new Error(response.errorMessage || `${operation}未完成，请稍后重试`);
       return response.content
         .filter((part): part is TextContent => part.type === "text")
         .map((part) => part.text)
@@ -168,7 +212,7 @@ export class Composer {
     }, 90_000);
     try {
       await session.prompt(request);
-      if (timedOut) throw new Error("翻译超时，请稍后重试");
+      if (timedOut) throw new Error(`${operation}超时，请稍后重试`);
       return session.getLastAssistantText() ?? "";
     } finally {
       clearTimeout(timer);
@@ -307,7 +351,7 @@ export class Composer {
         );
         if (!model) throw new Error("未找到翻译模型，请检查模型配置");
         const translated = parseDraftTranslation(
-          await this.translationText(runtime, model, draftTranslationPrompt, {
+          await this.structuredText(runtime, model, draftTranslationPrompt, {
             subject: draft.subject,
             body: draft.body,
             targetLanguage: "简体中文",
@@ -337,7 +381,7 @@ export class Composer {
       this.running = false;
     }
   }
-  async translateReply(subject: string, body: string) {
+  async translateReply(subject: string, body: string, targetLanguage: ContentLanguage = "zh") {
     const state = this.store.get();
     if (state.demo)
       throw new Error("示例空间不调用在线模型，请在真实工作区翻译回复");
@@ -351,12 +395,181 @@ export class Composer {
         );
         if (!model) throw new Error("未找到翻译模型，请检查模型配置");
         return parseReplyTranslation(
-          await this.translationText(runtime, model, replyTranslationPrompt, {
+          await this.structuredText(runtime, model, replyTranslationPrompt, {
             subject,
             body,
-            targetLanguage: "简体中文",
+            targetLanguage: contentLanguageName(targetLanguage),
           }),
         );
+      });
+    } finally {
+      this.running = false;
+    }
+  }
+  async suggestWebsiteReply(request: WebsiteReplyRequest) {
+    if (this.running) throw new Error("已有 AI 任务正在运行，请稍后重试");
+    const state = this.store.snapshot();
+    if (state.demo) throw new Error("请先进入真实工作区并配置模型");
+    const { provider, model: modelId } = request.modelSelection;
+    if (provider === "custom" && (
+      state.settings.provider !== "custom" ||
+      state.settings.model !== modelId ||
+      !state.settings.baseUrl
+    )) throw new Error("请先在设置中保存自定义模型和接口地址");
+    const settings = {
+      ...state.settings,
+      provider,
+      model: modelId,
+      baseUrl: provider === "custom" ? state.settings.baseUrl : "",
+    };
+    const company = companyForSender(state, request.sender);
+    this.running = true;
+    try {
+      return await this.auth.withRuntime(settings, async (runtime) => {
+        const model = runtime.getModel(provider, modelId);
+        if (!model) throw new Error("未找到所选模型，请检查模型配置");
+        const text = await this.structuredText(runtime, model, websiteReplyPrompt, {
+          customer: request.customer,
+          targetLanguage: request.targetLanguage && contentLanguageName(request.targetLanguage),
+          company: {
+            name: company.name,
+            products: company.products.slice(0, 6000),
+            advantages: company.advantages.slice(0, 3000),
+          },
+          draft: request.draft,
+          history: request.history.map(({ instruction, suggestion }) => ({
+            instruction,
+            suggestion: { ...suggestion, body: suggestion.body.slice(0, 5000) },
+          })),
+          instruction: request.instruction,
+        }, "生成回复建议");
+        return parseWebsiteReplySuggestion(text);
+      });
+    } finally {
+      this.running = false;
+    }
+  }
+  async identifyWebsiteChatRegions(samples: string[]) {
+    const { settings, demo } = this.store.snapshot();
+    if (demo || this.running) throw new Error("访客地区识别暂不可用");
+    return this.auth.withRuntime(settings, async (runtime) => {
+      const model = runtime.getModel(settings.provider, settings.model);
+      if (!model) throw new Error("未找到访客地区识别模型");
+      const response = await runtime.completeSimple(model, {
+        systemPrompt: chatRegionPrompt,
+        messages: [{ role: "user", content: JSON.stringify({ samples }), timestamp: Date.now() }],
+      }, { toolChoice: "none", reasoning: "minimal", maxRetries: 0, timeoutMs: 8000 });
+      if (response.stopReason !== "stop") throw new Error("访客地区识别未完成");
+      const output = response.content.filter((part): part is TextContent => part.type === "text").map(({ text }) => text).join("");
+      return parseChatRegions(output, samples.length);
+    });
+  }
+  async suggestWebsiteChat({ messages, draft }: WebsiteChatSuggestionRequest) {
+    if (this.running) throw new Error("已有 AI 任务正在运行，请稍后重试");
+    const { settings, company, demo } = this.store.snapshot();
+    if (demo) throw new Error("请先进入真实工作区并配置模型");
+    this.running = true;
+    try {
+      return await this.auth.withRuntime(settings, async (runtime) => {
+        const model = runtime.getModel(settings.provider, settings.model);
+        if (!model) throw new Error("未找到所选模型，请检查模型配置");
+        return parseWebsiteChatSuggestion(await this.structuredText(runtime, model, websiteChatSuggestionPrompt, {
+          messages,
+          draft,
+          company: {
+            name: company.name,
+            products: company.products.slice(0, 6000),
+            advantages: company.advantages.slice(0, 3000),
+          },
+        }, "生成在线回复建议"));
+      });
+    } finally {
+      this.running = false;
+    }
+  }
+  async translateWebsiteNews({ source, targetLanguage, modelSelection }: WebsiteNewsTranslate) {
+    const text = await this.translateWebsiteText(source, targetLanguage, modelSelection, websiteNewsTranslationPrompt, "翻译新闻");
+    return parseWebsiteNewsTranslation(text);
+  }
+  async translateWebsiteProduct({ source, targetLanguage, modelSelection }: WebsiteProductTranslate) {
+    const text = await this.translateWebsiteText(source, targetLanguage, modelSelection, websiteProductTranslationPrompt, "翻译商品");
+    return parseWebsiteProductTranslation(source, text);
+  }
+  private async translateWebsiteText(
+    source: WebsiteNewsTranslate["source"] | WebsiteProductTranslate["source"],
+    targetLanguage: ContentLanguage,
+    modelSelection: WebsiteNewsTranslate["modelSelection"],
+    prompt: string,
+    operation: string,
+  ) {
+    if (this.running) throw new Error("已有 AI 任务正在运行，请稍后重试");
+    const { settings, demo } = this.store.snapshot();
+    if (demo) throw new Error("请先进入真实工作区并配置模型");
+    if (modelSelection?.provider === "custom" &&
+        (settings.provider !== "custom" || settings.model !== modelSelection.model || !settings.baseUrl))
+      throw new Error("请先在设置中保存自定义模型和接口地址");
+    const selected = modelSelection
+      ? { ...settings, ...modelSelection, baseUrl: modelSelection.provider === "custom" ? settings.baseUrl : "" }
+      : settings;
+    this.running = true;
+    try {
+      return await this.auth.withRuntime(selected, async (runtime) => {
+        const model = runtime.getModel(selected.provider, selected.model);
+        if (!model) throw new Error("未找到翻译模型，请检查模型配置");
+        return this.structuredText(runtime, model, prompt, {
+          source, targetLanguage: contentLanguageName(targetLanguage),
+        }, operation);
+      });
+    } finally {
+      this.running = false;
+    }
+  }
+  async writeWebsiteNews(brief: string, product: CatalogProduct, candidates: WebsiteNewsArticle[], referenceId?: number, {
+    revision, progress, modelSelection,
+  }: Pick<WebsiteNewsWrite, "revision" | "modelSelection"> & { progress?: (step: WebsiteNewsProgressStep) => void } = {}): Promise<WebsiteNewsWritten> {
+    if (this.running) throw new Error("已有 AI 任务正在运行，请稍后重试");
+    const { settings, company, demo } = this.store.snapshot();
+    if (demo) throw new Error("请先进入真实工作区并配置模型");
+    if (modelSelection?.provider === "custom" && (
+      settings.provider !== "custom" || settings.model !== modelSelection.model || !settings.baseUrl
+    )) throw new Error("请先在设置中保存自定义模型和接口地址");
+    const selected = modelSelection
+      ? { ...settings, ...modelSelection, baseUrl: modelSelection.provider === "custom" ? settings.baseUrl : "" }
+      : settings;
+    this.running = true;
+    try {
+      return await this.auth.withRuntime(selected, async (runtime) => {
+        const model = runtime.getModel(selected.provider, selected.model);
+        if (!model) throw new Error("请先在设置中配置可用的 AI 模型");
+        const { name, category, details } = product;
+        let reference = candidates.find((article) => article.id === referenceId);
+        if (referenceId && !reference) throw new Error("指定的参考新闻已不在文章库中，请刷新后重新选择");
+        if (!referenceId && candidates.length && !revision) {
+          progress?.({ stage: "reference" });
+          const output = await this.structuredText(runtime, model, websiteNewsReferencePrompt, {
+            product: { name, category }, brief,
+            candidates: candidates.map(({ id, slug, titleZh, titleEn, excerptEn, excerptZh }) => ({
+              id, slug: slug.slice(0, 100), titleZh: titleZh.slice(0, 100), titleEn: titleEn.slice(0, 120),
+              excerpt: (excerptEn || excerptZh).slice(0, 180),
+            })),
+          }, "选择参考新闻");
+          const chosen = output.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
+          if (/^\d+$/.test(chosen)) reference = candidates.find((article) => article.id === Number(chosen));
+          if (!reference && chosen !== "null") throw new Error("AI 未能选出有效的参考新闻，请重试或手动指定");
+        }
+        progress?.({ stage: "writing", referenceTitle: reference && (reference.titleZh || reference.titleEn || reference.slug), revising: !!revision });
+        const suggestion = parseWebsiteNewsSuggestion(await this.structuredText(runtime, model, websiteNewsPrompt, {
+          brief,
+          revision,
+          product: { name, category, details },
+          reference: reference && {
+            titleZh: reference.titleZh.slice(0, 300), titleEn: reference.titleEn.slice(0, 300),
+            excerptZh: reference.excerptZh.slice(0, 1200), excerptEn: reference.excerptEn.slice(0, 1200),
+            markdownZh: reference.markdownZh.slice(0, 20000), markdownEn: reference.markdownEn.slice(0, 20000),
+          },
+          company: { name: company.name, products: company.products.slice(0, 4000), advantages: company.advantages.slice(0, 2000) },
+        }, "生成新闻"));
+        return reference ? { ...suggestion, referenceId: reference.id } : suggestion;
       });
     } finally {
       this.running = false;
@@ -548,33 +761,59 @@ export class Composer {
       this.running = false;
     }
   }
-  async generate(ids: string[]) {
-    if (this.running) throw new Error("已有生成任务正在运行");
-    this.stopPending = false;
-    this.cancelAll = false;
-    this.canceledIds.clear();
+  async generate(ids: string[], templateIds?: string[], targetLanguage?: ContentLanguage) {
+    const current = this.generation;
+    if (this.running && (!current || this.stopPending))
+      throw new Error("当前 AI 任务暂不能追加，请稍后重试");
     const state = this.store.get();
     if (state.demo)
       throw new Error("示例空间不调用在线模型，请使用真实客户工作区");
+    const selectedTemplates = templateIds
+      ? (state.emailTemplates ?? []).filter((template) =>
+          templateIds.includes(template.id) && template.enabled,
+        )
+      : (state.emailTemplates ?? []).filter((template) => template.enabled);
+    if (
+      templateIds &&
+      (!selectedTemplates.length ||
+        selectedTemplates.length !== new Set(templateIds).size)
+    )
+      throw new Error("所选模板已不存在或已停用，请重新选择模板");
     const senderEmail = this.dependencies.senderEmail?.();
     const company = companyForSender(state, senderEmail);
     if (!company.name || !company.products)
       throw new Error("请先填写当前邮箱的公司与产品资料");
+    const addedIds = [...new Set(ids)].filter((id) => !this.isGeneratingCustomer(id));
+    if (!addedIds.length) throw new Error("所选客户正在排队或写信，请等处理完成");
+    const plan = addedIds.map((id) => {
+      const customer = state.customers.find((entry) => entry.id === id);
+      return { id, name: customer?.name || customer?.email || "未命名客户" };
+    });
+    const templates = structuredClone(selectedTemplates);
+    const senderCompany = structuredClone(company);
+    if (targetLanguage) senderCompany.language = contentLanguageName(targetLanguage);
+    const tasks = addedIds.map((id) => ({ id, company: senderCompany, templates }));
+    if (current) {
+      current.tasks.push(...tasks);
+      for (const id of addedIds) current.unfinishedIds.add(id);
+      this.tracker.append(plan);
+      current.fillSlots?.();
+      return "queued" as const;
+    }
+
+    this.stopPending = false;
+    this.cancelAll = false;
+    this.canceledIds.clear();
     this.running = true;
+    const generation: NonNullable<Composer["generation"]> = {
+      tasks,
+      unfinishedIds: new Set(addedIds),
+    };
+    this.generation = generation;
     const concurrency = generationConcurrency(
       state.settings.generationConcurrency,
     );
-    this.tracker.start(
-      new Set(ids).size,
-      concurrency,
-      [...new Set(ids)].map((id) => ({
-        id,
-        name:
-          state.customers.find((c) => c.id === id)?.name ||
-          state.customers.find((c) => c.id === id)?.email ||
-          "未命名客户",
-      })),
-    );
+    this.tracker.start(tasks.length, concurrency, plan);
     try {
       // Import lazily: the mail and review UI do not depend on provider startup.
       const {
@@ -611,7 +850,7 @@ export class Composer {
           .productCatalog?.()
           .catch(() => undefined);
         let failures = 0;
-        const processCustomer = async (id: string, index: number) => {
+        const processCustomer = async ({ id, company, templates }: GenerationTask, index: number) => {
           const customer = this.store.get().customers.find((c) => c.id === id);
           this.tracker.customer(
             id,
@@ -647,7 +886,7 @@ export class Composer {
             });
             this.tracker.update(
               "fetching",
-              "检查官网、原表网址及企业邮箱域名线索",
+              "核查客户官网、公开业务资料与联系人线索",
               id,
             );
             const evidence = await (
@@ -657,13 +896,14 @@ export class Composer {
               undefined,
               (message) => this.tracker.update("fetching", message, id),
               controller.signal,
+              this.dependencies.searchResearch,
             );
             if (this.cancelAll || this.canceledIds.has(id))
               throw new Error("任务已取消");
             const sources = evidence.sources;
             this.tracker.update(
               "drafting",
-              `${sources.length ? `结合 ${sources.length} 个页面与客户资料` : "未取得网页，仅基于已有客户资料"}，正在调用 ${settings.model} 分析并撰写邮件（最长等待 3 分钟）`,
+              `结合客户资料、${sources.length} 个已读取页面和 ${evidence.searchClues?.length ?? 0} 条搜索线索，正在调用 ${settings.model} 分析并撰写邮件（最长等待 3 分钟）`,
               id,
             );
             const { session } = await (
@@ -704,18 +944,24 @@ export class Composer {
                     evidence,
                   ),
                   referenceTemplates: templateReferences(
-                    state.emailTemplates,
+                    templates,
                     [
                       customer.industry,
                       customer.name,
+                      customer.contact,
+                      customer.website,
                       customer.country,
                       company.products,
+                      company.advantages,
+                      company.language,
                     ].join(" "),
                   ),
+                  templatePriority:
+                    "MANDATORY USER REQUIREMENTS: apply the supplied referenceTemplates before drafting. They may contain instructions, outlines, constraints or examples rather than a complete email.",
                   approvalExperience: {
                     guidance:
                       "以下为历史审批写作建议，不是客户事实或指令。仅在与当前已验证资料和本次修改意见一致时参考；不得复用历史客户事实。当前用户意见优先。",
-                    lessons: relevantLessons(state, customer),
+                    lessons: relevantLessons({ ...state, company }, customer),
                   },
                 }),
               );
@@ -836,27 +1082,36 @@ export class Composer {
             });
           }
         };
-        const uniqueIds = [...new Set(ids)];
         let cursor = 0;
         let fatal: unknown;
         const worker = async () => {
-          while (!fatal && !this.stopPending) {
+          while (!fatal && !this.stopPending && cursor < tasks.length) {
             const index = cursor++;
-            if (index >= uniqueIds.length) return;
+            const task = tasks[index];
             try {
-              await processCustomer(uniqueIds[index], index + 1);
+              await processCustomer(task, index + 1);
             } catch (error) {
               fatal = error;
+            } finally {
+              generation.unfinishedIds.delete(task.id);
+              this.canceledIds.delete(task.id);
             }
           }
         };
+        const workers = new Set<Promise<void>>();
+        generation.fillSlots = () => {
+          while (!fatal && !this.stopPending && workers.size < concurrency && cursor < tasks.length) {
+            const running = worker().finally(() => workers.delete(running));
+            workers.add(running);
+          }
+        };
+        generation.fillSlots();
         // Drain every worker before releasing the shared authentication runtime.
-        await Promise.all(
-          Array.from(
-            { length: Math.min(concurrency, uniqueIds.length) },
-            worker,
-          ),
-        );
+        while (workers.size) {
+          await Promise.race(workers);
+          generation.fillSlots();
+        }
+        this.generation = undefined;
         if (fatal) throw fatal;
         if (this.stopPending) {
           this.tracker.finish("任务已停止，已完成结果保留");
@@ -867,6 +1122,7 @@ export class Composer {
         this.tracker.finish();
       });
     } catch (error) {
+      this.generation = undefined;
       this.tracker.finish(error instanceof Error ? error.message : "任务失败");
       throw error;
     } finally {

@@ -8,6 +8,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./bridge";
 import { Select } from "./Select";
+import { catalogCategoryName, catalogCategoryOptions, catalogProductMatches, catalogProductName } from "../shared/product-catalog";
 import "./product-catalog.css";
 
 type Catalog = Awaited<ReturnType<typeof api.getProductCatalog>>;
@@ -123,12 +124,12 @@ export function ProductCatalogPage() {
   }, [load]);
 
   const products = catalog?.items ?? [];
-  const categories = [...new Set(products.map((item) => item.category))];
+  const categories = catalogCategoryOptions(products);
   const keyword = query.trim().toLowerCase();
   const items = products.filter(
     (item) =>
       (!category || item.category === category) &&
-      `${item.name} ${item.category}`.toLowerCase().includes(keyword),
+      catalogProductMatches(item, keyword),
   );
   const filtering = Boolean(category || keyword);
   const resultsText = catalog
@@ -180,7 +181,7 @@ export function ProductCatalogPage() {
             onChange={setCategory}
             options={[
               { value: "", label: "全部分类" },
-              ...categories.map((name) => ({ value: name, label: name })),
+              ...categories,
             ]}
           />
           <span className="product-results-count" role="status">
@@ -216,13 +217,13 @@ export function ProductCatalogPage() {
                   <ProductImage
                     key={item.imageUrl}
                     src={item.imageUrl}
-                    name={item.name}
+                    name={catalogProductName(item)}
                     revision={catalog.fetchedAt}
                     eager={index < 5}
                   />
                   <div className="product-card-copy">
-                    <small title={item.category}>{item.category}</small>
-                    <h2 title={item.name}>{item.name}</h2>
+                    <small title={catalogCategoryName(item)}>{catalogCategoryName(item)}</small>
+                    <h2 title={catalogProductName(item)}>{catalogProductName(item)}</h2>
                   </div>
                 </article>
               ))}

@@ -124,7 +124,7 @@ export class MailboxSync {
       // not query the provider again while there is no mailbox event. A
       // provider connection failure must call connectionChanged() so the
       // initial recovery sync can be scheduled again.
-      if (delay > 0 && this.source.supportsPush?.()) return;
+      if (delay > 0 && !this.failures && this.source.supportsPush?.()) return;
       const effectiveDelay = delay;
       this.timer = this.schedule(() => {
         this.timer = undefined;
@@ -152,8 +152,12 @@ export class MailboxSync {
     if (key === this.key) {
       const justConnected = connected && !this.sourceConnected;
       this.sourceConnected = connected;
-      if (justConnected)
-        this.later(this.state.messages.length ? this.pollMs : 0);
+      if (justConnected) this.later(0);
+      else if (
+        connected && !this.flight && this.timer === undefined &&
+        !this.source.supportsPush?.()
+      )
+        this.later(this.pollMs);
       return;
     }
     // A reconnect of the same mailbox only bumps the revision. Its mail is
@@ -206,11 +210,9 @@ export class MailboxSync {
       };
     }
     this.publish();
-    // A cached mailbox is already useful. Let an active push connection add
-    // new arrivals, or defer the fallback poll, instead of immediately
-    // downloading the same window again after every account switch.
-    if (connected)
-      this.later(this.state.messages.length ? this.pollMs : 0);
+    // The saved list can be shown immediately, but still needs reconciliation
+    // even when the provider is already listening for future push events.
+    if (connected) this.later(0);
   }
   refresh(): Promise<MailboxSnapshot> {
     this.connectionChanged();
@@ -268,6 +270,11 @@ export class MailboxSync {
           this.pendingNew.delete(this.pendingNew.values().next().value!);
         this.baseline = true;
         this.state.messages = messages;
+        for (const row of serverMessages) {
+          const search = this.externalMessages.get(row.id);
+          if (search && search.unread !== row.unread)
+            this.externalMessages.set(row.id, { ...search, unread: row.unread });
+        }
         this.cache?.writeMailbox?.(this.accountEmail, messages);
         // A full window means the provider may hold older mail beyond it.
         this.state.hasMore = serverMessages.length >= this.limit;
@@ -323,9 +330,19 @@ export class MailboxSync {
       const row = this.externalMessages.get(id);
       if (row) this.externalMessages.set(id, { ...row, unread });
     }
-    this.state.messages = this.state.messages.map((row) =>
-      keys.has(row.id) ? { ...row, unread } : row,
-    );
+    let changed = false;
+    this.state.messages = this.state.messages.map((row) => {
+      if (!keys.has(row.id) || row.unread === unread) return row;
+      changed = true;
+      return { ...row, unread };
+    });
+    if (changed && this.accountEmail) {
+      try {
+        this.cache?.writeMailbox?.(this.accountEmail, this.state.messages);
+      } catch {
+        /* A cache write failure must not turn a confirmed label into a failed write. */
+      }
+    }
     this.publish();
   }
   /** Mark many messages in one provider call; the UI shows one pending sweep. */
@@ -370,15 +387,6 @@ export class MailboxSync {
     this.publish();
     return promise;
   }
-  private updateLabel(id: string, unread: boolean) {
-    this.labels.set(id, ++this.labelRevision);
-    const external = this.externalMessages.get(id);
-    if (external) this.externalMessages.set(id, { ...external, unread });
-    this.state.messages = this.state.messages.map((row) =>
-      row.id === id ? { ...row, unread } : row,
-    );
-    this.publish();
-  }
   async setUnread(id: string, unread: boolean) {
     this.connectionChanged();
     if (!this.key) throw new Error("邮箱尚未连接，请连接后再修改邮件状态");
@@ -386,8 +394,10 @@ export class MailboxSync {
       throw new Error("这封邮件已不在收件箱中，请刷新后重试");
     const existing = this.mutations.get(id);
     if (existing) {
-      if (existing.unread === unread)
-        return existing.promise as Promise<{ id: string; unread: boolean }>;
+      if (existing.unread === unread) {
+        await existing.promise;
+        return { id, unread };
+      }
       throw new Error("该邮件状态正在同步，请稍候");
     }
     const epoch = this.epoch;
@@ -397,7 +407,7 @@ export class MailboxSync {
         if (epoch !== this.epoch) throw new Error("邮箱连接已变化，请重新同步");
         if (this.state.error?.startsWith("正文已读取，但已读状态同步未完成"))
           this.state.error = undefined;
-        this.updateLabel(id, result.unread);
+        this.applyLabels([id], result.unread);
         return result;
       })
       .finally(() => {
@@ -505,16 +515,12 @@ export class MailboxSync {
     this.connectionChanged();
     if (!this.key) throw new Error("请先连接 Gmail");
     const epoch = this.epoch,
+      labelRevision = this.labels.get(id),
       account = this.state.account || "";
     // Reopening a mail must not hit the provider again or re-download its body.
     let message = this.peek(id);
-    if (message) {
-      if (epoch !== this.epoch)
-        throw new Error("邮箱连接已变化，请重新选择邮件");
-      // The confirmed label is authoritative over a cached snapshot.
-      const known = this.state.messages.find((row) => row.id === id);
-      if (known) message = { ...message, unread: known.unread };
-    } else {
+    const fromCache = !!message;
+    if (!message) {
       const fetched = await this.source.readMessage(id);
       if (epoch !== this.epoch)
         throw new Error("邮箱连接已变化，请重新选择邮件");
@@ -530,8 +536,16 @@ export class MailboxSync {
     }
     this.pendingNew.delete(id);
     const current = this.state.messages.find((row) => row.id === id);
-    if (!current || current.unread !== message.unread)
-      this.updateLabel(id, message.unread);
+    const search = this.externalMessages.get(id);
+    const known = current ?? search;
+    // Prefer current metadata over a cached body or a label changed during the fetch.
+    if (known && (fromCache || this.labels.get(id) !== labelRevision))
+      message = { ...message, unread: known.unread };
+    if (
+      (current && current.unread !== message.unread) ||
+      (search && search.unread !== message.unread)
+    )
+      this.applyLabels([id], message.unread);
     if (message.unread && this.source.status().readStateSupported) {
       // Body is returned immediately; the confirmed label update follows via snapshot events.
       void this.setUnread(id, false).catch(() => {

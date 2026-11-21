@@ -10,6 +10,7 @@ import { emptyMailbox } from "../shared/gmail";
 import { submittedToday } from "../shared/mail-queue";
 import { savedMailAccounts } from "../shared/mail-accounts";
 import type { AuthSnapshot } from "../shared/auth";
+import { defaultSubscriptionThanks } from "../shared/subscription-thanks";
 declare global {
   interface Window {
     intelmail?: Bridge;
@@ -26,6 +27,29 @@ function load(): AppState {
   }
 }
 const browser: Bridge = {
+  writeWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端使用 AI 写新闻"); },
+  translateWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端翻译新闻"); },
+  translateWebsiteProduct: async () => { throw new Error("请在 IntelMail 桌面端翻译商品"); },
+  onWebsiteNewsProgress: () => () => {},
+  illustrateWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端使用 GPT 配图"); },
+  uploadWebsiteNewsImage: async () => { throw new Error("请在 IntelMail 桌面端上传新闻配图"); },
+  getSubscriptionThanks: async () => ({ config: defaultSubscriptionThanks, connected: false, outcomes: {} }),
+  saveSubscriptionThanks: async () => {
+    throw new Error("请在 IntelMail 桌面端设置自动感谢信");
+  },
+  onSubscriptionThanks: () => () => {},
+  suggestWebsiteReply: async () => {
+    throw new Error("请在 IntelMail 桌面端使用 AI 回复建议");
+  },
+  suggestWebsiteChat: async () => {
+    throw new Error("请在 IntelMail 桌面端使用 AI 在线回复建议");
+  },
+  identifyWebsiteChatRegions: async () => {
+    throw new Error("请在 IntelMail 桌面端识别访客地区");
+  },
+  websiteInquiries: async () => {
+    throw new Error("请在 IntelMail 桌面端连接网站后台");
+  },
   searchMail: async () => {
     throw new Error("请在桌面端搜索邮件");
   },

@@ -22,6 +22,7 @@ import {
   type Settings,
 } from "../shared/domain";
 import { api } from "./bridge";
+import { mailLanguageOptions } from "../shared/content-languages";
 import { prepareCardImage } from "./card-image";
 import { personalCardImage } from "../shared/personal-card";
 import { Dialog } from "./Dialog";
@@ -254,13 +255,9 @@ export function CompanyForm({
                     name="language"
                     ariaLabel="邮件语言"
                     defaultValue={profile.language}
-                    options={[
-                      { value: "English", label: "English" },
-                      { value: "简体中文", label: "简体中文" },
-                      { value: "Deutsch", label: "Deutsch" },
-                      { value: "Français", label: "Français" },
-                      { value: "Español", label: "Español" },
-                    ]}
+                    options={mailLanguageOptions.some(({ value }) => value === profile.language) || !profile.language
+                      ? mailLanguageOptions
+                      : [...mailLanguageOptions, { value: profile.language, label: profile.language }]}
                   />
                 </label>
                 <label>

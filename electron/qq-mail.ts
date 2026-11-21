@@ -57,7 +57,7 @@ function dateValue(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 function flagsUnread(flags?: Set<string>) {
-  return !flags?.has("\\Seen");
+  return !flags || ![...flags].some((flag) => flag.toLowerCase() === "\\seen");
 }
 function preview(value: string) {
   return cleanPlainMailText(value).slice(0, 500);
@@ -325,6 +325,9 @@ export class QQMailService {
       client = await this.client(0);
       if (generation !== this.generation) { client.close(); return; }
       client.on("exists", () => this.mailChanged?.());
+      client.on("flags", () => {
+        if (this.idleClient === client) this.mailChanged?.();
+      });
       client.on("close", () => {
         if (this.idleClient === client) {
           this.idleClient = undefined;
@@ -551,6 +554,7 @@ export class QQMailService {
 
   async setUnreadMany(ids: string[], unread: boolean) {
     if (!this.connected) throw new GmailFailure(`请先连接${this.providerName}`);
+    if (!ids.length) return { ids, unread };
     const folders = new Set(
       ids.map((id) => folderFromId(id, this.providerName)),
     );
@@ -561,8 +565,19 @@ export class QQMailService {
     ];
     await this.withInbox(async (client) => {
       const options = { uid: true, silent: true };
-      if (unread) await client.messageFlagsRemove(uids, ["\\Seen"], options);
-      else await client.messageFlagsAdd(uids, ["\\Seen"], options);
+      const updated = unread
+        ? await client.messageFlagsRemove(uids, ["\\Seen"], options)
+        : await client.messageFlagsAdd(uids, ["\\Seen"], options);
+      if (!updated)
+        throw new GmailFailure(`${this.providerName}未接受已读状态修改，请重试`);
+      const confirmed = await client.fetchAll(uids, { uid: true, flags: true }, { uid: true });
+      const matching = new Set(
+        confirmed
+          .filter((row) => row.flags && flagsUnread(row.flags) === unread)
+          .map((row) => row.uid),
+      );
+      if (!uids.every((uid) => matching.has(uid)))
+        throw new GmailFailure(`${this.providerName}未确认所有邮件的已读状态，请刷新后重试`);
     });
     return { ids: [...new Set(ids)], unread };
   }

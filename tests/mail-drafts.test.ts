@@ -147,6 +147,24 @@ test("incomplete drafts can be saved but cannot be approved", () => {
   assert.equal(d.status, "draft");
   assert.throws(() => f.drafts.approve(d.id, d.version), /有效的收件/);
 });
+test("a saved sender can approve new mail without an active inbox", () => {
+  const { store, gmail } = fixture();
+  const account = "saved-sender@example.com";
+  const drafts = new MailDrafts(store, {
+    status: () => ({ configured: true, connected: false, flow: "idle" }),
+    readMessage: (id) => gmail.readMessage(id),
+  }, undefined, (sender) => sender === account);
+  const action = {
+    type: "save" as const,
+    account,
+    to: "website-customer@example.com",
+    subject: "Your website inquiry",
+    body: "Thank you for reaching out.",
+  };
+  const draft = drafts.save(action);
+  assert.equal(drafts.approve(draft.id, draft.version).status, "approved");
+  assert.throws(() => drafts.save({ ...action, account: "unknown@example.com" }), /请先连接邮箱/);
+});
 test("reply uses a single validated Reply-To and locks original recipient, subject and parent ID", async () => {
   const f = fixture(),
     d = await f.drafts.reply("original1", "fixture@example.com");

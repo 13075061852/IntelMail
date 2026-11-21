@@ -1,5 +1,6 @@
 import "./style.css";
 import {
+  ArrowLeft,
   ArrowDownToLine,
   ArrowUpRight,
   Ban,
@@ -13,6 +14,9 @@ import {
   Inbox,
   Loader2,
   Mail,
+  MessagesSquare,
+  MessageSquare,
+  Newspaper,
   PanelLeftClose,
   Package,
   Pause,
@@ -29,7 +33,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   companyForSender,
@@ -41,8 +45,10 @@ import {
   type SenderAccount,
 } from "../shared/domain";
 import { draftDurationLabel, draftTimeLabel } from "../shared/draft-timing";
+import { contentLanguage, contentLanguageOptions, type ContentLanguage } from "../shared/content-languages";
 import { displayError } from "../shared/error-text";
 import type { InboxMessage } from "../shared/gmail";
+import { websitePendingCount } from "../shared/website-inquiries";
 import { api, isDesktop } from "./bridge";
 import { CustomerEditForm, ImportCustomers } from "./CustomerForms";
 import { LeadDiscovery, useLeadJob } from "./LeadDiscovery";
@@ -62,6 +68,7 @@ import { PaneDivider } from "./ListPreferences";
 import { useCustomerWindow } from "./useCustomerWindow";
 import { ResearchReport } from "./ResearchReport";
 import { pickCustomerListColumns } from "../shared/customer-fields";
+import { defaultMailAccountColor } from "../shared/mail-accounts";
 
 import {
   UnsavedChanges,
@@ -75,6 +82,9 @@ const CompanyForm = React.lazy(() =>
   import("./SettingsPage").then((m) => ({ default: m.CompanyForm })),
 );
 const MailComposer = React.lazy(() => import("./MailComposer").then((m) => ({ default: m.MailComposer })));
+const WebsiteInquiriesPage = React.lazy(() =>
+  import("./WebsiteInquiriesPage").then((m) => ({ default: m.WebsiteInquiriesPage })),
+);
 const EmailTemplatesPage = React.lazy(() =>
   import("./EmailTemplatesPage").then((m) => ({
     default: m.EmailTemplatesPage,
@@ -139,16 +149,71 @@ function queueTimeLabel(customer: Customer) {
   if (customer.status === "uncertain") return "结果待核查";
   return "";
 }
-const nav = [
-  { id: "customers", icon: Users, label: "客户" },
-  { id: "review", icon: ShieldCheck, label: "审批中心" },
-  { id: "queue", icon: Send, label: "发送中心" },
-  { id: "inbox", icon: Inbox, label: "邮箱" },
+const navGroups = [
+  { label: "客户开发", items: [
+    { id: "customers", icon: Users, label: "客户" },
+    { id: "review", icon: ShieldCheck, label: "审批中心" },
+    { id: "queue", icon: Send, label: "发送中心" },
+    { id: "inbox", icon: Inbox, label: "邮箱" },
+  ] },
+  { label: "网站管理", items: [
+    { id: "website-inquiries", icon: MessageSquare, label: "网站联系" },
+    { id: "website-news", icon: Newspaper, label: "新闻发布" },
+    { id: "website-chat", icon: MessagesSquare, label: "在线对话" },
+    { id: "website-products", icon: Package, label: "网站商品" },
+  ] },
+  { label: "资料管理", items: [
+    { id: "company", icon: Building2, label: "公司资料" },
+    { id: "products", icon: Package, label: "产品目录" },
+    { id: "templates", icon: FileText, label: "邮件模板" },
+  ] },
 ];
+const navItems = navGroups.flatMap(({ items }) => items);
+
+const isWebsitePage = (page: string) =>
+  ["website-inquiries", "website-news", "website-chat", "website-products"].includes(page);
 const emptyCustomers: Customer[] = [];
+const lastTemplateSelectionKey = "intelmail.lastTemplateSelection";
+function useWebsiteCount(type: "list" | "chat-threads", paused = false) {
+  const [count, setCount] = useState(0);
+  const revision = useRef(0);
+  const update = useCallback((next: number) => {
+    revision.current++;
+    setCount(next);
+  }, []);
+  useEffect(() => {
+    if (!isDesktop || paused) return;
+    let active = true;
+    let polling = false;
+    async function refresh() {
+      if (polling) return;
+      polling = true;
+      const before = revision.current;
+      try {
+        const result = await api.websiteInquiries({ type });
+        if (!active || before !== revision.current) return;
+        if (!result.connected) update(0);
+        else if ("list" in result) update(websitePendingCount(result.list));
+        else if ("chats" in result) update(result.chats.unreadCount);
+      } catch {
+        // Keep the last known count during a temporary network failure.
+      } finally {
+        polling = false;
+      }
+    }
+    void refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [paused, type, update]);
+  return { count, update };
+}
 function App() {
   const mailbox = useMailbox();
   const mailboxUnread = mailbox.messages.filter((mail) => mail.unread).length;
+  const websitePending = useWebsiteCount("list");
   const [state, setState] = useState<AppState>();
   const [senderAccounts, setSenderAccounts] = useState<SenderAccount[]>([]);
   const [queueSenderId, setQueueSenderId] = useState("");
@@ -159,6 +224,10 @@ function App() {
     [state?.customers],
   );
   const [page, setPage] = useState("customers");
+  const websiteChatUnread = useWebsiteCount("chat-threads", page === "website-chat");
+  const [websiteOpened, setWebsiteOpened] = useState(false);
+  const [reviewDetailOpen, setReviewDetailOpen] = useState(false);
+  const reviewReturnFocus = useRef<string | undefined>(undefined);
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query).toLowerCase();
@@ -174,6 +243,7 @@ function App() {
     | "reject"
     | "approve"
     | "send"
+    | "template-select"
     | null
   >(null);
   const [toast, setToast] = useState("");
@@ -183,10 +253,18 @@ function App() {
   const [draftDelete, setDraftDelete] = useState<string[]>();
   const [busy, setBusy] = useState(false);
   const busyCount = useRef(0);
-  const [requestGenerating, setGenerating] = useState(false);
+  const [pendingGenerateIds, setPendingGenerateIds] = useState<string[]>([]);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
+  const [previewTemplateId, setPreviewTemplateId] = useState<string>();
+  const [outreachLanguage, setOutreachLanguage] = useState("");
   const generationProgress = useGenerationProgress();
+  const writingIds = new Set(
+    generationProgress?.running
+      ? [...generationProgress.active, ...generationProgress.pending].map((task) => task.customerId)
+      : [],
+  );
+  const readyGenerateIds = pendingGenerateIds.filter((id) => !writingIds.has(id));
   const leadJob = useLeadJob();
-  const generating = requestGenerating || !!generationProgress?.running;
   const [tab, setTab] = useState("mail");
   /** Set when a generation task asks to open one customer across a page change. */
   const locateTarget = useRef<string | undefined>(undefined);
@@ -276,6 +354,9 @@ function App() {
     // A located customer wins over the remembered one when the page changes.
     const located = locateTarget.current;
     locateTarget.current = undefined;
+    setReviewDetailOpen(
+      ["customers", "review", "queue"].includes(page) && !!located,
+    );
     setActiveId(
       located ??
         (PAGE_FOCUS[page]
@@ -362,16 +443,34 @@ function App() {
       live = false;
     };
   }, [state?.settings, mailbox.account]);
-  const generate = (ids: string[]) => {
-    setGenerating(true);
+  const generate = (ids: string[], templateIds: string[], targetLanguage?: ContentLanguage) => {
     void api
-      .generate(ids)
-      .then(() => setToast("任务已结束"))
+      .generate(ids, templateIds, targetLanguage)
+      .then((result) => setToast(result === "queued" ? "已追加到写信队列" : "任务已结束"))
       .catch((e) => setOperationError(displayError(e.message)))
-      .finally(() => {
-        setGenerating(false);
-        void refresh();
-      });
+      .finally(() => void refresh());
+  };
+  const requestGenerate = (ids: string[]) => {
+    const readyIds = ids.filter((id) => !writingIds.has(id));
+    if (!readyIds.length) return;
+    const enabledTemplates = (state?.emailTemplates ?? []).filter(
+      (template) => template.enabled,
+    );
+    const enabledIds = new Set(enabledTemplates.map(({ id }) => id));
+    const rememberedIds = (localStorage.getItem(lastTemplateSelectionKey) ?? "")
+      .split(",")
+      .filter((id) => enabledIds.has(id));
+    setPendingGenerateIds(readyIds);
+    setSelectedTemplateIds(rememberedIds);
+    setOutreachLanguage("");
+    setPreviewTemplateId(rememberedIds[0] ?? enabledTemplates[0]?.id);
+    setModal("template-select");
+  };
+  const closeTemplateSelection = () => {
+    setModal(null);
+    setPendingGenerateIds([]);
+    setSelectedTemplateIds([]);
+    setPreviewTemplateId(undefined);
   };
   const hasQuery = Boolean(deferredQuery);
   const searchIndex = useMemo(
@@ -414,6 +513,10 @@ function App() {
       ? [{ value: "unassigned", label: "未设置发件账号" }]
       : []),
   ];
+  const senderColorByEmail = useMemo(
+    () => new Map(senderAccounts.map((account) => [account.email.toLowerCase(), account.color || defaultMailAccountColor(account.id)])),
+    [senderAccounts],
+  );
   const rows = useMemo(() => base.filter(
     (c) =>
       (filter === "all" || c.status === filter) &&
@@ -425,28 +528,32 @@ function App() {
       (!deferredQuery || !!searchIndex?.get(c.id)?.includes(deferredQuery)),
   ), [base, deferredQuery, filter, page, queueSenderFilter, searchIndex]);
   const customerWindow = useCustomerWindow(rows.length, JSON.stringify([page, filter, deferredQuery, queueSenderFilter]));
+  const wide = windowWidth > 1100;
+  const permanent = page === "customers" || page === "review";
+  const narrowWorkspace =
+    !wide && ["customers", "review", "queue"].includes(page);
+  const picked = rows.find((customer) => customer.id === activeId);
+  const active = narrowWorkspace && !reviewDetailOpen
+    ? undefined
+    : permanent && wide ? (picked ?? rows[0]) : picked;
+  const narrowWorkspaceDetail = narrowWorkspace && !!active;
   const revealCustomer = useRef(customerWindow.reveal);
   revealCustomer.current = customerWindow.reveal;
   useLayoutEffect(() => {
-    if (activeId) revealCustomer.current(rows.findIndex((customer) => customer.id === activeId));
+    if (narrowWorkspaceDetail) return;
+    const restoreFocus = narrowWorkspace ? reviewReturnFocus.current : undefined;
+    reviewReturnFocus.current = undefined;
+    if (restoreFocus || (!narrowWorkspace && activeId))
+      revealCustomer.current(rows.findIndex((customer) => customer.id === (restoreFocus ?? activeId)), !!restoreFocus);
     // Reveal explicit selections without pulling the scroll position back on list refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeId, customerWindow.ready, page]);
+  }, [activeId, customerWindow.ready, page, narrowWorkspace, narrowWorkspaceDetail]);
   if (!state)
     return (
       <div className="loading">
         <Loader2 className="spin" /> 正在打开工作区
       </div>
     );
-  // A remembered customer is valid only on the current page. Never render a
-  // stale detail pane when the current list is empty (or the customer was
-  // deleted, filtered out, or moved to another status).
-  const picked = rows.find((c) => c.id === activeId);
-  // The detail pane is permanent on the customer and approval pages when there
-  // is room: it keeps the last opened customer and otherwise shows the first row.
-  const wide = windowWidth > 1100;
-  const permanent = page === "customers" || page === "review";
-  const active = permanent ? (picked ?? (wide ? rows[0] : undefined)) : picked;
   const historicalSend =
     active && ["sent", "uncertain"].includes(active.status)
       ? state.sendRecords?.findLast((r) => r.customerId === active.id)
@@ -461,6 +568,7 @@ function App() {
   const activeGenerating =
     !!generationProgress?.running &&
     generationProgress.active.some((task) => task.customerId === activeId);
+  const activeInWritingQueue = !!activeId && writingIds.has(activeId);
   const activeReplies = active
     ? (state.customerReplies ?? [])
         .filter(
@@ -471,6 +579,10 @@ function App() {
   const columnCount = 4 + listColumns.length + (page === "review" || page === "queue" ? 2 : 0) + (queueMeta ? 3 : 0);
   const allSelected = rows.length > 0 && rows.every((customer) => selected.has(customer.id));
   const chosen = selected.size ? all.filter((c) => selected.has(c.id)) : emptyCustomers;
+  const generateIds = chosen
+    .filter((c) => !c.blocked && !writingIds.has(c.id) &&
+      !["queued", "sending", "sent", "uncertain"].includes(c.status))
+    .map((c) => c.id);
   const approveIds = chosen
     .filter((c) => c.status === "review" && !c.blocked)
     .map((c) => c.id);
@@ -488,19 +600,12 @@ function App() {
   const draftDeleteTargets = (draftDelete ?? [])
     .map((id) => state.customers.find((c) => c.id === id))
     .filter((c): c is Customer => !!c);
-  const title =
-    page === "templates"
-      ? "邮件模板"
-      : page === "company"
-        ? "公司资料"
-        : page === "products"
-          ? "产品目录"
-          : page === "settings"
-            ? "设置"
-            : (nav.find((n) => n.id === page)?.label ?? "工作区");
+  const title = page === "settings" ? "设置" : (navItems.find((item) => item.id === page)?.label ?? "工作区");
   const switchPage = (p: string) =>
     navigateSafely(() => {
       setEditorDirty(false);
+      if (isWebsitePage(p)) setWebsiteOpened(true);
+      setReviewDetailOpen(false);
       setPage(p);
       setActiveId(undefined);
     });
@@ -514,6 +619,7 @@ function App() {
   const pick = (c: Customer) =>
     navigateSafely(() => {
       setEditorDirty(false);
+      if (narrowWorkspace) setReviewDetailOpen(true);
       setActiveId(c.id);
       localStorage.setItem(focusKey(page), c.id);
       setTab("mail");
@@ -535,55 +641,57 @@ function App() {
             Intel<span className="brand-light">Mail</span>
           </span>
         </button>
-        <nav>
-          {nav.map((n) => (
-            <button
-              key={n.id}
-              className={page === n.id ? "nav-item active" : "nav-item"}
-              aria-label={n.label}
-              title={
-                n.id === "inbox"
-                  ? `最近邮件中 ${mailboxUnread} 封未读`
-                  : n.label
-              }
-              onClick={() => switchPage(n.id)}
-            >
-              <n.icon size={18} />
-              <span>{n.label}</span>
-              {n.id === "review" && reviewCount > 0 && <b>{reviewCount}</b>}
-              {n.id === "inbox" && mailboxUnread > 0 && (
-                <b className="unread-count" aria-hidden="true">
-                  {mailboxUnread}
-                </b>
-              )}
-            </button>
+        <nav className="sidebar-nav" aria-label="主导航">
+          {navGroups.map((group) => (
+            <div className="sidebar-nav-group" key={group.label} role="group" aria-label={group.label}>
+              <div className="sidebar-nav-label" aria-hidden="true">{group.label}</div>
+              {group.items.map((n) => (
+                <button
+                  key={n.id}
+                  className={page === n.id ? "nav-item active" : "nav-item"}
+                  aria-label={n.label}
+                  aria-current={page === n.id ? "page" : undefined}
+                  aria-description={n.id === "website-inquiries" && websitePending.count > 0
+                    ? `${websitePending.count} 条网站留言待回复`
+                    : n.id === "website-chat" && websiteChatUnread.count > 0 ? `${websiteChatUnread.count} 条在线消息未读` : undefined}
+                  title={
+                    n.id === "inbox"
+                      ? `最近邮件中 ${mailboxUnread} 封未读`
+                      : n.id === "website-inquiries" && websitePending.count > 0
+                        ? `${websitePending.count} 条网站留言待回复`
+                        : n.id === "website-chat" && websiteChatUnread.count > 0
+                          ? `${websiteChatUnread.count} 条在线消息未读`
+                          : n.label
+                  }
+                  onClick={() => switchPage(n.id)}
+                >
+                  <n.icon size={18} />
+                  <span>{n.label}</span>
+                  {n.id === "review" && reviewCount > 0 && <b>{reviewCount}</b>}
+                  {n.id === "inbox" && mailboxUnread > 0 && (
+                    <b className="unread-count" aria-hidden="true">
+                      {mailboxUnread}
+                    </b>
+                  )}
+                  {n.id === "website-inquiries" && websitePending.count > 0 && (
+                    <b className="unread-count" aria-hidden="true">
+                      {websitePending.count}
+                    </b>
+                  )}
+                  {n.id === "website-chat" && websiteChatUnread.count > 0 && (
+                    <b className="unread-count" aria-hidden="true">{websiteChatUnread.count}</b>
+                  )}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
-        <div className="nav-separator" />
-        <button
-          className={`nav-item ${page === "company" ? "active" : ""}`}
-          onClick={() => switchPage("company")}
-        >
-          <Building2 size={18} />
-          <span>公司资料</span>
-        </button>
-        <button
-          className={`nav-item ${page === "products" ? "active" : ""}`}
-          onClick={() => switchPage("products")}
-        >
-          <Package size={18} />
-          <span>产品目录</span>
-        </button>
-        <button
-          className={`nav-item ${page === "templates" ? "active" : ""}`}
-          onClick={() => switchPage("templates")}
-        >
-          <FileText size={18} />
-          <span>邮件模板</span>
-        </button>
         <div className="sidebar-bottom">
           <button
             className={`nav-item ${page === "settings" ? "active" : ""}`}
+            aria-label="设置"
+            aria-current={page === "settings" ? "page" : undefined}
+            title="设置"
             onClick={() => switchPage("settings")}
           >
             <Settings2 size={18} />
@@ -700,7 +808,9 @@ function App() {
                     // A finished draft opens in the approval center so it can be
                     // read, edited and sent back with feedback right away.
                     locateTarget.current = id;
-                    setPage(reviewable(id) ? "review" : "customers");
+                    const approvalPage = reviewable(id);
+                    setReviewDetailOpen(approvalPage);
+                    setPage(approvalPage ? "review" : "customers");
                     setFilter("all");
                     setQuery("");
                     setActiveId(id);
@@ -719,7 +829,7 @@ function App() {
                   onStop={() => void api.cancelLeadDiscovery()}
                 />
               )}
-              <div className="content-workspace">
+              <div className={`content-workspace${narrowWorkspaceDetail ? " review-detail-only" : ""}`}>
                 <section
                   className={`list-pane ${showDetail ? "with-detail" : ""}`}
                 >
@@ -922,7 +1032,20 @@ function App() {
                                   </span>
                                 </td>
                                 <td className="meta-cell">
-                                  <span title={c.senderAccount || "未设置"}>
+                                  <span
+                                    className="sender-account-cell"
+                                    title={c.senderAccount || "未设置"}
+                                    style={
+                                      c.senderAccount
+                                        ? ({
+                                            "--sender-color":
+                                              senderColorByEmail.get(c.senderAccount.toLowerCase()) ||
+                                              defaultMailAccountColor(c.senderAccount),
+                                          } as React.CSSProperties)
+                                        : undefined
+                                    }
+                                  >
+                                    {c.senderAccount && <i aria-hidden="true" />}
                                     {c.senderAccount || "未设置"}
                                   </span>
                                 </td>
@@ -1069,22 +1192,8 @@ function App() {
                               </button>
                             )}
                             <button
-                              disabled={busy}
-                              onClick={() =>
-                                generate(
-                                  chosen
-                                    .filter(
-                                      (c) =>
-                                        ![
-                                          "queued",
-                                          "sending",
-                                          "sent",
-                                          "uncertain",
-                                        ].includes(c.status),
-                                    )
-                                    .map((c) => c.id),
-                                )
-                              }
+                              disabled={busy || !generateIds.length}
+                              onClick={() => requestGenerate(generateIds)}
                             >
                               <Sparkles size={14} />
                               研究与写信
@@ -1145,9 +1254,23 @@ function App() {
                 </section>
                 {active ? (
                   <React.Fragment key={active.id}>
-                    <PaneDivider />
+                    {!narrowWorkspaceDetail && <PaneDivider />}
                     <section className="detail-pane">
                       <div className="detail-top">
+                        {narrowWorkspaceDetail && (
+                          <button
+                            type="button"
+                            className="button review-detail-back"
+                            autoFocus
+                            onClick={() => navigateSafely(() => {
+                              setEditorDirty(false);
+                              reviewReturnFocus.current = active.id;
+                              setReviewDetailOpen(false);
+                            })}
+                          >
+                            <ArrowLeft size={15} aria-hidden="true" /> 返回列表
+                          </button>
+                        )}
                         <span>客户详情</span>
                         <button
                           className="icon-button"
@@ -1185,7 +1308,7 @@ function App() {
                         >
                           <Trash2 size={15} />
                         </button>
-                        {!(permanent && wide) && (
+                        {!narrowWorkspaceDetail && !(permanent && wide) && (
                           <button
                             className="icon-button"
                             aria-label="关闭预览"
@@ -1477,7 +1600,7 @@ function App() {
                                 {tab === "mail" && latest(active) && (
                                   <button
                                     className="button"
-                                    disabled={busy || editorDirty}
+                                    disabled={busy || editorDirty || activeInWritingQueue}
                                     onClick={() => {
                                       setSelected(new Set([active.id]));
                                       setModal("reject");
@@ -1491,14 +1614,16 @@ function App() {
                                     className="button primary"
                                     disabled={
                                       busy ||
-                                      generating ||
                                       editorDirty ||
-                                      active.blocked
+                                      active.blocked ||
+                                      activeInWritingQueue
                                     }
-                                    onClick={() => generate([active.id])}
+                                    onClick={() => requestGenerate([active.id])}
                                   >
                                     <Sparkles size={15} />
-                                    {active.research
+                                    {activeInWritingQueue
+                                      ? activeGenerating ? "正在写信" : "等待写信"
+                                      : active.research
                                       ? "重新研究与写信"
                                       : "研究与写信"}
                                   </button>
@@ -1536,11 +1661,13 @@ function App() {
                                 ) : (
                                   <button
                                     className="button primary"
-                                    disabled={busy}
-                                    onClick={() => generate([active.id])}
+                                    disabled={busy || active.blocked || activeInWritingQueue}
+                                    onClick={() => requestGenerate([active.id])}
                                   >
                                     <Sparkles size={15} />
-                                    研究与写信
+                                    {activeInWritingQueue
+                                      ? activeGenerating ? "正在写信" : "等待写信"
+                                      : "研究与写信"}
                                   </button>
                                 )}
                               </>
@@ -1570,6 +1697,8 @@ function App() {
                 ) : null}
               </div>
             </>
+          ) : isWebsitePage(page) ? (
+            null
           ) : page === "templates" ? (
             <EmailTemplatesPage
               templates={state.emailTemplates ?? []}
@@ -1618,7 +1747,22 @@ function App() {
               }
             />
           ) : (
-            <GmailInbox />
+            <GmailInbox snapshot={mailbox} />
+          )}
+          {websiteOpened && (
+            <React.Activity mode={isWebsitePage(page) ? "visible" : "hidden"}>
+              <WebsiteInquiriesPage
+                active={isWebsitePage(page)}
+                newsMode={page === "website-news"}
+                adminMode={page === "website-chat" ? "chat" : page === "website-products" ? "products" : undefined}
+                defaultNewsModel={state.settings}
+                senderAccounts={senderAccounts}
+                currentEmail={mailbox.account}
+                pendingCount={websitePending.count}
+                onPendingCount={websitePending.update}
+                onChatUnread={websiteChatUnread.update}
+              />
+            </React.Activity>
           )}
         </React.Suspense>
       </main>
@@ -1660,7 +1804,13 @@ function App() {
 
       {modal && (
         <Dialog
-          className={modal === "lead-discovery" ? "lead-dialog" : ""}
+          className={
+            modal === "lead-discovery"
+              ? "lead-dialog"
+              : modal === "template-select"
+                ? "template-select-modal"
+                : ""
+          }
           title={
             modal === "import-file"
               ? "导入客户名单"
@@ -1670,13 +1820,116 @@ function App() {
                   ? "客户开发"
                   : modal === "reject"
                     ? "驳回重写"
+                : modal === "template-select"
+                  ? "选择开发信模板"
                     : modal === "approve"
                       ? "批准并选择发件账号"
                       : "确认发送"
           }
-          close={() => setModal(null)}
+          close={modal === "template-select" ? closeTemplateSelection : () => setModal(null)}
         >
-          {modal === "import-file" ? (
+          {modal === "template-select" ? (
+            <div className="template-select-dialog">
+              <p className="confirm-copy">
+                请选择本次开发信要遵循的模板，可选择一个或多个。模板中的结构、字数、语气和写作要求会作为本次生成的强制参考。
+              </p>
+              {(state.emailTemplates ?? []).filter((template) => template.enabled).length ? (
+                <div className="template-selection-workspace">
+                  <div className="template-selection-list" role="group" aria-label="可用邮件模板">
+                    {(state.emailTemplates ?? [])
+                      .filter((template) => template.enabled)
+                      .map((template) => {
+                        const checked = selectedTemplateIds.includes(template.id);
+                        const previewing = previewTemplateId === template.id;
+                        return (
+                          <div
+                            key={template.id}
+                            className={`template-selection-item${previewing ? " previewing" : ""}`}
+                          >
+                            <input
+                              type="checkbox"
+                              aria-label={`选用模板：${template.name}`}
+                              checked={checked}
+                              onChange={(event) => {
+                                const include = event.currentTarget.checked;
+                                setSelectedTemplateIds((current) =>
+                                  include
+                                    ? [...current, template.id]
+                                    : current.filter((id) => id !== template.id),
+                                );
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="template-selection-open"
+                              aria-pressed={previewing}
+                              onClick={() => setPreviewTemplateId(template.id)}
+                            >
+                              <strong>{template.name}</strong>
+                              <span>{template.subject || "无固定主题"}</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                  </div>
+                  <div className="template-selection-preview" key={previewTemplateId}>
+                    {(() => {
+                      const template = (state.emailTemplates ?? []).find(
+                        (item) => item.id === previewTemplateId && item.enabled,
+                      );
+                      return template ? (
+                        <>
+                          <div className="template-preview-heading">
+                            <span>模板内容</span>
+                            {selectedTemplateIds.includes(template.id) && (
+                              <em>已选择</em>
+                            )}
+                          </div>
+                          <h3>{template.name}</h3>
+                          <dl>
+                            <dt>邮件主题</dt>
+                            <dd>{template.subject || "无固定主题"}</dd>
+                          </dl>
+                          <dl className="template-preview-body">
+                            <dt>邮件正文与要求</dt>
+                            <dd>{template.body}</dd>
+                          </dl>
+                        </>
+                      ) : (
+                        <p className="muted">请从左侧选择一个模板查看内容。</p>
+                      );
+                    })()}
+                  </div>
+                </div>
+              ) : (
+                <p className="warning" role="alert">
+                  当前没有已启用的邮件模板，请先在“邮件模板”中创建并启用模板。
+                </p>
+              )}
+              <div className="dialog-footer">
+                <Select className="outreach-language" ariaLabel="开发信语言"
+                  options={[{ value: "", label: "跟随邮件设置" }, ...contentLanguageOptions]}
+                  value={outreachLanguage} onChange={setOutreachLanguage} />
+                <button className="button" onClick={closeTemplateSelection}>
+                  取消
+                </button>
+                <button
+                  className="button primary"
+                  disabled={!selectedTemplateIds.length || !readyGenerateIds.length}
+                  onClick={() => {
+                    const ids = readyGenerateIds;
+                    const templates = selectedTemplateIds;
+                    localStorage.setItem(lastTemplateSelectionKey, templates.join(","));
+                    closeTemplateSelection();
+                    generate(ids, templates, outreachLanguage ? contentLanguage.parse(outreachLanguage) : undefined);
+                  }}
+                >
+                  <Sparkles size={15} />
+                  {generationProgress?.running ? "追加到写信队列" : "开始研究与写信"}
+                </button>
+              </div>
+            </div>
+          ) : modal === "import-file" ? (
             <ImportCustomers
               fixedPath={state.settings.customerImportPath}
               existing={state.customers}
@@ -1729,7 +1982,7 @@ function App() {
                 const feedback = String(
                   new FormData(e.currentTarget).get("feedback"),
                 );
-                if (!selected.size) return;
+                if (!selected.size || [...selected].some((id) => writingIds.has(id))) return;
                 const ids = [...selected];
                 command(
                   { type: "reject", ids, feedback },
@@ -1737,7 +1990,7 @@ function App() {
                 ).then((ok) => {
                   if (!ok) return;
                   setModal(null);
-                  generate(ids);
+                  requestGenerate(ids);
                 });
               }}
             >
@@ -1759,7 +2012,7 @@ function App() {
                 >
                   取消
                 </button>
-                <button className="button primary" disabled={busy}>
+                <button className="button primary" disabled={busy || [...selected].some((id) => writingIds.has(id))}>
                   驳回
                 </button>
               </div>

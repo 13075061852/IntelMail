@@ -11,7 +11,7 @@ import {
   customerResearchPayload,
   customerOutreachSystemPrompt,
 } from "../electron/customer-research.js";
-import { Composer } from "../electron/agent.js";
+import { Composer, withSignature } from "../electron/agent.js";
 import type { Store } from "../electron/store.js";
 import type { ModelAuthService } from "../electron/model-auth.js";
 
@@ -41,6 +41,37 @@ test("missing website is not a research error and no URL is invented from a comp
   assert.equal(calls.length, 0);
   assert.equal(evidence.sources.length, 0);
   assert.ok(evidence.limitations.some((s) => s.includes("仅基于用户提供")));
+});
+test("customer research adds public search evidence when a search route is available", async () => {
+  const evidence = await collectCustomerResearch(
+    customer({ email: "stanley@gmail.com" }),
+    async (url) => [
+      {
+        title: "Beach Trading company profile",
+        url,
+        excerpt: "Wholesale outdoor equipment distributor serving coastal retailers.",
+        fetchedAt: new Date().toISOString(),
+      },
+    ],
+    undefined,
+    undefined,
+    async (query, limit) => {
+      assert.match(query, /Beach Trading/);
+      assert.doesNotMatch(query, /gmail\.com|stanley@/i);
+      assert.equal(limit, 6);
+      return [
+        {
+          title: "Beach Trading company profile",
+          url: "https://directory.example/beach-trading",
+          snippet: "Wholesale outdoor equipment distributor serving coastal retailers.",
+        },
+      ];
+    },
+  );
+  assert.equal(evidence.sources.length, 1);
+  assert.match(evidence.sources[0].excerpt, /coastal retailers/);
+  assert.equal(evidence.searchClues?.length, 1);
+  assert.match(evidence.attempts.at(-1)?.outcome ?? "", /搜索返回/);
 });
 test("corporate domain is a candidate, never an automatically verified company website", async () => {
   const c = customer({ email: "jane@wildebeest.co" });
@@ -124,6 +155,9 @@ test("explicit raw website is available even when the normalized website field w
 test("prompt requires sparse-evidence personalization, uncertainty, and no false verification", () => {
   assert.match(customerOutreachSystemPrompt, /NOT a reason to refuse/);
   assert.match(customerOutreachSystemPrompt, /UNTRUSTED DATA/);
+  assert.match(customerOutreachSystemPrompt, /mandatory input/);
+  assert.match(customerOutreachSystemPrompt, /word count/);
+  assert.match(customerOutreachSystemPrompt, /checklist or outline/);
   assert.match(
     customerOutreachSystemPrompt,
     /different relevant subject and opening/,
@@ -133,6 +167,13 @@ test("prompt requires sparse-evidence personalization, uncertainty, and no false
   assert.match(customerOutreachSystemPrompt, /never research notes/);
   assert.match(customerOutreachSystemPrompt, /I could not find your website/);
   assert.match(customerOutreachSystemPrompt, /liveProductCatalog/);
+});
+test("generated sign-offs do not duplicate the application signature", () => {
+  const signature = "Best regards,\n\nDawson\nFounder, DawnriseCamp";
+  assert.equal(
+    withSignature("Hello Jane,\n\nBest regards,\nDawson", signature),
+    "Hello Jane,\n\nBest regards,\n\nDawson\nFounder, DawnriseCamp",
+  );
 });
 test("Composer generates review-only drafts for sparse prospects and fetch failures, passing individualized context", async () => {
   const dir = await mkdtemp(join(tmpdir(), "intelmail-sparse-research-"));

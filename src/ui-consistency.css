@@ -273,6 +273,23 @@ summary {
   min-height: 0;
   flex-shrink: 0;
 }
+.content-workspace.review-detail-only > .list-pane {
+  display: none;
+}
+.content-workspace.review-detail-only > .detail-pane {
+  position: static;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  border-inline-start: 0;
+}
+.review-detail-only .detail-top {
+  height: 56px;
+  gap: 10px;
+}
+.review-detail-back {
+  white-space: nowrap;
+}
 .detail-customer > div {
   min-width: 0;
   flex: 1;
@@ -284,11 +301,18 @@ summary {
   flex-shrink: 0;
 }
 .detail-tabs {
-  overflow-x: auto;
+  min-width: 0;
+  overflow: hidden;
+  gap: 4px;
+  padding-inline: 12px;
   flex-shrink: 0;
 }
 .detail-tabs > button {
-  flex-shrink: 0;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  justify-content: center;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .detail-tabs button.selected::after {

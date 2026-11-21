@@ -5,13 +5,16 @@ import {
   balanceAmount,
   type ProviderBalance,
 } from "../shared/provider-balance";
+import "./model-auth.css";
 
 export function ModelBalance({
   providerId,
   accountId,
+  usageVersion = 0,
 }: {
   providerId: string;
   accountId: string;
+  usageVersion?: number;
 }) {
   const isCodex = providerId === "openai-codex";
   const resource = isCodex ? "额度" : "余额";
@@ -23,7 +26,7 @@ export function ModelBalance({
     setPending(true);
     setValue(undefined);
     void api
-      .getProviderBalance(providerId, refresh > 0)
+      .getProviderBalance(providerId, refresh > 0 || usageVersion > 0)
       .then((result) => {
         if (!live) return;
         setValue(
@@ -55,7 +58,7 @@ export function ModelBalance({
     return () => {
       live = false;
     };
-  }, [providerId, accountId, refresh, resource]);
+  }, [providerId, accountId, refresh, resource, usageVersion]);
   const supported = value?.status === "ok" || value?.status === "error";
   return (
     <span

@@ -114,6 +114,8 @@ export type SenderAccount = {
   email: string;
   transport: "smtp" | "codex-gmail" | "google-api";
   label: string;
+  /** Accent used to distinguish this sender in account-aware lists. */
+  color?: string;
   active?: boolean;
 };
 export type MailAccount = {
@@ -124,6 +126,8 @@ export type MailAccount = {
   smtpUser: string;
   smtpSecure: boolean;
   smtpPasswordSet: boolean;
+  /** Optional user-selected accent color for this mailbox. */
+  color?: string;
 };
 export type Settings = {
   mailAccounts?: MailAccount[];
@@ -225,6 +229,23 @@ export type Command =
   | { type: "demo" }
   | { type: "clearDemo" };
 export interface Bridge {
+  writeWebsiteNews(request: import("./website-news.js").WebsiteNewsWrite): Promise<import("./website-news.js").WebsiteNewsWritten>;
+  translateWebsiteNews(request: import("./website-news.js").WebsiteNewsTranslate): Promise<import("./website-news.js").WebsiteNewsTranslation>;
+  translateWebsiteProduct(request: import("./website-product-languages.js").WebsiteProductTranslate): Promise<import("./website-product-languages.js").ProductLanguageText>;
+  onWebsiteNewsProgress(callback: (progress: import("./website-news.js").WebsiteNewsProgress) => void): () => void;
+  illustrateWebsiteNews(request: import("./website-news.js").WebsiteNewsIllustrate): Promise<string>;
+  uploadWebsiteNewsImage(dataUrl: string): Promise<string>;
+  getSubscriptionThanks(): Promise<import("./subscription-thanks.js").SubscriptionThanksStatus>;
+  saveSubscriptionThanks(config: import("./subscription-thanks.js").SubscriptionThanksConfig): Promise<import("./subscription-thanks.js").SubscriptionThanksStatus>;
+  onSubscriptionThanks(callback: (status: import("./subscription-thanks.js").SubscriptionThanksStatus) => void): () => void;
+  suggestWebsiteReply(
+    request: import("./website-reply-assistant.js").WebsiteReplyRequest,
+  ): Promise<import("./website-reply-assistant.js").WebsiteReplySuggestion>;
+  suggestWebsiteChat(request: import("./website-reply-assistant.js").WebsiteChatSuggestionRequest): Promise<string>;
+  identifyWebsiteChatRegions(samples: string[]): Promise<(string | null)[]>;
+  websiteInquiries(
+    action: import("./website-inquiries.js").WebsiteInquiriesRequest,
+  ): Promise<import("./website-inquiries.js").WebsiteInquiriesResult>;
   setWindowCloseGuard?(enabled: boolean): Promise<void>;
   closeWindow?(): Promise<void>;
   onWindowClose?(callback: () => void): () => void;
@@ -308,15 +329,9 @@ export interface Bridge {
     }) => void,
   ): () => void;
   getCachedProductCatalog(): Promise<Awaited<ReturnType<Bridge["getProductCatalog"]>> | undefined>;
-  getProductCatalog(): Promise<{
-    sourceUrl: string;
-    fetchedAt: string;
-    categories: string[];
-    products: string[];
-    items: { name: string; category: string; imageUrl?: string }[];
-  }>;
+  getProductCatalog(): Promise<import("./product-catalog.js").ProductCatalog>;
   command(command: Command): Promise<AppState>;
-  generate(ids: string[]): Promise<void>;
+  generate(ids: string[], templateIds?: string[], targetLanguage?: import("./content-languages.js").ContentLanguage): Promise<void | "queued">;
   translateDraft(
     customerId: string,
     version: number,
@@ -324,6 +339,7 @@ export interface Bridge {
   translateReply(
     subject: string,
     body: string,
+    targetLanguage?: import("./content-languages.js").ContentLanguage,
   ): Promise<{ subject: string; body: string }>;
   getGenerationProgress(): Promise<
     import("./generation-progress.js").GenerationProgress | undefined

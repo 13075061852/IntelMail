@@ -29,7 +29,7 @@ export function learningExample(state: AppState, customer: Customer) {
     company: state.company.name,
     industry: customer.industry || "",
     country: customer.country || "",
-    language: state.company.language,
+    language: approved.company?.language ?? state.company.language,
     revisions: revisions
       .slice(-3)
       .map((d) => ({

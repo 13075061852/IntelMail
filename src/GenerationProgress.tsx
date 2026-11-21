@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Check, Loader2, ChevronRight, X } from "lucide-react";
+import { Check, Loader2, ChevronRight, X, Cpu, Clock3 } from "lucide-react";
 import { api } from "./bridge";
 import { Dialog } from "./Dialog";
 import {
@@ -58,6 +58,7 @@ export function GenerationProgressPanel({
   const [view, setView] = useState<"tasks" | "log">("tasks");
   const [details, setDetails] = useState(false);
   const [now, setNow] = useState(Date.now());
+  const [model, setModel] = useState<{ provider: string; model: string; label: string }>();
   const uid = useId();
   const logRef = useRef<HTMLOListElement>(null);
   const followLog = useRef(true);
@@ -70,6 +71,10 @@ export function GenerationProgressPanel({
     if (followLog.current && logRef.current)
       logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [progress.revision, expanded, view]);
+  useEffect(() => {
+    if (!expanded) return;
+    void api.leadSearchStatus().then(setModel).catch(() => setModel(undefined));
+  }, [expanded]);
   if (dismissed) return null;
   const active = progress.active ?? [];
   const pending = progress.pending ?? [];
@@ -84,7 +89,7 @@ export function GenerationProgressPanel({
     const error = ["failed", "skipped"].includes(task.stage);
     return (
       <li
-        key={task.customerId}
+        key={task.index}
         className={`generation-task task-${task.stage}`}
       >
         <div className="generation-task-heading">
@@ -122,56 +127,60 @@ export function GenerationProgressPanel({
         aria-label="研究与写信进度"
       >
         <div className="generation-summary">
-          {progress.running ? (
-            <Loader2 size={17} className="spin" />
-          ) : failed ? (
-            <X size={17} />
-          ) : (
-            <Check size={17} />
-          )}
-          <div className="generation-progress-title">
-            <strong>
-              {progress.running
-                ? "研究与写信进行中"
-                : failed
-                  ? "研究与写信未全部完成"
-                  : "研究与写信已完成"}
-            </strong>
-            <span>
-              已处理 {progress.processed} / {progress.total}
-              {progress.failed > 0 && ` · 失败或跳过 ${progress.failed}`}
-              {!progress.running && ` · 成功 ${progress.succeeded}`}
-            </span>
+          <div className="generation-summary-status">
+            {progress.running ? (
+              <Loader2 size={17} className="spin" />
+            ) : failed ? (
+              <X size={17} />
+            ) : (
+              <Check size={17} />
+            )}
+            <div className="generation-progress-title">
+              <strong>
+                {progress.running
+                  ? "研究与写信进行中"
+                  : failed
+                    ? "研究与写信未全部完成"
+                    : "研究与写信已完成"}
+              </strong>
+              <span>
+                已处理 {progress.processed} / {progress.total}
+                {progress.failed > 0 && ` · 失败或跳过 ${progress.failed}`}
+                {!progress.running && ` · 成功 ${progress.succeeded}`}
+              </span>
+            </div>
           </div>
-          <span className="generation-capacity">
-            {progress.running
-              ? `${active.length} 位正在处理${waiting ? ` · ${waiting} 位排队` : ""}`
-              : waiting
-                ? `${waiting} 位未处理`
-                : ""}
-          </span>
-          <span className="generation-elapsed" title="本批任务用时">
-            {elapsed(clock - progress.startedAt)}
-          </span>
-          <button
-            type="button"
-            className="text-button generation-open"
-            aria-expanded={expanded}
-            onClick={() => setExpanded(true)}
-          >
-            {progress.running ? "查看进度" : "查看结果"}
-            <ChevronRight size={14} />
-          </button>
-          {!progress.running && (
+          <div className="generation-summary-actions">
+            {(progress.running || waiting > 0) && (
+              <span className="generation-capacity">
+                {progress.running
+                  ? `${active.length} 位正在处理${waiting ? ` · ${waiting} 位排队` : ""}`
+                  : `${waiting} 位未处理`}
+              </span>
+            )}
+            <span className="generation-elapsed" title="本批任务用时">
+              {elapsed(clock - progress.startedAt)}
+            </span>
             <button
               type="button"
-              className="icon-button"
-              aria-label="关闭生成进度"
-              onClick={() => setDismissed(true)}
+              className="text-button generation-open"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(true)}
             >
-              <X size={15} />
+              {progress.running ? "查看进度" : "查看结果"}
+              <ChevronRight size={14} />
             </button>
-          )}
+            {!progress.running && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="关闭生成进度"
+                onClick={() => setDismissed(true)}
+              >
+                <X size={15} />
+              </button>
+            )}
+          </div>
         </div>
       </section>
       {expanded && (
@@ -180,27 +189,33 @@ export function GenerationProgressPanel({
           className="generation-drawer"
           close={() => setExpanded(false)}
         >
+          <div className="generation-drawer-context">
+            <div>
+              <span className="generation-context-label">本次任务</span>
+              <strong>{progress.total} 位客户 · {progress.running ? "正在执行" : "已结束"}</strong>
+            </div>
+            <div className="generation-model-chip">
+              <Cpu size={14} aria-hidden="true" />
+              <span>开发模型</span>
+              <strong>{model ? model.provider + " · " + model.label : "正在读取…"}</strong>
+            </div>
+          </div>
           <div className="generation-drawer-summary">
             <div className="generation-completion">
-              <strong>
-                {progress.processed}
-                <small> / {progress.total}</small>
-              </strong>
+              <strong>{progress.processed}<small> / {progress.total}</small></strong>
               <span>已处理客户</span>
             </div>
             <div className="generation-queue-stats">
-              <span>
-                <b>{active.length}</b> 正在处理
-              </span>
-              <span>
-                <b>{waiting}</b> {progress.running ? "等待处理" : "未处理"}
-              </span>
-              {progress.failed > 0 && (
-                <span className="generation-failure-count">
-                  <b>{progress.failed}</b> 失败或跳过
-                </span>
-              )}
+              <span><b>{progress.succeeded}</b> 成功</span>
+              <span><b>{active.length}</b> 处理中</span>
+              <span><b>{waiting}</b> {progress.running ? "排队中" : "未处理"}</span>
+              {progress.failed > 0 && <span className="generation-failure-count"><b>{progress.failed}</b> 失败或跳过</span>}
             </div>
+          </div>
+          <div className="generation-drawer-progress">
+            <div><span>整体进度</span><strong>{progress.total ? Math.round((progress.processed / progress.total) * 100) : 0}%</strong></div>
+            <span className="generation-drawer-track"><i style={{ width: `${progress.total ? Math.round((progress.processed / progress.total) * 100) : 0}%` }} /></span>
+            <span className="generation-drawer-time"><Clock3 size={13} aria-hidden="true" /> 已用时 {elapsed(clock - progress.startedAt)}</span>
           </div>
           <div
             className="generation-panel-tabs"
