@@ -1,7 +1,7 @@
 {
   "name": "intelmail",
   "productName": "IntelMail",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "private": true,
   "type": "module",
   "description": "AI customer research and human-reviewed email outreach",
@@ -21,8 +21,8 @@
     "release": "npm run build && node scripts/publish-release.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "^1.5.1",
-    "@earendil-works/pi-coding-agent": "1.5.1",
+    "@earendil-works/pi-ai": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.6.0",
     "@google-cloud/pubsub": "^6.4.1",
     "cheerio": "^1.2.0",
     "exceljs": "^4.4.0",

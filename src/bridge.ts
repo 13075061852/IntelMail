@@ -29,7 +29,9 @@ function load(): AppState {
 const browser: Bridge = {
   writeWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端使用 AI 写新闻"); },
   translateWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端翻译新闻"); },
+  translateWebsiteNewsBatch: async () => { throw new Error("请在 IntelMail 桌面端翻译新闻"); },
   translateWebsiteProduct: async () => { throw new Error("请在 IntelMail 桌面端翻译商品"); },
+  translateWebsiteCategory: async () => { throw new Error("请在 IntelMail 桌面端翻译分类名称"); },
   onWebsiteNewsProgress: () => () => {},
   illustrateWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端使用 GPT 配图"); },
   uploadWebsiteNewsImage: async () => { throw new Error("请在 IntelMail 桌面端上传新闻配图"); },

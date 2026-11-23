@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bold, Code, Eye, ImagePlus, Italic, Link, List, Minus, Newspaper, Pencil, Plus, Quote, Save, Search, Send, Sparkles, Trash2 } from "lucide-react";
+import { Bold, Code, Eye, ImagePlus, Italic, Link, List, Loader2, Minus, Newspaper, Pencil, Plus, Quote, Save, Search, Send, Sparkles, Trash2 } from "lucide-react";
 import type { ModelSelection } from "../shared/auth";
 import { contentLanguage, contentLanguageOptions, type ContentLanguage } from "../shared/content-languages";
-import { validateWebsiteNewsTranslation, websiteNewsImageUrl, websiteNewsPublicationDay, websiteNewsSave, websiteNewsTargetLanguages, websiteNewsText, withWebsiteNewsText, type WebsiteNewsArticle, type WebsiteNewsDraft, type WebsiteNewsTranslation } from "../shared/website-news";
+import { websiteNewsDraftKey, websiteNewsImageUrl, websiteNewsPublicationDay, websiteNewsSave, websiteNewsTargetLanguages, websiteNewsText, withWebsiteNewsText, type WebsiteNewsArticle, type WebsiteNewsDraft, type WebsiteNewsTargetLanguage, type WebsiteNewsTranslation } from "../shared/website-news";
 import { api } from "./bridge";
 import { Dialog } from "./Dialog";
 import { Select } from "./Select";
@@ -14,11 +14,6 @@ import { newsBodyImages, newsImageMarkdown, replaceNewsBodyImage } from "../shar
 import { WebsiteNewsImagePicker } from "./WebsiteNewsImagePicker";
 import "./website-news.css";
 
-const statuses = [
-  { value: "all", label: "全部" },
-  { value: "published", label: "已发布" },
-  { value: "draft", label: "草稿" },
-];
 const editorLanguages = contentLanguageOptions.map((option) =>
   option.value === "zh" ? { ...option, label: "简体中文（主稿）" } : option,
 );
@@ -46,21 +41,23 @@ function newDraft(): WebsiteNewsDraft {
   };
 }
 
-export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel, select, change, save, remove }: {
+export type NewsTranslationJob = { draft: WebsiteNewsDraft; pending: boolean; message: string; error?: boolean; completed?: WebsiteNewsTargetLanguage[] };
+
+export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel, translationJobs, select, change, translate, save, remove }: {
   articles: WebsiteNewsArticle[];
   draft?: WebsiteNewsDraft;
   baseline?: WebsiteNewsDraft;
   busy: boolean;
   defaultModel: ModelSelection;
-  select: (article: WebsiteNewsDraft) => void;
+  translationJobs: Record<string, NewsTranslationJob>;
+  select: (article: WebsiteNewsDraft, baseline?: WebsiteNewsDraft) => void;
   change: (article: WebsiteNewsDraft) => void;
+  translate: (article: WebsiteNewsDraft, baseline?: WebsiteNewsDraft) => Promise<void>;
   save: (article: WebsiteNewsDraft) => Promise<boolean>;
   remove: (slug: string) => Promise<boolean>;
 }) {
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("all");
   const [preview, setPreview] = useState(false);
-  const [confirmation, setConfirmation] = useState<WebsiteNewsDraft>();
   const [deletion, setDeletion] = useState<WebsiteNewsArticle>();
   const [aiOpen, setAiOpen] = useState(false);
   const [error, setError] = useState("");
@@ -70,20 +67,22 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
     article: WebsiteNewsArticle; language: ContentLanguage; text?: WebsiteNewsTranslation; error?: string;
   }>();
   const [cloudRetry, setCloudRetry] = useState(0);
-  const [translationConfirm, setTranslationConfirm] = useState(false);
-  const [translationProgress, setTranslationProgress] = useState<string>();
   const [uploadingImage, setUploadingImage] = useState(false);
-  const translationJob = useRef<AbortController | undefined>(undefined);
   const imageJob = useRef<AbortController | undefined>(undefined);
   const markdownInput = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => () => { translationJob.current?.abort(); imageJob.current?.abort(); }, []);
-  const locked = busy || translationProgress !== undefined || uploadingImage;
+  useEffect(() => () => { imageJob.current?.abort(); }, []);
+  const draftKey = draft && websiteNewsDraftKey(draft);
+  const translationJob = draftKey ? translationJobs[draftKey] : undefined;
+  const completedLanguages = contentLanguageOptions.filter(({ value }) =>
+    value !== "zh" && translationJob?.completed?.includes(value),
+  ).map(({ label }) => label);
+  const navigatingLocked = busy || uploadingImage;
+  const locked = navigatingLocked || !!translationJob?.pending;
   const source = draft && websiteNewsText(draft, "zh");
   const query = search.trim().toLowerCase();
-  const rows = articles.filter((article) =>
-    (filter === "all" || article.status === filter) &&
+  const rows = [...articles, ...Object.values(translationJobs).flatMap((job) => job.draft.id ? [] : [job.draft])].filter((article) =>
     [article.titleZh, article.titleEn, article.slug].some((value) => value.toLowerCase().includes(query)),
-  ).toSorted((a, b) => b.publishedAt.localeCompare(a.publishedAt) || b.id - a.id);
+  ).toSorted((a, b) => b.publishedAt.localeCompare(a.publishedAt) || (b.id ?? 0) - (a.id ?? 0));
   const changed = draft !== baseline;
   const savedArticle = articles.find((article) => article.id === draft?.id);
   const published = savedArticle?.status === "published" ? savedArticle : undefined;
@@ -126,21 +125,16 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
     }
   }
 
-  function open(article: WebsiteNewsDraft) {
-    if (locked || (changed && !window.confirm("放弃当前文章的未保存修改？"))) return;
+  function open(article: WebsiteNewsDraft, previous?: WebsiteNewsDraft) {
+    if (navigatingLocked || (changed && !translationJob?.pending && !window.confirm("放弃当前文章的未保存修改？"))) return;
     setLanguage("zh");
     setPreview(false);
     setError("");
     setNotice("");
-    select(article);
+    select(article, previous);
   }
 
-  async function submit(article: WebsiteNewsDraft) {
-    setConfirmation(undefined);
-    if (await save(article)) setNotice(article.status === "draft" ? "草稿已保存" : "文章已发布到网站");
-  }
-
-  function prepare(status: WebsiteNewsDraft["status"]) {
+  async function submit(status: WebsiteNewsDraft["status"]) {
     if (!draft || locked) return;
     setError("");
     setNotice("");
@@ -149,8 +143,7 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
       setError(article.error.issues[0].message);
       return;
     }
-    if (status === "published") setConfirmation(article.data);
-    else void submit(article.data);
+    if (await save(article.data)) setNotice(status === "draft" ? "草稿已保存" : "文章已发布到网站");
   }
 
   function editSlug(slug: string) {
@@ -238,55 +231,17 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
     }
   }
 
-  async function generateTranslations() {
-    if (!draft || !source?.title.trim() || !source.markdown.trim() || locked ||
-      (translationJob.current && !translationJob.current.signal.aborted)) return;
-    const job = new AbortController();
-    translationJob.current = job;
-    setTranslationConfirm(false);
+  function generateTranslations() {
+    if (!draft || !source?.title.trim() || !source.markdown.trim() || locked) return;
     setError("");
     setNotice("");
-    let updated = draft;
-    const failed: string[] = [];
-    let firstFailure = "";
-    try {
-      for (const [index, targetLanguage] of websiteNewsTargetLanguages.entries()) {
-        const label = contentLanguageOptions.find((option) => option.value === targetLanguage)!.label;
-        setTranslationProgress(`正在生成${label}（${index + 1}/${websiteNewsTargetLanguages.length}）`);
-        try {
-          const result = await api.translateWebsiteNews({ source, targetLanguage, modelSelection: defaultModel });
-          if (job.signal.aborted) return;
-          updated = withWebsiteNewsText(updated, targetLanguage, validateWebsiteNewsTranslation(source, result));
-          change(updated);
-        } catch (cause) {
-          failed.push(label);
-          firstFailure ||= (cause instanceof Error ? cause.message : String(cause))
-            .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
-        }
-        if (job.signal.aborted) return;
-      }
-      if (updated === draft) {
-        setError(firstFailure || "译文生成失败，请重试。");
-        return;
-      }
-      const result = websiteNewsSave.safeParse(updated);
-      const count = websiteNewsTargetLanguages.length - failed.length;
-      const outcome = failed.length ? `，${failed.join("、")}生成失败` : "";
-      if (!result.success) {
-        setError(`已填入 ${count} 种译文${outcome}。请补齐文章信息后保存。`);
-        return;
-      }
-      setTranslationProgress("正在保存译文…");
-      const saved = await save(result.data);
-      if (job.signal.aborted) return;
-      if (saved) setNotice(`已自动保存 ${count} 种译文${outcome}`);
-      else setError(`已填入 ${count} 种译文${outcome}。同步失败，请重试保存。`);
-    } finally {
-      if (translationJob.current === job) {
-        translationJob.current = undefined;
-        setTranslationProgress(undefined);
-      }
+    // A published article can receive its required English title from this batch.
+    const valid = websiteNewsSave.safeParse({ ...draft, titleEn: draft.titleEn.trim() || draft.titleZh });
+    if (!valid.success) {
+      setError(valid.error.issues[0].message);
+      return;
     }
+    void translate(draft, baseline);
   }
 
   function applyNews(article: WebsiteNewsDraft) {
@@ -304,7 +259,7 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
   }
 
   return (
-    <div className="website-news-layout" aria-busy={locked} data-preview={preview}>
+    <div className="website-news-layout" aria-busy={navigatingLocked} data-preview={preview}>
       <aside className="website-news-library" aria-label="文章库">
         <div className="website-news-library-tools">
           <label className="website-inquiries-search">
@@ -317,9 +272,16 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
             const cover = websiteNewsImageUrl(article.coverUrl);
             const title = article.titleZh || article.titleEn || article.slug;
             const date = article.publishedAt.slice(0, 10);
-            return <li key={article.id}>
-              <button type="button" disabled={locked} aria-pressed={draft?.id === article.id}
-                onClick={() => { if (draft?.id !== article.id) open({ ...article, publishedAt: date }); }}>
+            const key = websiteNewsDraftKey(article);
+            const job = translationJobs[key];
+            const selected = draftKey === key;
+            return <li key={key}>
+              <button type="button" disabled={navigatingLocked} aria-pressed={selected}
+                onClick={() => {
+                  if (selected) return;
+                  const saved = { ...article, publishedAt: date };
+                  open(job?.pending || job?.error ? job.draft : saved, article.id ? saved : undefined);
+                }}>
                 <span className="website-news-list-cover" aria-hidden="true">
                   <Newspaper size={18} />
                   {cover && <img src={cover} alt="" loading="lazy" referrerPolicy="no-referrer"
@@ -330,6 +292,9 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
                   <span className="website-news-list-meta">
                     {article.status === "published" && date && <time dateTime={date}>{date}</time>}
                     <span className="website-news-status" data-status={article.status}>{article.status === "published" ? "已发布" : "草稿"}</span>
+                    {(job?.pending || job?.error) && <span className="website-news-status" title={job.message}>
+                      {job.pending ? `${job.completed?.length ?? 0}/${websiteNewsTargetLanguages.length}` : "待处理"}
+                    </span>}
                   </span>
                 </span>
               </button>
@@ -358,11 +323,20 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
                 <div className="website-news-language-bar">
                   <Select ariaLabel="编辑语言" options={editorLanguages} value={language} disabled={uploadingImage}
                     onChange={(value) => setLanguage(contentLanguage.parse(value))} />
-                  <button type="button" className="button primary" disabled={locked || !source?.title.trim() || !source.markdown.trim()}
-                    onClick={() => setTranslationConfirm(true)}>
-                    <Sparkles size={15} aria-hidden="true" /> 一键生成其他语言
+                  <button type="button" className="button primary website-news-translate-button"
+                    disabled={locked || !source?.title.trim() || !source.markdown.trim()}
+                    aria-busy={translationJob?.pending} onClick={generateTranslations}>
+                    <span aria-hidden={translationJob?.pending}>
+                      <Sparkles size={15} aria-hidden="true" /> 一键生成其他语言
+                    </span>
+                    {translationJob?.pending && <span>
+                      <Loader2 size={15} className="spin" aria-hidden="true" /> {translationJob.message}
+                    </span>}
                   </button>
                 </div>
+                {translationJob?.pending && <div className="website-news-translation-progress" role="status">
+                  {completedLanguages.length > 0 && <>已生成 · {completedLanguages.join("、")}</>}
+                </div>}
                 {localizationStatus && <div className="website-news-language-status">
                   <span role={cloudError ? "alert" : "status"}>{localizationStatus}</span>
                   {cloudError && <button type="button" className="button" onClick={() => {
@@ -405,21 +379,22 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
               </div>
           </div> : <div className="website-inquiries-empty website-news-editor-empty"><Newspaper size={24} aria-hidden="true" /><p>选择或新建一篇文章</p></div>}
           <footer className="website-news-editor-bar">
-            <span className="website-news-feedback" role={error ? "alert" : "status"}>{translationProgress || (uploadingImage ? "正在上传图片…" : "") || error || notice || (changed ? "有未保存的修改" : "")}</span>
+            <span className="website-news-feedback" role={error || translationJob?.error ? "alert" : "status"}>
+              {(uploadingImage ? "正在上传图片…" : "") || error || notice ||
+                (!translationJob?.pending && (translationJob?.message || (changed ? "有未保存的修改" : "")))}
+            </span>
             <div className="website-news-actions">
-              <div className="website-news-segment" role="group" aria-label="文章状态筛选">
-                {statuses.map(({ value, label }) => (
-                  <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>
-                ))}
-              </div>
-              <button type="button" className="button" disabled={locked} onClick={() => open(newDraft())}>
+              <button type="button" className="button" disabled={navigatingLocked} onClick={() => {
+                const article = newDraft();
+                open(article, article);
+              }}>
                 <Plus size={15} aria-hidden="true" /> 新建文章
               </button>
               {savedArticle && <button type="button" className="button danger" disabled={locked} onClick={() => setDeletion(savedArticle)}>
                 <Trash2 size={15} aria-hidden="true" /> 删除文章
               </button>}
-              {draft?.status === "draft" && <button type="button" className="button" disabled={locked} onClick={() => prepare("draft")}><Save size={15} aria-hidden="true" /> 保存草稿</button>}
-              {draft && <button type="button" className="button primary" disabled={locked} onClick={() => prepare("published")}><Send size={15} aria-hidden="true" /> {draft.status === "published" ? "发布更新" : "发布到网站"}</button>}
+              {draft?.status === "draft" && <button type="button" className="button" disabled={locked} onClick={() => void submit("draft")}><Save size={15} aria-hidden="true" /> 保存草稿</button>}
+              {draft && <button type="button" className="button primary" disabled={locked} onClick={() => void submit("published")}><Send size={15} aria-hidden="true" /> {draft.status === "published" ? "发布更新" : "发布到网站"}</button>}
             </div>
           </footer>
         </section>
@@ -428,24 +403,6 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
         onReplaceCover={(file) => void uploadImage(file, "cover")} onReplaceImage={(index, file) => void uploadImage(file, index)} />}
       {aiOpen && <WebsiteNewsWriter articles={articles} editingId={draft?.id} draft={draft ?? newDraft()} publicationDate={publicationDate} defaultModel={defaultModel}
         close={() => setAiOpen(false)} apply={applyNews} />}
-      {confirmation && (
-        <Dialog title="发布到 Dawnrise Camp" close={() => setConfirmation(undefined)}>
-          <p>发布后，「{confirmation.titleZh}」将显示在网站的行业洞察栏目。</p>
-          <div className="dialog-footer">
-            <button type="button" className="button" onClick={() => setConfirmation(undefined)}>取消</button>
-            <button type="button" className="button primary" disabled={busy} onClick={() => void submit(confirmation)}>确认发布</button>
-          </div>
-        </Dialog>
-      )}
-      {translationConfirm && (
-        <Dialog title="从中文主稿生成译文" close={() => setTranslationConfirm(false)}>
-          <p>生成成功的语言将替换对应译文。{draft?.status === "published" ? "完成后将自动更新网站上的这篇文章。" : "文章信息齐全时，完成后将自动保存为草稿。"}</p>
-          <div className="dialog-footer">
-            <button type="button" className="button" onClick={() => setTranslationConfirm(false)}>取消</button>
-            <button type="button" className="button primary" disabled={locked} onClick={() => void generateTranslations()}>确认生成</button>
-          </div>
-        </Dialog>
-      )}
       {deletion && (
         <Dialog title="删除文章" close={() => setDeletion(undefined)}>
           <p className="confirm-copy">确定删除「{deletion.titleZh || deletion.titleEn || deletion.slug}」？{deletion.status === "published" ? "删除后，网站上的这篇文章也会移除。" : "删除后无法恢复。"}{changed && "当前未保存的修改也会丢失。"}</p>

@@ -231,7 +231,9 @@ export type Command =
 export interface Bridge {
   writeWebsiteNews(request: import("./website-news.js").WebsiteNewsWrite): Promise<import("./website-news.js").WebsiteNewsWritten>;
   translateWebsiteNews(request: import("./website-news.js").WebsiteNewsTranslate): Promise<import("./website-news.js").WebsiteNewsTranslation>;
-  translateWebsiteProduct(request: import("./website-product-languages.js").WebsiteProductTranslate): Promise<import("./website-product-languages.js").ProductLanguageText>;
+  translateWebsiteNewsBatch(request: import("./website-news.js").WebsiteNewsTranslateBatch): Promise<import("./website-news.js").WebsiteNewsTranslationBatch>;
+  translateWebsiteProduct(request: import("./website-product-languages.js").WebsiteProductTranslate): Promise<import("./website-product-languages.js").WebsiteProductTranslationBatch>;
+  translateWebsiteCategory(request: import("./website-product-languages.js").WebsiteCategoryTranslate): Promise<import("./website-product-languages.js").WebsiteCategoryNames>;
   onWebsiteNewsProgress(callback: (progress: import("./website-news.js").WebsiteNewsProgress) => void): () => void;
   illustrateWebsiteNews(request: import("./website-news.js").WebsiteNewsIllustrate): Promise<string>;
   uploadWebsiteNewsImage(dataUrl: string): Promise<string>;

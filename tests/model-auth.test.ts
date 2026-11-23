@@ -102,6 +102,9 @@ test("service discovers Pi auth methods, captures API Key and never returns secr
   );
   const catalog = await service.snapshot();
   assert.ok(catalog.providers.find((p) => p.id === "openai-codex")?.canOAuth);
+  for (const id of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
+    assert.ok(catalog.models.some((model) => model.provider === "openai-codex" && model.id === id));
+  }
   assert.ok(catalog.providers.find((p) => p.id === "deepseek")?.canApiKey);
   assert.equal(
     catalog.providers.find((p) => p.id === "deepseek")?.canOAuth,
@@ -344,6 +347,41 @@ test("account changes are rejected while a generation task uses its credentials"
   assert.equal(result, "completed");
   await service.action({ type: "logout", providerId: "deepseek" });
 });
+test("news translation jobs can share the runtime and keep credentials locked until both finish", async () => {
+  const service = new ModelAuthService(storage(), () => {}, async () => {});
+  const catalog = await service.snapshot();
+  const model = catalog.models.find((item) => item.provider === "deepseek")!;
+  const settings = { ...emptyState().settings, provider: model.provider, model: model.id };
+  await service.vault.capture(model.provider, () =>
+    service.vault.modify(model.provider, async () => ({ type: "api_key", key: "fixture" })),
+  );
+  const deferred = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const first = deferred();
+  const second = deferred();
+  let started = 0;
+  const run = (completion: Promise<void>) => service.withRuntime(settings, async () => {
+    started++;
+    await completion;
+  }, "news-translation");
+  const a = run(first.promise);
+  const b = run(second.promise);
+  try {
+    await until(() => started === 2);
+    first.resolve();
+    await a;
+    await assert.rejects(() => service.action({ type: "logout", providerId: model.provider }), /进行中/);
+  } finally {
+    first.resolve();
+    second.resolve();
+    await Promise.all([a, b]);
+  }
+  await service.action({ type: "logout", providerId: model.provider });
+});
+
 test("IPC validates dynamic provider IDs and login answers", () => {
   assert.equal(
     settingsSchema.safeParse({

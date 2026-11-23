@@ -136,8 +136,9 @@
 
 .website-news-list-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px 6px;
   min-width: 0;
   color: var(--secondary);
   font-size: 11px;
@@ -257,6 +258,32 @@
 
 .website-news-language-bar > .button {
   height: 36px;
+}
+
+.website-news-language-bar > .website-news-translate-button {
+  display: grid;
+  place-items: center;
+}
+
+.website-news-translate-button > span {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.website-news-translate-button > span[aria-hidden="true"] { visibility: hidden; }
+
+.website-news-translation-progress {
+  color: var(--secondary);
+  font-size: 12px;
+}
+
+.website-news-translation-progress:empty { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .website-news-translate-button .spin { animation: none; }
 }
 
 .website-news-body-label {

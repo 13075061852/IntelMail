@@ -59,10 +59,15 @@ import {
   type WebsiteReplyRequest,
 } from "../shared/website-reply-assistant.js";
 import { chatRegionPrompt, parseChatRegions } from "../shared/website-chat-regions.js";
-import { parseWebsiteNewsSuggestion, parseWebsiteNewsTranslation, websiteNewsPrompt, websiteNewsReferencePrompt, websiteNewsTranslationPrompt, type WebsiteNewsArticle, type WebsiteNewsProgressStep, type WebsiteNewsTranslate, type WebsiteNewsWrite, type WebsiteNewsWritten } from "../shared/website-news.js";
-import { contentLanguageName, type ContentLanguage } from "../shared/content-languages.js";
-import { parseWebsiteProductTranslation, websiteProductTranslationPrompt, type WebsiteProductTranslate } from "../shared/website-product-languages.js";
+import { parseWebsiteNewsSuggestion, parseWebsiteNewsTranslation, prepareWebsiteNewsTranslation, websiteNewsPrompt, websiteNewsReferencePrompt, websiteNewsTargetLanguages, websiteNewsTranslationPrompt, type WebsiteNewsArticle, type WebsiteNewsProgressStep, type WebsiteNewsTargetLanguage, type WebsiteNewsTranslate, type WebsiteNewsTranslateBatch, type WebsiteNewsTranslationBatch, type WebsiteNewsWrite, type WebsiteNewsWritten } from "../shared/website-news.js";
+import { contentLanguageName, contentLanguageOptions, type ContentLanguage } from "../shared/content-languages.js";
+import { parseWebsiteCategoryNames, parseWebsiteProductTranslationBatch, productTranslationTargets, websiteCategoryTranslationPrompt, websiteProductTranslationPrompt, type WebsiteCategoryTranslate, type WebsiteProductTranslate } from "../shared/website-product-languages.js";
 import type { CatalogProduct } from "./product-catalog.js";
+
+const websiteTranslationLanguages = Object.fromEntries(
+  productTranslationTargets.map((code) => [code, contentLanguageName(code)]),
+);
+
 export function withSignature(body: string, signature: string) {
   const text = body
     .trim()
@@ -149,24 +154,24 @@ export class Composer {
     systemPrompt: string,
     payload: unknown,
     operation = "翻译",
+    timeoutMs = 90_000,
   ) {
     const request = JSON.stringify(payload);
     const createSession = this.dependencies.createSession;
     if (!createSession) {
-      const response = await runtime.completeSimple(
-        model,
-        {
-          systemPrompt,
-          messages: [{ role: "user", content: request, timestamp: Date.now() }],
-        },
-        {
-          toolChoice: "none",
-          reasoning: "minimal",
-          temperature: 0,
-          maxRetries: 0,
-          timeoutMs: 90_000,
-        },
-      );
+      const context = {
+        systemPrompt,
+        messages: [{ role: "user" as const, content: request, timestamp: Date.now() }],
+      };
+      const options = {
+        toolChoice: "none",
+        reasoning: "minimal",
+        // The Codex subscription endpoint rejects the sampling parameter.
+        ...(model.api === "openai-codex-responses" ? {} : { temperature: 0 }),
+        maxRetries: 0,
+        timeoutMs,
+      } as const;
+      const response = await runtime.completeSimple(model, context, options);
       if (response.stopReason !== "stop")
         throw new Error(response.errorMessage || `${operation}未完成，请稍后重试`);
       return response.content
@@ -209,7 +214,7 @@ export class Composer {
     const timer = setTimeout(() => {
       timedOut = true;
       void session.abort();
-    }, 90_000);
+    }, timeoutMs);
     try {
       await session.prompt(request);
       if (timedOut) throw new Error(`${operation}超时，请稍后重试`);
@@ -488,19 +493,67 @@ export class Composer {
     }
   }
   async translateWebsiteNews({ source, targetLanguage, modelSelection }: WebsiteNewsTranslate) {
-    const text = await this.translateWebsiteText(source, targetLanguage, modelSelection, websiteNewsTranslationPrompt, "翻译新闻");
-    return parseWebsiteNewsTranslation(text);
+    const translation = prepareWebsiteNewsTranslation(source);
+    return this.withWebsiteTranslationModel(modelSelection, (runtime, model) =>
+      this.translateNewsLanguage(runtime, model, translation, targetLanguage), "news-translation");
   }
-  async translateWebsiteProduct({ source, targetLanguage, modelSelection }: WebsiteProductTranslate) {
-    const text = await this.translateWebsiteText(source, targetLanguage, modelSelection, websiteProductTranslationPrompt, "翻译商品");
-    return parseWebsiteProductTranslation(source, text);
+  async translateWebsiteNewsBatch(
+    { source, modelSelection }: Omit<WebsiteNewsTranslateBatch, "requestId">,
+    ready?: (language: WebsiteNewsTargetLanguage) => void,
+  ): Promise<WebsiteNewsTranslationBatch> {
+    const translation = prepareWebsiteNewsTranslation(source);
+    return this.withWebsiteTranslationModel(modelSelection, async (runtime, model) => {
+      const results = await Promise.allSettled(websiteNewsTargetLanguages.map(async (language) => {
+        const text = await this.translateNewsLanguage(runtime, model, translation, language);
+        ready?.(language);
+        return [language, text] as const;
+      }));
+      // Keep the model lease until all languages settle, even if one fails.
+      return Object.fromEntries(results.map((result, index) => {
+        if (result.status === "fulfilled") return result.value;
+        const language = websiteNewsTargetLanguages[index];
+        const label = contentLanguageOptions.find(({ value }) => value === language)?.label ?? language;
+        const cause = result.reason;
+        throw new Error(`${label}：${cause instanceof Error ? cause.message : String(cause)}`);
+      })) as WebsiteNewsTranslationBatch;
+    }, "news-translation");
+  }
+  private async translateNewsLanguage(
+    runtime: ModelRuntime,
+    model: Model<Api>,
+    translation: ReturnType<typeof prepareWebsiteNewsTranslation>,
+    language: ContentLanguage,
+  ) {
+    const text = await this.structuredText(runtime, model, websiteNewsTranslationPrompt, {
+      source: translation.source, targetLanguage: contentLanguageName(language),
+    }, "翻译新闻");
+    return translation.validate(parseWebsiteNewsTranslation(text));
+  }
+  async translateWebsiteProduct({ source, modelSelection }: WebsiteProductTranslate) {
+    const text = await this.translateWebsiteText(
+      { source, targetLanguages: websiteTranslationLanguages },
+      modelSelection, websiteProductTranslationPrompt, "翻译商品", 240_000,
+    );
+    return parseWebsiteProductTranslationBatch(source, text);
+  }
+  async translateWebsiteCategory({ name, modelSelection }: WebsiteCategoryTranslate) {
+    const text = await this.translateWebsiteText({ name, targetLanguages: websiteTranslationLanguages }, modelSelection, websiteCategoryTranslationPrompt, "翻译分类名称");
+    return parseWebsiteCategoryNames(text);
   }
   private async translateWebsiteText(
-    source: WebsiteNewsTranslate["source"] | WebsiteProductTranslate["source"],
-    targetLanguage: ContentLanguage,
+    payload: unknown,
     modelSelection: WebsiteNewsTranslate["modelSelection"],
     prompt: string,
     operation: string,
+    timeoutMs?: number,
+  ) {
+    return this.withWebsiteTranslationModel(modelSelection, (runtime, model) =>
+      this.structuredText(runtime, model, prompt, payload, operation, timeoutMs));
+  }
+  private async withWebsiteTranslationModel<T>(
+    modelSelection: WebsiteNewsTranslate["modelSelection"],
+    work: (runtime: ModelRuntime, model: Model<Api>) => Promise<T>,
+    mode?: "news-translation",
   ) {
     if (this.running) throw new Error("已有 AI 任务正在运行，请稍后重试");
     const { settings, demo } = this.store.snapshot();
@@ -511,17 +564,15 @@ export class Composer {
     const selected = modelSelection
       ? { ...settings, ...modelSelection, baseUrl: modelSelection.provider === "custom" ? settings.baseUrl : "" }
       : settings;
-    this.running = true;
+    if (!mode) this.running = true;
     try {
       return await this.auth.withRuntime(selected, async (runtime) => {
         const model = runtime.getModel(selected.provider, selected.model);
         if (!model) throw new Error("未找到翻译模型，请检查模型配置");
-        return this.structuredText(runtime, model, prompt, {
-          source, targetLanguage: contentLanguageName(targetLanguage),
-        }, operation);
-      });
+        return work(runtime, model);
+      }, mode);
     } finally {
-      this.running = false;
+      if (!mode) this.running = false;
     }
   }
   async writeWebsiteNews(brief: string, product: CatalogProduct, candidates: WebsiteNewsArticle[], referenceId?: number, {

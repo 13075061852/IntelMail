@@ -123,10 +123,12 @@ test("AI news uses the configured model and returns only complete Chinese draft 
       return run({
         getModel: (provider: string, model: string) => {
           assert.deepEqual({ provider, model }, expectedModel);
-          return {};
+          return { api: provider === "openai-codex" ? "openai-codex-responses" : "openai-completions" };
         },
-        completeSimple: async (_model: unknown, context: { messages: { content: string }[] }, options: { toolChoice: string }) => {
+        completeSimple: async (_model: unknown, context: { messages: { content: string }[] }, options: { toolChoice: string; temperature?: number }) => {
           assert.equal(options.toolChoice, "none");
+          if (expectedModel.provider === "openai-codex") assert.ok(!Object.hasOwn(options, "temperature"));
+          else assert.equal(options.temperature, 0);
           const input = JSON.parse(context.messages[0].content);
           assert.equal(input.brief, "介绍如何选择露营桌");
           if (input.candidates) {
@@ -163,8 +165,128 @@ test("AI news uses the configured model and returns only complete Chinese draft 
   assert.notEqual(snapshot.settings.provider, expectedModel.provider);
   assert.deepEqual(revision, edit);
   assert.deepEqual(progress, [{ stage: "writing", referenceTitle: reference.titleZh, revising: true }]);
-  assert.equal(calls, 4);
-  assert.equal(selectionCalls, 1);
+  expectedModel = { provider: "openai-codex", model: "gpt-5.6-luna" };
+  assert.deepEqual(await composer.writeWebsiteNews("介绍如何选择露营桌", product, [reference], undefined, {
+    modelSelection: expectedModel,
+  }), result);
+  assert.equal(calls, 5);
+  assert.equal(selectionCalls, 2);
+});
+
+test("category translation sends all seven languages in one request and rejects an incomplete batch", async () => {
+  const snapshot = { ...demoState(), demo: false };
+  const names = { en: "Canopies", fr: "Auvents", es: "Toldos", de: "Vordächer", pt: " toldos ", ja: "タープ", ko: "타프" };
+  let answer: Partial<typeof names> = names;
+  let requests = 0;
+  const auth = {
+    withRuntime: async (_settings: unknown, run: (runtime: unknown) => Promise<unknown>) => run({
+      getModel: () => ({}),
+      completeSimple: async (_model: unknown, context: { messages: { content: string }[] }) => {
+        requests++;
+        const input = JSON.parse(context.messages[0].content);
+        assert.equal(input.name, "天幕");
+        assert.deepEqual(Object.keys(input.targetLanguages), ["en", "fr", "es", "de", "pt", "ja", "ko"]);
+        return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify(answer) }] };
+      },
+    }),
+  } as unknown as ModelAuthService;
+  const composer = new Composer({ snapshot: () => snapshot } as unknown as Store, "", auth);
+  assert.deepEqual(await composer.translateWebsiteCategory({ name: "天幕" }), { ...names, pt: "toldos" });
+  assert.equal(requests, 1);
+  answer = { en: "Canopies" };
+  await assert.rejects(composer.translateWebsiteCategory({ name: "天幕" }), /分类译名不完整/);
+  assert.equal(requests, 2);
+});
+
+test("product translation uses one model call for seven complete translations", async () => {
+  const snapshot = { ...demoState(), demo: false };
+  const source = {
+    name: "露营帐篷", subtitle: "", highlights: ["防水"], featureTitle: "", featureBody: "适合户外露营。",
+    specs: [{ label: "材质", value: "尼龙" }],
+  };
+  const languages = ["en", "fr", "es", "de", "pt", "ja", "ko"];
+  const batch = Object.fromEntries(languages.map((code) => [code, { ...source, name: `Tent (${code})` }]));
+  let answer = batch;
+  let requests = 0;
+  const auth = {
+    withRuntime: async (_settings: unknown, run: (runtime: unknown) => Promise<unknown>) => run({
+      getModel: () => ({}),
+      completeSimple: async (_model: unknown, context: { messages: { content: string }[] }) => {
+        requests++;
+        const input = JSON.parse(context.messages[0].content);
+        assert.deepEqual(input.source, source);
+        assert.deepEqual(Object.keys(input.targetLanguages), languages);
+        return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify(answer) }] };
+      },
+    }),
+  } as unknown as ModelAuthService;
+  const composer = new Composer({ snapshot: () => snapshot } as unknown as Store, "", auth);
+  assert.deepEqual(await composer.translateWebsiteProduct({ source }), batch);
+  assert.equal(requests, 1);
+  answer = { ...batch, fr: { ...batch.fr, specs: [] } };
+  await assert.rejects(composer.translateWebsiteProduct({ source }), /7 种商品译文不完整/);
+  answer = { en: batch.en };
+  await assert.rejects(composer.translateWebsiteProduct({ source }), /7 种商品译文不完整/);
+  assert.equal(requests, 3);
+});
+
+test("editor news translation starts every language in parallel and reports validated completions", { timeout: 5000 }, async () => {
+  const snapshot = { ...demoState(), demo: false };
+  const source = { title: "露营", excerpt: "摘要", markdown: [
+    '正文 } \\ " {',
+    "![图片](/media/cms/1.webp#crop=1,2,3,4) [详情](/products/tent)",
+    "![大图][photo] [重复链接](/products/tent)",
+    "[photo]: /media/cms/2.webp",
+  ].join("\n\n") };
+  const codes = websiteNewsTargetLanguages;
+  const translations = Object.fromEntries(codes.map((code) => [code, { ...source, title: code }]));
+  let calls = 0;
+  let active = 0;
+  let peak = 0;
+  let releaseEnglish: (() => void) | undefined;
+  const completed: string[] = [];
+  const auth = {
+    withRuntime: async (_settings: unknown, run: (runtime: unknown) => Promise<unknown>, mode: string) => {
+      assert.equal(mode, "news-translation");
+      return run({
+        getModel: () => ({}),
+        completeSimple: async (_model: unknown, context: { messages: { content: string }[] }) => {
+          calls++;
+          const payload = JSON.parse(context.messages[0].content);
+          assert.equal(payload.source.title, source.title);
+          assert.equal(payload.source.excerpt, source.excerpt);
+          assert.doesNotMatch(payload.source.markdown, /\/media\/cms\/|\/products\/tent/);
+          assert.equal(payload.source.markdown.match(/https:\/\/im\.invalid\/n\/\d+/g)?.length, 4);
+          const code = codes.find((value) => contentLanguageName(value) === payload.targetLanguage);
+          assert.ok(code);
+          peak = Math.max(peak, ++active);
+          if (code === "en" && calls === 1) await new Promise<void>((resolve) => { releaseEnglish = resolve; });
+          else await new Promise<void>((resolve) => setImmediate(resolve));
+          active--;
+          const response = {
+            ...translations[code],
+            markdown: translations[code].markdown === source.markdown ? payload.source.markdown : translations[code].markdown,
+          };
+          return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify(response) }] };
+        },
+      });
+    },
+  } as unknown as ModelAuthService;
+  const composer = new Composer({ snapshot: () => snapshot } as unknown as Store, "", auth);
+  const ready = (language: string) => {
+    completed.push(language);
+    releaseEnglish?.();
+  };
+  assert.deepEqual(await composer.translateWebsiteNewsBatch({ source }, ready), translations);
+  assert.equal(completed[0], "fr");
+  assert.deepEqual([...completed].sort(), [...codes].sort());
+  assert.equal(peak, codes.length);
+  assert.equal(calls, 7);
+  translations.fr.markdown = "无配图";
+  completed.length = 0;
+  await assert.rejects(composer.translateWebsiteNewsBatch({ source }, ready), /法语.*配图/);
+  assert.deepEqual([...completed].sort(), codes.filter((code) => code !== "fr").sort());
+  assert.equal(calls, 14);
 });
 
 test("news and mail translations send the selected language while inbox translation defaults to Chinese", async () => {
@@ -293,8 +415,14 @@ test("news keeps Chinese as the source, supports legacy drafts and sends only ch
   assert.deepEqual(websiteNewsText(draft, "zh"), chinese);
   const french = { title: "Table de camping", excerpt: "Guide", markdown: "## Choisir\n\n![Exemple](/media/cms/table.webp)\n\n[Détails](/products/table)" };
   assert.equal(validateWebsiteNewsTranslation(chinese, french), french);
+  const equivalent = { ...french, markdown: french.markdown
+    .replace("/media/cms/table.webp", "https://dawnrisecamp-api.743122882.workers.dev/media/cms/table.webp")
+    .replace("/products/table", "https://www.dawnrisecamp.com/products/table") };
+  assert.equal(validateWebsiteNewsTranslation(chinese, equivalent), equivalent);
+  assert.equal(validateWebsiteNewsTranslation({ ...chinese, excerpt: "" }, french).excerpt, "");
   assert.throws(() => validateWebsiteNewsTranslation(chinese, { ...french, excerpt: "" }), /摘要/);
   assert.throws(() => validateWebsiteNewsTranslation(chinese, { ...french, markdown: french.markdown.replace("/media/cms/table.webp", "/wrong") }), /配图/);
+  assert.throws(() => validateWebsiteNewsTranslation(chinese, { ...french, markdown: french.markdown.replace("/products/table", "/products/other") }), /链接/);
   const baseline = withWebsiteNewsText(draft, "fr", french);
   assert.deepEqual(websiteNewsTranslationChanges(withWebsiteNewsText(baseline, "en", french), baseline), {});
   assert.deepEqual(websiteNewsTranslationChanges(withWebsiteNewsText(baseline, "ja", french), baseline), { ja: french });

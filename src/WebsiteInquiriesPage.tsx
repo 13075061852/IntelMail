@@ -18,7 +18,8 @@ import { api, isDesktop } from "./bridge";
 import { Select } from "./Select";
 import { WebsiteSubscriptionsPanel, WebsiteAnalyticsControls, WebsiteAnalyticsPanel } from "./WebsiteContactPanels";
 import { SubscriptionThanksDialog } from "./SubscriptionThanksDialog";
-import { websiteNewsPublicationDay, websiteNewsTranslationChanges, type WebsiteNewsArticle, type WebsiteNewsDraft } from "../shared/website-news";
+import { websiteNewsDraftKey, websiteNewsPublicationDay, websiteNewsSave, websiteNewsTargetLanguages, websiteNewsText, websiteNewsTranslationChanges, withWebsiteNewsText, type WebsiteNewsArticle, type WebsiteNewsDraft, type WebsiteNewsTargetLanguage } from "../shared/website-news";
+import type { NewsTranslationJob } from "./WebsiteNewsPanel";
 import "./website-inquiries.css";
 
 const MailComposer = lazy(() => import("./MailComposer").then((m) => ({ default: m.MailComposer })));
@@ -61,13 +62,16 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
   const [list, setList] = useState<WebsiteInquiryList>();
   const [adminRefresh, setAdminRefresh] = useState(0);
   const [productsOpened, setProductsOpened] = useState(false);
+  const productSession = useRef(new AbortController());
   const [subscriptions, setSubscriptions] = useState<WebsiteSubscriptions>();
   const [thanks, setThanks] = useState<SubscriptionThanksStatus>();
   const [thanksOpen, setThanksOpen] = useState(false);
   const [analytics, setAnalytics] = useState<WebsiteAnalytics>();
   const [articles, setArticles] = useState<WebsiteNewsArticle[]>([]);
-  const [newsDraft, setNewsDraft] = useState<WebsiteNewsDraft>();
-  const [newsBaseline, setNewsBaseline] = useState<WebsiteNewsDraft>();
+  const [newsEditor, setNewsEditor] = useState<{ draft?: WebsiteNewsDraft; baseline?: WebsiteNewsDraft }>({});
+  const [newsJobs, setNewsJobs] = useState<Record<string, NewsTranslationJob>>({});
+  const newsFlights = useRef(new Map<string, symbol>());
+  const newsRevision = useRef(0);
   const [tab, setTab] = useState<ContactTab>("list");
   const [days, setDays] = useState<WebsiteVisitRange>(30);
   const [busy, setBusy] = useState(false);
@@ -83,6 +87,8 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
   const inFlight = useRef(false);
   const refreshPending = useRef(false);
   const clearSession = useCallback(() => {
+    productSession.current.abort();
+    productSession.current = new AbortController();
     setList(undefined);
     onPendingCount(0);
     onChatUnread(0);
@@ -91,6 +97,9 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
     setSubscriptions(undefined);
     setAnalytics(undefined);
     setArticles([]);
+    setNewsEditor({});
+    newsFlights.current.clear();
+    setNewsJobs({});
     setTab("list");
     setSelectedId(undefined);
     setReply(undefined);
@@ -104,11 +113,11 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
     inFlight.current = true;
     setBusy(true);
     setError("");
+    const revision = newsRevision.current;
     try {
       const next = await api.websiteInquiries(action);
       if (!next.connected) {
         clearSession();
-        if (action.type === "logout") { setNewsDraft(undefined); setNewsBaseline(undefined); }
         if (action.type === "mark-replied")
           setError("网站会话已过期。重新登录后可以更新留言状态，邮件无需重发。");
         else if (action.type !== "logout" && action.type !== "list")
@@ -118,25 +127,29 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
         onPendingCount(websitePendingCount(next.list));
         if (newsMode) {
           const news = await api.websiteInquiries({ type: "news" });
-          if (news.connected && "articles" in news) setArticles(news.articles);
-          else if (!news.connected) clearSession();
+          if (news.connected && "articles" in news && revision === newsRevision.current) setArticles(news.articles);
+          if (!news.connected) clearSession();
         }
       } else if ("subscriptions" in next) {
         setSubscriptions(next.subscriptions);
       } else if ("analytics" in next) {
         setAnalytics(next.analytics);
       } else if ("articles" in next) {
-        setArticles(next.articles);
+        if (revision === newsRevision.current) setArticles(next.articles);
       } else if ("deletedSlug" in next) {
+        newsRevision.current++;
         setArticles((previous) => previous.filter((article) => article.slug !== next.deletedSlug));
-        setNewsDraft(undefined);
-        setNewsBaseline(undefined);
+        setNewsEditor({});
       } else if ("article" in next) {
+        newsRevision.current++;
         const saved = next.article;
         setArticles((previous) => [saved, ...previous.filter((article) => article.id !== saved.id)]);
         const draft = { ...saved, publishedAt: saved.publishedAt.slice(0, 10) };
-        setNewsDraft(draft);
-        setNewsBaseline(draft);
+        setNewsEditor({ draft, baseline: draft });
+        if (action.type === "save-news") setNewsJobs((previous) => {
+          const { [websiteNewsDraftKey(action.article)]: _job, ...remaining } = previous;
+          return remaining;
+        });
       }
       return next;
     } catch (cause) {
@@ -147,6 +160,74 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
       inFlight.current = false;
     }
   }, [clearSession, newsMode, onPendingCount]);
+
+  function saveNewsAction(article: WebsiteNewsDraft, baseline?: WebsiteNewsDraft): WebsiteInquiriesRequest {
+    const translations = websiteNewsTranslationChanges(article, baseline);
+    const existing = articles.find(({ id }) => id === article.id);
+    const publishedAt = existing?.status === "published" ? existing.publishedAt.slice(0, 10)
+      : article.status === "published" ? websiteNewsPublicationDay() : article.publishedAt;
+    return { type: "save-news", article: {
+      ...article, publishedAt, translations: Object.keys(translations).length ? translations : undefined,
+    } };
+  }
+
+  async function generateNewsTranslations(article: WebsiteNewsDraft, baseline?: WebsiteNewsDraft) {
+    const key = websiteNewsDraftKey(article);
+    if (newsFlights.current.has(key)) return;
+    const job = Symbol();
+    newsFlights.current.set(key, job);
+    const active = () => newsFlights.current.get(key) === job;
+    let updated = article;
+    const completed = new Set<WebsiteNewsTargetLanguage>();
+    const report = (pending: boolean, message: string, error = false) => {
+      const next = { draft: updated, pending, message, error, completed: [...completed] };
+      setNewsJobs((previous) => ({ ...previous, [key]: next }));
+    };
+    const reportGeneration = () => report(true, `生成中 ${completed.size}/${websiteNewsTargetLanguages.length}`);
+    reportGeneration();
+    try {
+      const source = websiteNewsText(article, "zh");
+      const requestId = crypto.randomUUID();
+      const stopProgress = api.onWebsiteNewsProgress((event) => {
+        if (event.stage !== "translation-ready" || event.requestId !== requestId || !active() || completed.has(event.language)) return;
+        completed.add(event.language);
+        reportGeneration();
+      });
+      const batch = await api.translateWebsiteNewsBatch({ requestId, source, modelSelection: defaultNewsModel }).finally(stopProgress);
+      if (!active()) return;
+      websiteNewsTargetLanguages.forEach((language) => completed.add(language));
+      updated = websiteNewsTargetLanguages.reduce((draft, language) =>
+        withWebsiteNewsText(draft, language, batch[language]), article);
+      const result = websiteNewsSave.parse(updated);
+      report(true, "正在保存译文…");
+      const response = await api.websiteInquiries(saveNewsAction(result, baseline));
+      if (!active()) return;
+      if (!response.connected) throw new Error("网站会话已过期，译文已保留，请重新登录后保存。");
+      if (!("article" in response)) throw new Error("网站未确认保存，请重试。");
+      const saved = response.article;
+      if (!websiteNewsTargetLanguages.every((language) => {
+        const confirmed = websiteNewsText(saved, language);
+        const expected = batch[language];
+        return confirmed.title === expected.title && confirmed.excerpt === expected.excerpt && confirmed.markdown === expected.markdown;
+      })) throw new Error("网站未确认全部 7 种译文，请刷新核对。");
+      const draft = { ...saved, publishedAt: saved.publishedAt.slice(0, 10) };
+      newsRevision.current++;
+      setArticles((previous) => [saved, ...previous.filter((row) => row.id !== saved.id)]);
+      setNewsEditor((current) => current.draft && websiteNewsDraftKey(current.draft) === key
+        ? { draft, baseline: draft } : current);
+      setNewsJobs((previous) => {
+        const { [key]: _job, ...remaining } = previous;
+        return { ...remaining, [websiteNewsDraftKey(saved)]: { draft, pending: false, message: "已自动保存 7 种译文到云端" } };
+      });
+    } catch (cause) {
+      if (!active()) return;
+      report(false, updated === article ? actionError(cause) : `译文已生成，云端保存失败。${actionError(cause)}`, true);
+      setNewsEditor((current) => current.draft && websiteNewsDraftKey(current.draft) === key
+        ? { ...current, draft: updated } : current);
+    } finally {
+      if (active()) newsFlights.current.delete(key);
+    }
+  }
   const requestFor = (next: ContactTab): WebsiteInquiriesRequest =>
     next === "analytics" ? { type: "analytics", days } : { type: next };
   const refreshVisibleTab = useEffectEvent(() => {
@@ -273,7 +354,8 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
         {list && (productsOpened || adminMode === "products") && (
           <Activity mode={adminMode === "products" ? "visible" : "hidden"}>
             <Suspense fallback={<p className="website-contact-loading">正在打开商品编辑器…</p>}>
-              <WebsiteProductsPanel refresh={adminRefresh} disconnected={clearSession} defaultModel={defaultNewsModel} />
+              <WebsiteProductsPanel refresh={adminRefresh} disconnected={clearSession} defaultModel={defaultNewsModel}
+                session={productSession.current.signal} />
             </Suspense>
           </Activity>
         )}
@@ -316,18 +398,13 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
           </Suspense>
         ) : adminMode === "products" ? null : newsMode ? (
           <Suspense fallback={<p className="website-contact-loading" role="status">正在打开文章编辑器…</p>}>
-            <WebsiteNewsPanel articles={articles} draft={newsDraft} baseline={newsBaseline} busy={busy} defaultModel={defaultNewsModel}
-              select={(draft) => { setNewsDraft(draft); setNewsBaseline(draft); }}
-              change={setNewsDraft}
+            <WebsiteNewsPanel articles={articles} draft={newsEditor.draft} baseline={newsEditor.baseline}
+              busy={busy} defaultModel={defaultNewsModel} translationJobs={newsJobs}
+              select={(draft, baseline) => setNewsEditor({ draft, baseline })}
+              change={(draft) => setNewsEditor((current) => ({ ...current, draft }))}
+              translate={generateNewsTranslations}
               save={async (article) => {
-                const translations = websiteNewsTranslationChanges(article, newsBaseline);
-                const existing = articles.find(({ id }) => id === article.id);
-                // The save API still requires a date. Its response contains the authoritative first publication day.
-                const publishedAt = existing?.status === "published" ? existing.publishedAt.slice(0, 10)
-                  : article.status === "published" ? websiteNewsPublicationDay() : article.publishedAt;
-                const result = await run({ type: "save-news", article: {
-                  ...article, publishedAt, translations: Object.keys(translations).length ? translations : undefined,
-                } });
+                const result = await run(saveNewsAction(article, newsEditor.baseline));
                 return !!result?.connected && "article" in result;
               }}
               remove={async (slug) => {

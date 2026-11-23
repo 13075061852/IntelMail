@@ -43,8 +43,8 @@ import { subscriptionThanksConfigSchema } from "../shared/subscription-thanks.js
 import { websiteInquiriesRequest } from "../shared/website-inquiries.js";
 import { websiteChatSuggestionRequest, websiteReplyRequestSchema } from "../shared/website-reply-assistant.js";
 import { chatRegionSamples } from "../shared/website-chat-regions.js";
-import { websiteNewsWrite, websiteNewsTranslate, websiteNewsIllustrate, websiteNewsImageData, type WebsiteNewsProgressStep } from "../shared/website-news.js";
-import { websiteProductTranslate } from "../shared/website-product-languages.js";
+import { websiteNewsWrite, websiteNewsTranslate, websiteNewsTranslateBatch, websiteNewsIllustrate, websiteNewsImageData, type WebsiteNewsProgressStep } from "../shared/website-news.js";
+import { websiteCategoryTranslate, websiteProductTranslate } from "../shared/website-product-languages.js";
 import { contentLanguage } from "../shared/content-languages.js";
 import { generateWebsiteNewsImage } from "./website-news-image.js";
 import { discoverLeads } from "./lead-discovery.js";
@@ -819,7 +819,14 @@ else {
       );
       handle("website:chat-regions", (data) => composer.identifyWebsiteChatRegions(chatRegionSamples.parse(data)));
       handle("website:translate-news", (data) => composer.translateWebsiteNews(websiteNewsTranslate.parse(data)));
+      handle("website:translate-news-batch", (data, event) => {
+        const { requestId, ...request } = websiteNewsTranslateBatch.parse(data);
+        return composer.translateWebsiteNewsBatch(request, (language) => {
+          if (!event.sender.isDestroyed()) event.sender.send("website:news-progress", { requestId, stage: "translation-ready", language });
+        });
+      });
       handle("website:translate-product", (data) => composer.translateWebsiteProduct(websiteProductTranslate.parse(data)));
+      handle("website:translate-category", (data) => composer.translateWebsiteCategory(websiteCategoryTranslate.parse(data)));
       const reportNews = (event: IpcMainInvokeEvent, requestId: string) => (step: WebsiteNewsProgressStep) => {
         if (!event.sender.isDestroyed()) event.sender.send("website:news-progress", { requestId, ...step });
       };

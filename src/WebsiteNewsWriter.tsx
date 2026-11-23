@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ImageIcon, Search, Sparkles } from "lucide-react";
 import { validateWebsiteNewsTranslation, websiteNewsImageUrl, websiteNewsTargetLanguages, websiteNewsText, withWebsiteNewsText, type WebsiteNewsArticle, type WebsiteNewsDraft, type WebsiteNewsProgressStep, type WebsiteNewsWritten } from "../shared/website-news";
 import { contentLanguageOptions } from "../shared/content-languages";
-import { catalogCategoryName, catalogCategoryOptions, catalogProductMatches, catalogProductName } from "../shared/product-catalog";
+import { catalogCategoryName, catalogCategoryOptions, catalogProductMatches, catalogProductName, type CatalogProduct } from "../shared/product-catalog";
 import { connectedModels, connectedProviders, type AuthSnapshot, type ModelSelection } from "../shared/auth";
 import { api } from "./bridge";
 import { Dialog } from "./Dialog";
@@ -15,6 +15,66 @@ import { WebsiteNewsPreviewPane } from "./WebsiteNewsPreview";
 type Catalog = Awaited<ReturnType<typeof api.getProductCatalog>>;
 type Picture = "gpt" | "product" | "none";
 type GeneratedImage = { shot: NewsShot; src: string; assetId: string; uploadedUrl?: string };
+const catalogFreshMs = 60_000;
+const emptyProducts: CatalogProduct[] = [];
+let lastCatalog: Catalog | undefined;
+let cachedCatalogRequest: Promise<Catalog | undefined> | undefined;
+let catalogRefresh: Promise<Catalog> | undefined;
+
+function readCachedCatalog() {
+  if (lastCatalog) return Promise.resolve(lastCatalog);
+  cachedCatalogRequest ??= api.getCachedProductCatalog()
+    .then((catalog) => lastCatalog ??= catalog)
+    .catch(() => undefined)
+    .finally(() => { cachedCatalogRequest = undefined; });
+  return cachedCatalogRequest;
+}
+
+function refreshCatalog() {
+  catalogRefresh ??= api.getProductCatalog()
+    .then((catalog) => lastCatalog = catalog)
+    .finally(() => { catalogRefresh = undefined; });
+  return catalogRefresh;
+}
+
+// Native lazy loading can fetch many rows beyond this scrollable list.
+const thumbnailTargets = new WeakMap<Element, () => void>();
+let thumbnailObserver: IntersectionObserver | undefined;
+
+const ProductThumbnail = memo(function ProductThumbnail({ src }: { src?: string }) {
+  const [visible, setVisible] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const observe = useCallback((node: HTMLSpanElement | null) => {
+    if (!node || !src || visible) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    thumbnailObserver ??= new IntersectionObserver((entries, observer) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const reveal = thumbnailTargets.get(entry.target);
+        if (!reveal) continue;
+        observer.unobserve(entry.target);
+        thumbnailTargets.delete(entry.target);
+        reveal();
+      }
+    });
+    const observer = thumbnailObserver;
+    thumbnailTargets.set(node, () => setVisible(true));
+    observer.observe(node);
+    return () => {
+      observer.unobserve(node);
+      thumbnailTargets.delete(node);
+    };
+  }, [src, visible]);
+
+  return <span ref={observe} className="website-news-product-thumb">
+    {!src || failed ? <ImageIcon size={19} aria-hidden="true" /> :
+      visible && <img src={src} alt="" width={64} height={46} decoding="async" referrerPolicy="no-referrer"
+        onError={() => setFailed(true)} />}
+  </span>;
+});
 
 function errorMessage(cause: unknown) {
   return (cause instanceof Error ? cause.message : String(cause)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
@@ -44,8 +104,8 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
   close: () => void;
   apply: (article: WebsiteNewsDraft) => void;
 }) {
-  const [catalog, setCatalog] = useState<Catalog>();
-  const [loading, setLoading] = useState(true);
+  const [catalog, setCatalog] = useState(() => lastCatalog);
+  const [loading, setLoading] = useState(() => !lastCatalog);
   const [catalogError, setCatalogError] = useState("");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
@@ -66,16 +126,24 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
   const [modelKey, setModelKey] = useState("");
   const [usageVersion, setUsageVersion] = useState(0);
   const [pane, setPane] = useState<"chat" | "preview">("chat");
-  const [brokenImages, setBrokenImages] = useState<ReadonlySet<string>>(() => new Set());
+  const [failedPreview, setFailedPreview] = useState<string>();
   const inFlight = useRef(false);
   const mounted = useRef(false);
   const currentRequest = useRef<string | undefined>(undefined);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     setLoading(true);
     setCatalogError("");
     try {
-      const result = await api.getProductCatalog();
+      if (!force) {
+        const cached = await readCachedCatalog();
+        if (!mounted.current) return;
+        if (cached) {
+          setCatalog(cached);
+          if (Date.now() - Date.parse(cached.fetchedAt) < catalogFreshMs) return;
+        }
+      }
+      const result = await refreshCatalog();
       if (mounted.current) setCatalog(result);
     } catch (cause) {
       if (mounted.current) setCatalogError(errorMessage(cause));
@@ -86,12 +154,8 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
 
   useEffect(() => {
     mounted.current = true;
-    let active = true;
-    void api.getCachedProductCatalog()
-      .then((cached) => { if (active && cached) setCatalog((current) => current ?? cached); })
-      .catch(() => {});
     void load();
-    return () => { active = false; mounted.current = false; };
+    return () => { mounted.current = false; };
   }, [load]);
 
   useEffect(() => {
@@ -124,18 +188,19 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
   }
 
   useEffect(() => api.onWebsiteNewsProgress((step) => {
-    if (step.requestId === currentRequest.current)
+    if (step.stage !== "translation-ready" && step.requestId === currentRequest.current)
       addEntry(step.requestId, { type: "step", text: stepText(step) });
   }), []);
 
-  const products = catalog?.items ?? [];
+  const products = catalog?.items ?? emptyProducts;
   const selected = products.find((item) => item.name === productName);
   const productUrl = selected?.imageUrl && websiteNewsImageUrl(selected.imageUrl);
-  const categories = catalogCategoryOptions(products);
+  const categories = useMemo(() => catalogCategoryOptions(products), [products]);
   const keyword = query.trim().toLowerCase();
-  const visibleProducts = products.filter((product) =>
-    (!category || product.category === category) && catalogProductMatches(product, keyword),
-  );
+  const visibleProducts = useMemo(() => products
+    .filter((product) => (!category || product.category === category) && catalogProductMatches(product, keyword))
+    .map((product) => ({ product, src: product.imageUrl && websiteNewsImageUrl(product.imageUrl) })),
+  [products, category, keyword]);
   const references = useMemo(() => articles.filter((article) => article.id !== editingId)
     .toSorted((a, b) => b.publishedAt.localeCompare(a.publishedAt) || b.id - a.id), [articles, editingId]);
   const plan = useMemo(() => suggestion ? planNewsShots(suggestion, imageCount) : [], [suggestion, imageCount]);
@@ -269,22 +334,24 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
         setFinalized({ suggestion, mediaKey, article });
       }
       const source = websiteNewsText(article, "zh");
+      let translated = article;
       const modelSelection = { provider: model.provider, model: model.model };
-      for (const [index, language] of remainingLanguages.entries()) {
+      addEntry(id, { type: "step", text: `正在并行生成 ${remainingLanguages.length} 种译文` });
+      await Promise.all(remainingLanguages.map(async (language) => {
         const label = contentLanguageOptions.find(({ value }) => value === language)!.label;
-        addEntry(id, { type: "step", text: `正在生成${label}（${index + 1}/${remainingLanguages.length}）` });
         try {
           const result = await api.translateWebsiteNews({ source, targetLanguage: language, modelSelection });
           if (!mounted.current) return;
-          article = withWebsiteNewsText(article, language, validateWebsiteNewsTranslation(source, result));
-          setFinalized({ suggestion, mediaKey, article });
+          translated = withWebsiteNewsText(translated, language, validateWebsiteNewsTranslation(source, result));
+          setFinalized({ suggestion, mediaKey, article: translated });
+          addEntry(id, { type: "step", text: `已生成${label}译文` });
         } catch (cause) {
           if (!mounted.current) return;
           addEntry(id, { type: "error", text: `${label}生成失败：${errorMessage(cause)}` });
         }
-      }
+      }));
       if (mounted.current) {
-        const ready = websiteNewsTargetLanguages.filter((language) => websiteNewsText(article, language).title.trim()).length;
+        const ready = websiteNewsTargetLanguages.filter((language) => websiteNewsText(translated, language).title.trim()).length;
         addEntry(id, { type: "step", text: `已生成 ${ready}/${websiteNewsTargetLanguages.length} 种译文` });
         setUsageVersion((value) => value + 1);
       }
@@ -306,9 +373,9 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
           <aside className="website-news-writer-sidebar">
           <section className="website-news-product-picker" aria-label="选择产品">
             {locked && selected ? <div className="website-news-selected-product">
-              {productUrl && !brokenImages.has(productUrl) &&
-                <img className="website-news-selected-product-image" src={productUrl} alt="产品图片" referrerPolicy="no-referrer"
-                  onError={() => setBrokenImages((values) => new Set(values).add(productUrl))} />}
+              {productUrl && failedPreview !== productUrl &&
+                <img className="website-news-selected-product-image" src={productUrl} alt="产品图片" decoding="async" referrerPolicy="no-referrer"
+                  onError={() => setFailedPreview(productUrl)} />}
               <div>
                 <strong>{catalogProductName(selected)}</strong>
                 <small>{catalogCategoryName(selected)}</small>
@@ -328,30 +395,24 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
               </label>
             </div>
             <ul className="website-news-product-list">
-              {visibleProducts.map((product) => {
-                const src = product.imageUrl && websiteNewsImageUrl(product.imageUrl);
-                return <li key={product.name}>
+              {visibleProducts.map(({ product, src }) => (
+                <li key={product.name}>
                   <button type="button" disabled={locked} aria-pressed={productName === product.name} onClick={() => {
                     setProductName(product.name);
                     if (!src && picture === "product") setPicture("gpt");
                   }}>
-                    <span className="website-news-product-thumb">
-                      {src && !brokenImages.has(src) ?
-                        <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer"
-                          onError={() => setBrokenImages((values) => new Set(values).add(src))} /> :
-                        <ImageIcon size={19} aria-hidden="true" />}
-                    </span>
+                    <ProductThumbnail key={src} src={src} />
                     <span><strong>{catalogProductName(product)}</strong><small>{catalogCategoryName(product)}</small></span>
                   </button>
-                </li>;
-              })}
+                </li>
+              ))}
               {!visibleProducts.length && <li className="website-news-product-empty">
                 {loading ? "正在读取产品…" : catalogError ? "产品目录暂不可用" : "暂无匹配产品"}
               </li>}
             </ul>
             {catalogError && <div className="website-news-catalog-error">
               <span role="status">{catalogError}</span>
-              <button type="button" className="button" disabled={pending || loading} onClick={() => void load()}>重新加载</button>
+              <button type="button" className="button" disabled={pending || loading} onClick={() => void load(true)}>重新加载</button>
             </div>}
             </>}
           </section>

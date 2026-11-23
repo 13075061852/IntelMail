@@ -15,7 +15,9 @@ const bridge: Bridge = {
   identifyWebsiteChatRegions: (samples) => ipcRenderer.invoke("website:chat-regions", samples),
   writeWebsiteNews: (request) => ipcRenderer.invoke("website:write-news", request),
   translateWebsiteNews: (request) => ipcRenderer.invoke("website:translate-news", request),
+  translateWebsiteNewsBatch: (request) => ipcRenderer.invoke("website:translate-news-batch", request),
   translateWebsiteProduct: (request) => ipcRenderer.invoke("website:translate-product", request),
+  translateWebsiteCategory: (request) => ipcRenderer.invoke("website:translate-category", request),
   onWebsiteNewsProgress(callback) {
     const listener = (_event: unknown, progress: import("../shared/website-news.js").WebsiteNewsProgress) => callback(progress);
     ipcRenderer.on("website:news-progress", listener);

@@ -32,6 +32,7 @@ export class ModelAuthService {
   };
   private urls = new Set<string>();
   private using = false;
+  private newsTranslations = new Map<symbol, Settings>();
   private proxyRoute?: string;
   constructor(
     private store: ModelAuthStorage,
@@ -158,8 +159,9 @@ export class ModelAuthService {
       flow: this.flow,
     };
   }
-  private assertIdle() {
-    if (this.using) throw new Error("研究与写信进行中，请结束后更改模型登录");
+  private assertIdle(allowNewsTranslations = false) {
+    if (this.using || (!allowNewsTranslations && this.newsTranslations.size))
+      throw new Error("已有 AI 任务进行中，请等任务完成后重试");
     if (this.controller || flowActive(this.flow))
       throw new Error("请先完成或取消当前登录");
   }
@@ -184,9 +186,17 @@ export class ModelAuthService {
   async withRuntime<T>(
     settings: Settings,
     work: (runtime: ModelRuntime) => Promise<T>,
+    mode?: "news-translation",
   ): Promise<T> {
-    this.assertIdle();
-    this.using = true;
+    const concurrent = mode === "news-translation";
+    this.assertIdle(concurrent);
+    const job = Symbol();
+    if (concurrent) {
+      if (settings.provider === "custom" && [...this.newsTranslations.values()].some((active) =>
+        active.provider === "custom" && (active.baseUrl !== settings.baseUrl || active.model !== settings.model)))
+        throw new Error("已有文章使用另一套自定义模型配置，请稍后重试");
+      this.newsTranslations.set(job, settings);
+    } else this.using = true;
     try {
       await this.validateSettings(settings);
       const runtime = await this.runtime();
@@ -196,7 +206,8 @@ export class ModelAuthService {
         this.configureCustom(runtime, settings);
       return await work(runtime);
     } finally {
-      this.using = false;
+      if (concurrent) this.newsTranslations.delete(job);
+      else this.using = false;
     }
   }
   private prompt(prompt: AuthPrompt): Promise<string> {
