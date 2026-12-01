@@ -6,6 +6,8 @@ import type { GmailMail } from "./mail-types.js";
  * SMTP builds the payload. Attachments are kept because Gmail supports them.
  */
 export async function encodeGmailMessage(mail: GmailMail): Promise<string> {
+  const parent = mail.replyInternetMessageId ??
+    (/^<?[^<>\s@]+@[^<>\s@]+>?$/.test(mail.replyMessageId ?? "") ? mail.replyMessageId : undefined);
   const composer = new MailComposer({
     from: mail.from,
     to: mail.to,
@@ -13,10 +15,10 @@ export async function encodeGmailMessage(mail: GmailMail): Promise<string> {
     text: mail.text,
     ...(mail.html ? { html: mail.html } : {}),
     messageId: mail.messageId,
-    ...(mail.replyMessageId
+    ...(parent
       ? {
-          inReplyTo: mail.replyMessageId,
-          references: [mail.replyMessageId],
+          inReplyTo: parent,
+          references: [parent],
         }
       : {}),
     ...(mail.attachments?.length

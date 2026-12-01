@@ -8,6 +8,8 @@ export const newsImageLabels = {
   detail: "结构细节示意",
   comparison: "选购要点示意",
 } as const;
+const imageAltText = { usage: "Product in use", detail: "Construction detail", comparison: "Buying considerations" };
+
 export type NewsShot = {
   role: typeof roles[number];
   section: string;
@@ -39,27 +41,27 @@ function sections(markdown: string) {
 }
 
 export function planNewsShots(draft: WebsiteNewsWritten, count: number): NewsShot[] {
-  const chinese = sections(draft.markdownZh.replace(/\r\n?/g, "\n"));
-  const unused = new Set(chinese.map((_, index) => index));
+  const articleSections = sections(draft.markdownEn.replace(/\r\n?/g, "\n"));
+  const unused = new Set(articleSections.map((_, index) => index));
   const requested = roles.slice(0, count);
   const targeted = new Map<NewsShot["role"], number>();
   for (const role of requested) {
     if (role === "cover") continue;
-    const index = [...unused].find((i) => topics[role].test(chinese[i].title));
+    const index = [...unused].find((i) => topics[role].test(articleSections[i].title));
     if (index !== undefined) {
       unused.delete(index);
       targeted.set(role, index);
     }
   }
   return requested.map((role) => {
-    if (role === "cover") return { role, section: "", context: draft.excerptZh };
+    if (role === "cover") return { role, section: "", context: draft.excerptEn };
     const indices = [...unused];
-    const index = targeted.get(role) ?? indices.find((i) => !/intro|conclusion|引言|总结/i.test(chinese[i].title)) ?? indices[0];
+    const index = targeted.get(role) ?? indices.find((i) => !/intro|conclusion|引言|总结/i.test(articleSections[i].title)) ?? indices[0];
     if (index !== undefined) unused.delete(index);
     return {
       role,
-      section: chinese[index]?.title.slice(0, 300) ?? "",
-      context: (chinese[index]?.context.trim() || draft.markdownZh).slice(0, 1800),
+      section: articleSections[index]?.title.slice(0, 300) ?? "",
+      context: (articleSections[index]?.context.trim() || draft.markdownEn).slice(0, 1800),
     };
   });
 }
@@ -73,7 +75,7 @@ export function placeNewsImages(markdown: string, images: NewsInlineImage[]) {
     if (!safeUrl || shot.role === "cover") continue;
     const title = shot.section;
     const end = (title && articleSections.find((section) => section.title === title)?.end) || source.length;
-    const label = newsImageLabels[shot.role];
+    const label = imageAltText[shot.role];
     const line = `![${label}](${safeUrl.replace(/\(/g, "%28").replace(/\)/g, "%29")})`;
     positions.set(end, [...(positions.get(end) ?? []), line]);
   }
@@ -90,9 +92,9 @@ export function applyNewsMedia(suggestion: WebsiteNewsWritten, fallbackCover: st
   const original = images.productUrl && websiteNewsImageUrl(coverUrl) !== images.productUrl
     ? images.productUrl.replace(/\(/g, "%28").replace(/\)/g, "%29")
     : undefined;
-  const markdownZh = placeNewsImages(suggestion.markdownZh, images.inline ?? []);
+  const markdownEn = placeNewsImages(suggestion.markdownEn, images.inline ?? []);
   return {
     coverUrl,
-    markdownZh: original ? `${markdownZh}\n\n![产品原图](${original})` : markdownZh,
+    markdownEn: original ? `${markdownEn}\n\n![Original product photo](${original})` : markdownEn,
   };
 }

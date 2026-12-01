@@ -7,7 +7,7 @@ export type MailboxAccountStatus = {
   /** Stable, provider-scoped ID used for mailbox switching. */
   id: string;
   email: string;
-  provider: "qq" | "zoho" | "fastmail" | "google";
+  provider: "qq" | "zoho" | "fastmail" | "google" | "codex";
   active: boolean;
 };
 export type GmailStatus = {
@@ -59,12 +59,26 @@ export type MailboxSnapshot = {
   lastSyncedAt?: string;
   error?: string;
   newCount: number;
+  /** Unread messages within each account's newest inbox window. */
+  unreadByAccount?: Record<string, number>;
   pollSeconds: number;
   /** How many of the newest inbox messages the current window requests. */
   limit: number;
   /** True when the last sync filled the whole window, so older mail may exist. */
   hasMore: boolean;
 };
+export const recentMailboxLimit = 20;
+export function countRecentUnread(messages: InboxMessage[]) {
+  const ids = new Set<string>();
+  let unread = 0;
+  for (const message of messages) {
+    if (ids.has(message.id)) continue;
+    ids.add(message.id);
+    if (message.unread) unread++;
+    if (ids.size === recentMailboxLimit) break;
+  }
+  return unread;
+}
 export const emptyMailbox = (): MailboxSnapshot => ({
   revision: 0,
   messages: [],
@@ -72,12 +86,14 @@ export const emptyMailbox = (): MailboxSnapshot => ({
   updatingIds: [],
   newCount: 0,
   pollSeconds: 30,
-  limit: 20,
+  limit: recentMailboxLimit,
   hasMore: false,
 });
 export type InboxMessage = {
   id: string;
+  messageId?: string;
   from: string;
+  to?: string;
   replyTo?: string;
   inReplyTo?: string;
   references?: string[];
@@ -87,6 +103,12 @@ export type InboxMessage = {
   snippet: string;
   unread: boolean;
   body?: string;
+  attachmentNames?: string[];
   /** Sanitized HTML for rich mail rendering. */
   htmlBody?: string;
 };
+export function mailTimestamp(value: string): number {
+  if (/^\d{10,13}$/.test(value))
+    return Number(value) * (value.length === 10 ? 1000 : 1);
+  return Date.parse(value) || 0;
+}

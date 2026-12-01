@@ -13,6 +13,7 @@ export type SelectOption = {
   value: string;
   label: string;
   disabled?: boolean;
+  unreadCount?: number;
 };
 
 type Props = {
@@ -56,6 +57,9 @@ export function Select({
   const menu = useRef<HTMLDivElement>(null);
   const listId = useId();
   const current = options.find((option) => option.value === value);
+  const unreadBadge = (count?: number) => count ? (
+    <span className="select-unread" aria-label={`${count} 封未读`}>{count}</span>
+  ) : null;
 
   function place() {
     const element = trigger.current;
@@ -206,6 +210,7 @@ export function Select({
         <span className={current ? "select-value" : "select-value muted"}>
           {current?.label ?? "请选择"}
         </span>
+        {unreadBadge(current?.unreadCount)}
         <ChevronDown size={15} className="select-chevron" aria-hidden="true" />
       </button>
       {open && (
@@ -239,6 +244,7 @@ export function Select({
               }}
             >
               <span>{option.label}</span>
+              {unreadBadge(option.unreadCount)}
               {option.value === value && (
                 <Check size={14} aria-hidden="true" className="select-check" />
               )}

@@ -1,7 +1,7 @@
 {
   "name": "intelmail",
   "productName": "IntelMail",
-  "version": "0.1.14",
+  "version": "0.1.19",
   "private": true,
   "type": "module",
   "description": "AI customer research and human-reviewed email outreach",
@@ -13,6 +13,8 @@
     "compile:desktop": "tsc -p tsconfig.electron.json",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "build": "npm run typecheck && vite build && npm run compile:desktop",
+    "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"electron/**/*.{ts,cts}\" \"shared/**/*.ts\" \"tests/**/*.{ts,mts}\"",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"electron/**/*.{ts,cts}\" \"shared/**/*.ts\" \"tests/**/*.{ts,mts}\"",
     "test": "tsx --test tests/*.test.ts",
     "start": "node scripts/start-electron.mjs",
     "test:desktop": "npm run build && tsx tests/desktop-smoke.mts",
@@ -24,10 +26,12 @@
     "@earendil-works/pi-ai": "1.6.0",
     "@earendil-works/pi-coding-agent": "1.6.0",
     "@google-cloud/pubsub": "^6.4.1",
+    "@googleapis/gmail": "^22.1.0",
     "cheerio": "^1.2.0",
+    "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
     "flag-icons": "7.6.0",
-    "googleapis": "^190.0.0",
+    "google-auth-library": "^11.3.4",
     "imapflow": "^2.11.0",
     "ipaddr.js": "^2.5.0",
     "jiti": "^2.7.0",
@@ -78,6 +82,7 @@
     ],
     "win": {
       "icon": "build/icon.ico",
+      "artifactName": "IntelMail-Setup-${version}-x64.${ext}",
       "target": [
         "nsis"
       ]
@@ -91,7 +96,8 @@
       {
         "provider": "github",
         "owner": "13075061852",
-        "repo": "IntelMail"
+        "repo": "IntelMail",
+        "private": false
       }
     ]
   }

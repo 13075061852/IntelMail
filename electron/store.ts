@@ -15,6 +15,7 @@ import {
   type Settings,
 } from "../shared/domain.js";
 import { retireGoogleApi, retiredGoogleSecrets } from "./mail-migration.js";
+import { isMailQueuePaused } from "../shared/mail-queue.js";
 export class Store {
   private db: DatabaseSync;
   private cached?: AppState;
@@ -129,6 +130,7 @@ export class Store {
           if (c.status === "rejected") c.status = "new";
           if (c.status === "sending") {
             c.status = "uncertain";
+            delete c.sendRetry;
             c.error =
               "上次退出时正在提交邮件，请核查已发送文件夹，勿直接重试。";
             log(s, "待核查", c.error, c.id);
@@ -195,8 +197,8 @@ export class Store {
     return structuredClone(this.snapshot().settings);
   }
   queueIsPaused() {
-    const { queuePaused, demo } = this.snapshot();
-    return queuePaused || demo;
+    const state = this.snapshot();
+    return isMailQueuePaused(state) || state.demo;
   }
   saveSettings(settings: Settings, queuePaused: boolean) {
     const next = structuredClone(settings);

@@ -85,7 +85,7 @@ function stepText(step: WebsiteNewsProgressStep) {
     case "sources": return "正在读取产品资料和新闻库";
     case "reference": return "正在挑选相关的参考新闻";
     case "writing": {
-      const action = step.revising ? "正在修改中文稿" : "正在撰写中文首稿";
+      const action = step.revising ? "正在修改英文稿" : "正在撰写英文首稿";
       return step.referenceTitle ? `${action} · 参考《${step.referenceTitle}》` : action;
     }
     case "image-login": return "正在连接 GPT 图像生成";
@@ -227,7 +227,7 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
     }
     return {
       localImages,
-      article: { ...suggestion, titleEn: "", excerptEn: "", markdownEn: "", ...applyNewsMedia(suggestion, draft.coverUrl, {
+      article: { ...suggestion, titleZh: "", excerptZh: "", markdownZh: "", ...applyNewsMedia(suggestion, draft.coverUrl, {
         coverUrl, inline, productUrl: picture === "none" ? undefined : productUrl || undefined,
       }) },
     };
@@ -290,7 +290,7 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
           addEntry(id, { type: "step", text: `正在生成 ${index + 1}/${batch.length} · ${label}${placement ? ` · ${placement}` : ""}` });
           try {
             const src = await api.illustrateWebsiteNews({
-              requestId: id, productName, titleZh: result.titleZh, excerptZh: result.excerptZh,
+              requestId: id, productName, titleEn: result.titleEn, excerptEn: result.excerptEn,
               shot: { role: shot.role, section: shot.section, context: shot.context },
             });
             if (!mounted.current) return;
@@ -311,7 +311,7 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
 
   async function finalize() {
     if (!suggestion || !canFinalize || !model || !remainingLanguages.length || inFlight.current) return;
-    const id = startTurn(confirmed ? "重试未完成译文" : "确认中文定稿并翻译");
+    const id = startTurn(confirmed ? "重试未完成译文" : "确认英文定稿并翻译");
     try {
       let article = confirmed;
       if (!article) {
@@ -327,13 +327,13 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
             else inline.push({ shot: image.shot, url });
           }
         }
-        const { referenceId: _referenceId, ...chinese } = suggestion;
-        article = { ...draft, ...chinese, titleEn: "", excerptEn: "", markdownEn: "", translations: undefined,
+        const { referenceId: _referenceId, ...english } = suggestion;
+        article = { ...draft, ...english, translations: undefined,
           ...applyNewsMedia(suggestion, draft.coverUrl, { coverUrl, inline, productUrl: picture === "none" ? undefined : productUrl || undefined }),
         };
         setFinalized({ suggestion, mediaKey, article });
       }
-      const source = websiteNewsText(article, "zh");
+      const source = websiteNewsText(article, "en");
       let translated = article;
       const modelSelection = { provider: model.provider, model: model.model };
       addEntry(id, { type: "step", text: `正在并行生成 ${remainingLanguages.length} 种译文` });
@@ -421,7 +421,7 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
               <select value={referenceId} disabled={locked} onChange={(event) => setReferenceId(event.target.value)}>
                 <option value="">由 AI 从已发布新闻中选择</option>
                 {references.map((article) => <option key={article.id} value={article.id}>
-                  {article.publishedAt.slice(0, 10)} · {article.titleZh || article.titleEn || article.slug}{article.status === "draft" ? "（草稿）" : ""}
+                  {article.publishedAt.slice(0, 10)} · {article.titleEn || article.slug}{article.status === "draft" ? "（草稿）" : ""}
                 </option>)}
               </select>
             </label>
@@ -482,7 +482,7 @@ export function WebsiteNewsWriter({ articles, editingId, draft, publicationDate,
             retryImage={(role) => void generate("image", "", role)}
             actions={canFinalize && <>
               {remainingLanguages.length > 0 && <button type="button" className="button primary" disabled={!model}
-                onClick={() => void finalize()}>{confirmed ? "重试未完成译文" : "确认中文定稿并翻译"}</button>}
+                onClick={() => void finalize()}>{confirmed ? "重试未完成译文" : "确认英文定稿并翻译"}</button>}
               {confirmed && <button type="button" className={remainingLanguages.length ? "button" : "button primary"}
                 onClick={() => apply(confirmed)}>{remainingLanguages.length ? "填入现有版本" : "填入文章"}</button>}
             </>}

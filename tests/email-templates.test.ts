@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { applyCommand, emptyState } from "../shared/domain.js";
 import {
+  selectedTemplateReferences,
+  templateDraftIssues,
   templateReferences,
+  templateRules,
   type EmailTemplate,
 } from "../shared/email-templates.js";
 import { commandSchema } from "../shared/validation.js";
@@ -65,4 +68,20 @@ test("template validation rejects empty content and oversized examples", () => {
       false,
     );
   }
+});
+test("explicit template content is kept and follow-ups cannot invent earlier contact", () => {
+  const long = template("x".repeat(9000));
+  assert.equal(selectedTemplateReferences([long])[0].body, long.body);
+  const rules = templateRules({
+    name: "第二封跟进开发信", subject: "跟进合作", body: "保持原结构。",
+  });
+  const draft = {
+    subject: "Checking in on supplies",
+    body: "I wanted to follow up on the note I sent about a month ago.",
+  };
+  assert.match(templateDraftIssues(rules, draft, [], "English").join(" "), /缺少已确认/);
+  assert.match(templateDraftIssues(rules, draft, [new Date().toISOString()], "English").join(" "), /一[个個]月前/);
+  assert.deepEqual(templateDraftIssues(rules, {
+    ...draft, body: "Are you currently considering new suppliers for outdoor equipment?",
+  }, [], "English"), []);
 });

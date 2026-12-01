@@ -8,9 +8,16 @@ export type MailQueueStatus = {
   dailySent: number;
   dailyLimit: number;
   queued: number;
+  readyQueued?: number;
+  retryQueued?: number;
   paused: boolean;
   sending: boolean;
 };
+
+export function isMailQueuePaused(state: Pick<AppState, "settings" | "queuePaused" | "manualQueuePaused">) {
+  if (state.manualQueuePaused) return true;
+  return !state.settings.sendScheduleEnabled && state.queuePaused;
+}
 
 export function dayStart(now = new Date()) {
   const start = new Date(now);

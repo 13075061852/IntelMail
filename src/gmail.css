@@ -11,26 +11,6 @@
   overflow: clip;
   position: relative;
 }
-.gmail-switching-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  background: color-mix(in srgb, var(--canvas) 92%, transparent);
-  color: var(--secondary);
-  font-size: 12px;
-}
-.gmail-switching-overlay svg {
-  color: var(--accent);
-}
-.gmail-switching-overlay strong {
-  color: var(--text);
-  font-size: 14px;
-}
 .gmail-header,
 .gmail-heading,
 .gmail-header-actions {
@@ -121,6 +101,10 @@
 .gmail-connect {
   margin-bottom: 0;
   flex-shrink: 0;
+}
+.gmail-disconnected-accounts {
+  display: flex;
+  justify-content: flex-end;
 }
 .gmail-disconnected {
   flex: 1;
@@ -272,37 +256,6 @@
   gap: 7px;
   font-size: 11.5px;
   color: #40608a;
-}
-.gmail-new-mail {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 8px 8px 12px;
-  border: 1px solid var(--accent-line);
-  border-radius: 9px;
-  background: var(--accent-soft);
-  color: #26568f;
-  font-size: 11.5px;
-  font-weight: 500;
-  flex-shrink: 0;
-}
-.gmail-new-mail > .icon-button {
-  margin-left: auto;
-  width: 24px;
-  height: 24px;
-  color: #4a6f9e;
-}
-.gmail-new-mail > .icon-button:hover {
-  background: #ffffff;
-}
-.gmail-sync-error {
-  padding: 9px 12px;
-  border-radius: 8px;
-  background: var(--warn-soft);
-  color: #8b6626;
-  font-size: 11.5px;
-  line-height: 1.6;
-  flex-shrink: 0;
 }
 .gmail-mailbox {
   display: grid;
@@ -707,6 +660,31 @@
 .gmail-image-status {
   margin: 0 0 8px;
   color: #63718a;
+  font-size: 12px;
+}
+.google-credential-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.google-credential-hint {
+  margin: 0;
+  color: #5b6d86;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.google-credential-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: #24334a;
+}
+.google-credential-field input,
+.google-credential-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: "Cascadia Mono", Consolas, monospace;
   font-size: 12px;
 }
 .gmail-message-html {

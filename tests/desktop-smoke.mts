@@ -346,7 +346,7 @@ try {
     "还没有客户研究",
   );
   await expect(
-    page.getByRole("button", { name: "重新研究与写信", exact: true }),
+    page.getByRole("button", { name: "重写开发信", exact: true }),
   ).toHaveCount(0);
   // Customers can be edited and deleted from their detail pane.
   await page

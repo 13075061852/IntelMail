@@ -132,8 +132,21 @@ export function MailHtml({
       next = Math.max(next, inner.documentElement.scrollHeight);
       if (body) {
         const top = body.getBoundingClientRect().top;
-        for (const node of body.querySelectorAll("*")) {
-          const box = node.getBoundingClientRect();
+        // One Range measurement captures overflowing text/blocks without
+        // forcing getBoundingClientRect() on every DOM node in large mails.
+        const range = inner.createRange();
+        range.selectNodeContents(body);
+        const rangeBottom = range.getBoundingClientRect().bottom - top;
+        if (rangeBottom > next) next = rangeBottom;
+        for (const child of body.children) {
+          const box = child.getBoundingClientRect();
+          if (box.height > 0) {
+            const bottom = box.bottom - top;
+            if (bottom > next) next = bottom;
+          }
+        }
+        for (const image of inner.images) {
+          const box = image.getBoundingClientRect();
           if (box.height > 0) {
             const bottom = box.bottom - top;
             if (bottom > next) next = bottom;

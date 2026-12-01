@@ -1,9 +1,12 @@
 import {
   emptyMailbox,
+  mailTimestamp,
+  recentMailboxLimit,
   type GmailStatus,
   type InboxMessage,
   type MailboxSnapshot,
 } from "../shared/gmail.js";
+export { mailTimestamp } from "../shared/gmail.js";
 
 type MailboxSource = {
   status(): GmailStatus;
@@ -29,6 +32,7 @@ type Options = {
   pollMs?: number;
   schedule?: (work: () => void, delay: number) => ReturnType<typeof setTimeout>;
   cancel?: (timer: ReturnType<typeof setTimeout>) => void;
+  onReadStateChanged?: () => void;
   /** Optional durable cache so already-read mail is not fetched twice. */
   cache?: {
     read(account: string, id: string): InboxMessage | undefined;
@@ -38,14 +42,8 @@ type Options = {
     writeMailbox?(account: string, messages: InboxMessage[]): void;
   };
 };
-export function mailTimestamp(value: string): number {
-  if (/^\d{10,13}$/.test(value))
-    return Number(value) * (value.length === 10 ? 1000 : 1);
-  return Date.parse(value) || 0;
-}
-
 /** Progressive inbox windows; the shared poller only ever asks for the current size. */
-export const mailboxLimits = [20, 50, 100, 200] as const;
+export const mailboxLimits = [recentMailboxLimit, 50, 100, 200] as const;
 export const defaultMailboxLimit = mailboxLimits[0];
 /** RAM-only metadata cache. One shared poller for every page; no auto-send or model calls. */
 export class MailboxSync {
@@ -84,6 +82,7 @@ export class MailboxSync {
   private schedule: NonNullable<Options["schedule"]>;
   private cancel: NonNullable<Options["cancel"]>;
   private cache?: Options["cache"];
+  private onReadStateChanged?: Options["onReadStateChanged"];
   constructor(
     private source: MailboxSource,
     private changed: (state: MailboxSnapshot) => void,
@@ -98,6 +97,7 @@ export class MailboxSync {
     this.schedule = options.schedule || setTimeout;
     this.cancel = options.cancel || clearTimeout;
     this.cache = options.cache;
+    this.onReadStateChanged = options.onReadStateChanged;
     this.state.pollSeconds = this.pollMs / 1000;
   }
   snapshot() {
@@ -241,15 +241,11 @@ export class MailboxSync {
               ? { ...metadata, unread: previous.unread }
               : metadata;
           });
-        // Keep the local mailbox window and prepend any server arrivals. This
-        // avoids a visible list reset when a cached account is reconnected.
-        const messages = [
-          ...serverMessages,
-          ...this.state.messages.filter((row) => !ids.has(row.id)),
-        ].slice(0, this.limit);
+        const messages = serverMessages;
         const fresh = this.baseline
-          ? serverMessages.filter(
+          ? messages.slice(0, recentMailboxLimit).filter(
               (row) =>
+                row.unread &&
                 !this.known.has(row.id) &&
                 (!mailTimestamp(row.date) ||
                   !this.newest ||
@@ -265,9 +261,10 @@ export class MailboxSync {
           this.known.delete(first);
           this.labels.delete(first);
         }
+        const unread = new Set(messages.filter((row) => row.unread).map((row) => row.id));
+        for (const id of this.pendingNew)
+          if (!unread.has(id)) this.pendingNew.delete(id);
         for (const row of fresh) this.pendingNew.add(row.id);
-        while (this.pendingNew.size > 1000)
-          this.pendingNew.delete(this.pendingNew.values().next().value!);
         this.baseline = true;
         this.state.messages = messages;
         for (const row of serverMessages) {
@@ -327,6 +324,7 @@ export class MailboxSync {
     const keys = new Set(ids);
     for (const id of ids) {
       this.labels.set(id, ++this.labelRevision);
+      if (!unread) this.pendingNew.delete(id);
       const row = this.externalMessages.get(id);
       if (row) this.externalMessages.set(id, { ...row, unread });
     }
@@ -344,6 +342,7 @@ export class MailboxSync {
       }
     }
     this.publish();
+    this.onReadStateChanged?.();
   }
   /** Mark many messages in one provider call; the UI shows one pending sweep. */
   async setUnreadMany(values: string[], unread: boolean) {
@@ -502,6 +501,7 @@ export class MailboxSync {
         this.cachedBodies.delete(id);
       }
       this.publish();
+      this.onReadStateChanged?.();
     }
     // A single failed delete keeps the provider's own explanation.
     if (!removed.length && firstError) throw firstError;
@@ -534,7 +534,6 @@ export class MailboxSync {
         }
       }
     }
-    this.pendingNew.delete(id);
     const current = this.state.messages.find((row) => row.id === id);
     const search = this.externalMessages.get(id);
     const known = current ?? search;

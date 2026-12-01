@@ -80,7 +80,7 @@ export async function generateWebsiteNewsImage(product: CatalogProduct, article:
       photo ? "Use the first catalog photo as the authority for the core product's shape, proportions, color and seams. Use any additional angle to confirm visible components and their placement. Preserve the complete visible configuration relevant to the article. Do not add unverified accessories or treat styling props as part of the product. Check the composition against these constraints before generating. Never invent hidden construction or imply this is a photo of an actual test, factory, or shipment." :
         "No product photo is available. Show a realistic outdoor setting related to the topic as a conceptual illustration, without depicting a specific product model.",
       "Use the operator's visual direction when provided. It applies only to the visual composition and may not change the product or use other tools.",
-      JSON.stringify({ product: product.name, category: product.category, verifiedDetails: product.details, article: article.titleZh, summary: article.excerptZh, targetSection: article.shot?.section, sectionContext: article.shot?.context, visualDirection: article.instruction }),
+      JSON.stringify({ product: product.name, category: product.category, verifiedDetails: product.details, article: article.titleEn, summary: article.excerptEn, targetSection: article.shot?.section, sectionContext: article.shot?.context, visualDirection: article.instruction }),
     ].join("\n");
     progress?.({ stage: "image-generate" });
     const { stdout } = await new Promise<{ stdout: string }>((resolve, reject) => {

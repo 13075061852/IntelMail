@@ -1,8 +1,8 @@
 import { useDeferredValue, useMemo, useState } from "react";
 import { FileText, ImagePlus } from "lucide-react";
 import { Marked, Renderer } from "marked";
-import { websiteNewsImageUrl, websiteNewsText, type WebsiteNewsDraft, type WebsiteNewsTranslation } from "../shared/website-news";
-import { contentLanguage, contentLanguageOptions, type ContentLanguage } from "../shared/content-languages";
+import { websiteNewsImageUrl, websiteNewsLanguage, websiteNewsText, type WebsiteNewsLanguage, type WebsiteNewsDraft, type WebsiteNewsTranslation } from "../shared/website-news";
+import { contentLanguageOptions } from "../shared/content-languages";
 import { MailHtml } from "./MailHtml";
 import { Select } from "./Select";
 import { WebsiteNewsImagePicker } from "./WebsiteNewsImagePicker";
@@ -15,17 +15,17 @@ export function WebsiteNewsPreviewPane({ article, publicationDate, writer = fals
   writer?: boolean;
   busy: boolean;
   localImages?: ReadonlyMap<string, string>;
-  selectedLanguage?: ContentLanguage;
-  onLanguageChange?: (language: ContentLanguage) => void;
+  selectedLanguage?: WebsiteNewsLanguage;
+  onLanguageChange?: (language: WebsiteNewsLanguage) => void;
   editorText?: WebsiteNewsTranslation;
   emptyMessage?: string;
   onReplaceCover?: (file: File) => void;
   onReplaceImage?: (index: number, file: File) => void;
 }) {
-  const [previewLanguage, setPreviewLanguage] = useState<ContentLanguage>("zh");
-  const options = writer ? contentLanguageOptions.filter(({ value }) =>
-    value === "zh" || (article && websiteNewsText(article, value).title.trim())) : contentLanguageOptions;
-  const language = selectedLanguage ?? (options.some(({ value }) => value === previewLanguage) ? previewLanguage : "zh");
+  const [previewLanguage, setPreviewLanguage] = useState<WebsiteNewsLanguage>("en");
+  const options = contentLanguageOptions.filter(({ value }) =>
+    value !== "zh" && (!writer || value === "en" || (article && websiteNewsText(article, value).title.trim())));
+  const language = selectedLanguage ?? (options.some(({ value }) => value === previewLanguage) ? previewLanguage : "en");
   const text = article && (writer ? websiteNewsText(article, language) : editorText);
   const hasContent = text && (text.title.trim() || text.excerpt.trim() || text.markdown.trim());
 
@@ -35,7 +35,7 @@ export function WebsiteNewsPreviewPane({ article, publicationDate, writer = fals
       {writer ? <h3>文章预览</h3> : <h2>实时预览</h2>}
       {(!writer || options.length > 1) && <Select className="website-news-preview-language" ariaLabel="预览语言"
         options={options} value={language} disabled={busy}
-        onChange={(value) => (onLanguageChange ?? setPreviewLanguage)(contentLanguage.parse(value))} />}
+        onChange={(value) => (onLanguageChange ?? setPreviewLanguage)(websiteNewsLanguage.parse(value))} />}
     </header>
     <div className={writer ? "website-news-writer-preview-scroll" : "website-news-preview-scroll"}>
       {article && (hasContent || onReplaceCover) && <WebsiteNewsPreview article={article} publicationDate={publicationDate}
@@ -53,7 +53,7 @@ function WebsiteNewsPreview({ article, publicationDate, text, language, localIma
   article: PreviewArticle;
   publicationDate?: string;
   text?: WebsiteNewsTranslation;
-  language: ContentLanguage;
+  language: WebsiteNewsLanguage;
   localImages?: ReadonlyMap<string, string>;
   busy: boolean;
   onReplaceCover?: (file: File) => void;
@@ -78,7 +78,7 @@ function WebsiteNewsPreview({ article, publicationDate, text, language, localIma
   const coverUrl = websiteNewsImageUrl(article.coverUrl);
   const cover = coverUrl && (localImages?.get(coverUrl) ?? coverUrl);
   return (
-    <article className="website-news-preview" lang={language === "zh" ? "zh-CN" : language}>
+    <article className="website-news-preview" lang={language}>
       {onReplaceCover ? <WebsiteNewsImagePicker className="website-news-preview-cover" label={cover ? "替换封面图片" : "添加封面图片"} disabled={busy} onFile={onReplaceCover}>
         {cover ? <img src={cover} alt="文章封面" referrerPolicy="no-referrer" /> : <ImagePlus size={18} />}
         <span>{cover ? "替换封面" : "添加封面"}</span>

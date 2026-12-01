@@ -12,8 +12,6 @@ import {
   ChevronDown,
   ListChecks,
   Check,
-  Bell,
-  X,
   SquarePen,
   Reply,
   CheckCheck,
@@ -35,6 +33,7 @@ import { LinkifiedText } from "./LinkifiedText";
 import type { MailDraft } from "../shared/outgoing";
 import {
   emptyMailbox,
+  recentMailboxLimit,
   type GmailStatus,
   type GmailAction,
   type InboxMessage,
@@ -156,19 +155,42 @@ export function GmailConnect({
       setBusy(false);
     }
   }
-  async function importCredential(kind: "oauth" | "pubsub") {
+  const [credentialModal, setCredentialModal] = useState<"oauth" | "pubsub">();
+  const [oauthClientId, setOauthClientId] = useState("");
+  const [oauthClientSecret, setOauthClientSecret] = useState("");
+  const [pubsubJson, setPubsubJson] = useState("");
+  const [credentialError, setCredentialError] = useState("");
+  function openCredentialModal(kind: "oauth" | "pubsub") {
+    setCredentialError("");
+    setOauthClientId("");
+    setOauthClientSecret("");
+    setPubsubJson("");
+    setCredentialModal(kind);
+  }
+  async function importCredential(kind: "bundle" | "oauth" | "pubsub", text?: string) {
     setBusy(true);
     setMessage("");
+    setCredentialError("");
     try {
-      const result = await api.googleCredential(kind);
-      if (!result.canceled)
-        setMessage(
-          kind === "oauth"
-            ? "已导入 Google OAuth 客户端，可以添加账号了"
-            : "已配置实时推送",
-        );
+      const result = await api.googleCredential(kind, text);
+      if (!result.canceled) {
+        setCredentialModal(undefined);
+        setOauthClientId("");
+        setOauthClientSecret("");
+        setPubsubJson("");
+        const imported = result.imported;
+        if (imported?.oauth && imported?.pubsub) {
+          setMessage("已导入全部 Google 配置（OAuth 登录 + 实时推送），现在可以添加账号了");
+        } else if (imported?.oauth || kind === "oauth") {
+          setMessage("已保存 Google OAuth 客户端凭据，可以添加账号了");
+        } else {
+          setMessage("已保存实时推送凭据");
+        }
+      }
     } catch (e) {
-      setMessage(friendly(e));
+      const err = friendly(e);
+      if (credentialModal) setCredentialError(err);
+      else setMessage(err);
     } finally {
       setBusy(false);
     }
@@ -215,6 +237,102 @@ export function GmailConnect({
       {noticeText}
     </div>
   );
+  const credentialDialog = credentialModal && (
+    <Dialog
+      title={
+        credentialModal === "oauth"
+          ? "配置 Google OAuth 客户端"
+          : "配置 Google Pub/Sub 实时推送"
+      }
+      close={() => setCredentialModal(undefined)}
+    >
+      <div className="dialog-body google-credential-form">
+        {credentialModal === "oauth" ? (
+          <>
+            <p className="google-credential-hint">
+              填写 Google Cloud 控制台「API 和服务 → 凭据 → 桌面应用 OAuth 客户端」中的 Client ID 与 Client Secret，或直接导入下载的 JSON 文件。凭据仅在本机加密保存。
+            </p>
+            <label className="google-credential-field">
+              <span>Client ID</span>
+              <input
+                type="text"
+                autoComplete="off"
+                placeholder="例如：xxxx.apps.googleusercontent.com"
+                value={oauthClientId}
+                onChange={(e) => setOauthClientId(e.target.value)}
+              />
+            </label>
+            <label className="google-credential-field">
+              <span>Client Secret</span>
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="例如：GOCSPX-..."
+                value={oauthClientSecret}
+                onChange={(e) => setOauthClientSecret(e.target.value)}
+              />
+            </label>
+          </>
+        ) : (
+          <>
+            <p className="google-credential-hint">
+              粘贴 Google Cloud 服务账号密钥 JSON 全文（需包含 project_id、client_email、private_key），或直接导入下载的 JSON 文件。不配置时收件箱仍会每分钟自动轮询。
+            </p>
+            <label className="google-credential-field">
+              <span>服务账号密钥 JSON</span>
+              <textarea
+                rows={7}
+                placeholder='{"type":"service_account","project_id":"...","client_email":"...","private_key":"-----BEGIN PRIVATE KEY-----..."}'
+                value={pubsubJson}
+                onChange={(e) => setPubsubJson(e.target.value)}
+              />
+            </label>
+          </>
+        )}
+        {credentialError && (
+          <div className="mail-test-status error" role="alert">
+            {credentialError}
+          </div>
+        )}
+      </div>
+      <footer className="dialog-actions">
+        <button
+          type="button"
+          className="button"
+          disabled={busy}
+          onClick={() => void importCredential(credentialModal)}
+        >
+          <FileJson size={14} />
+          从 JSON 文件导入
+        </button>
+        <button
+          type="button"
+          className="button primary"
+          disabled={
+            busy ||
+            (credentialModal === "oauth"
+              ? !oauthClientId.trim() || !oauthClientSecret.trim()
+              : !pubsubJson.trim())
+          }
+          onClick={() => {
+            if (credentialModal === "oauth") {
+              void importCredential(
+                "oauth",
+                JSON.stringify({
+                  client_id: oauthClientId.trim(),
+                  client_secret: oauthClientSecret.trim(),
+                }),
+              );
+            } else {
+              void importCredential("pubsub", pubsubJson.trim());
+            }
+          }}
+        >
+          保存凭据
+        </button>
+      </footer>
+    </Dialog>
+  );
   const confirmDialog = confirm && (
     <Dialog title={confirm.title} close={() => setConfirm(undefined)}>
       <div className="dialog-body">
@@ -246,15 +364,25 @@ export function GmailConnect({
   const actions = (
     <div className="gmail-actions">
       {!embedded && !pending && isGoogle && !status.oauthConfigured && (
-        <button
-          type="button"
-          className="button"
-          disabled={busy || !isDesktop}
-          onClick={() => void importCredential("oauth")}
-        >
-          <FileJson size={14} />
-          导入 OAuth 客户端 JSON
-        </button>
+        <>
+          <button
+            type="button"
+            className="button primary"
+            disabled={busy || !isDesktop}
+            onClick={() => void importCredential("bundle")}
+          >
+            <FileJson size={14} />
+            一键导入 Google 配置文件
+          </button>
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy || !isDesktop}
+            onClick={() => openCredentialModal("oauth")}
+          >
+            手动填写
+          </button>
+        </>
       )}
       {!embedded && !pending && isGoogle && status.oauthConfigured && (
         <button
@@ -347,21 +475,49 @@ export function GmailConnect({
       )}
     </div>
   );
-  const pushNote = isGoogle &&
-    status.oauthConfigured &&
-    !status.pushConfigured && (
-      <p className="google-setup-note">
-        {!embedded && "未配置实时推送，收件箱每分钟同步一次。"}
-        <button
-          type="button"
-          className="text-button"
-          disabled={busy || !isDesktop}
-          onClick={() => void importCredential("pubsub")}
-        >
-          配置实时推送
-        </button>
-      </p>
-    );
+  const pushNote = isGoogle && (
+    <p className="google-setup-note">
+      {status.oauthConfigured ? (
+        <>
+          {status.pushConfigured
+            ? "已配置 OAuth 与实时推送。"
+            : !embedded
+              ? "未配置实时推送，收件箱每分钟同步一次。"
+              : "已配置 OAuth，未配置实时推送。"}
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy || !isDesktop}
+            onClick={() => void importCredential("bundle")}
+          >
+            重新导入配置文件
+          </button>
+          {!status.pushConfigured && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy || !isDesktop}
+              onClick={() => openCredentialModal("pubsub")}
+            >
+              手动配置推送
+            </button>
+          )}
+        </>
+      ) : (
+        <>
+          尚未导入 Google 配置文件（导入一次即可同时开启 OAuth 登录与实时推送）。
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy || !isDesktop}
+            onClick={() => openCredentialModal("oauth")}
+          >
+            手动填写
+          </button>
+        </>
+      )}
+    </p>
+  );
   const googleCards = isGoogle && (
     <div className="google-account-stack" aria-label="Google 邮箱账号">
       {googleAccounts.map((account) => (
@@ -432,11 +588,11 @@ export function GmailConnect({
           ) : (
             <button
               type="button"
-              className="button"
+              className="button primary"
               disabled={busy || !isDesktop}
-              onClick={() => void importCredential("oauth")}
+              onClick={() => void importCredential("bundle")}
             >
-              <FileJson size={14} /> 导入 OAuth 客户端 JSON
+              <FileJson size={14} /> 一键导入 Google 配置文件
             </button>
           )}
         </div>
@@ -453,7 +609,7 @@ export function GmailConnect({
             disabled={busy || pending || !isDesktop}
             onClick={() => {
               if (isGoogle && !status.oauthConfigured)
-                void importCredential("oauth");
+                void importCredential("bundle");
               else
                 void action(
                   isGoogle ? "connect-google-account" : "connect-codex",
@@ -464,7 +620,7 @@ export function GmailConnect({
             {pending
               ? "正在连接…"
               : isGoogle && !status.oauthConfigured
-                ? "导入 OAuth 配置"
+                ? "导入配置文件"
                 : !isGoogle && connected
                   ? "重新连接"
                   : "添加账户"}
@@ -487,6 +643,7 @@ export function GmailConnect({
           </>
         )}
         {notice}
+        {credentialDialog}
         {confirmDialog}
       </section>
     );
@@ -545,6 +702,7 @@ export function GmailConnect({
       {isGoogle ? googleCards : null}
       {!isGoogle && actions}
       {notice}
+      {credentialDialog}
       {confirmDialog}
       {!isDesktop && (
         <p className="gmail-hint">
@@ -649,13 +807,17 @@ function ReadBadge({ unread }: { unread: boolean }) {
     </span>
   );
 }
-export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
-  const { status, error: statusError } = useGmail();
+export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnapshot; customers?: { id: string; name: string; email: string }[] }) {
+  const { status } = useGmail();
   const [composer, setComposer] = useState<{
     account: string;
     draft?: MailDraft;
   } | null>(null);
   const [replyBusy, setReplyBusy] = useState(false);
+  const [linkMail, setLinkMail] = useState<{ account: string; messageId: string }>();
+  const [linkQuery, setLinkQuery] = useState("");
+  const [linking, setLinking] = useState(false);
+  const [linkedMailId, setLinkedMailId] = useState("");
   const [selection, setSelection] = useState<{
     key: string;
     mail: InboxMessage;
@@ -679,7 +841,6 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
       subject?: string;
     } | null>(null),
     [deleting, setDeleting] = useState(false),
-    [error, setError] = useState(""),
     [selectedIds, setSelectedIds] = useState<string[]>([]),
     [selectMode, setSelectMode] = useState(false),
     [bulkBusy, setBulkBusy] = useState(false),
@@ -696,7 +857,10 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
     restoredEntry = useRef(""),
     restoreRequested = useRef("");
   const accountKey = `${status.email || ""}:${status.connectionRevision || 0}`;
-  const mailboxVisible = status.connected || switchingMailbox;
+  const mailboxVisible =
+    status.connected ||
+    switchingMailbox ||
+    (status.flow === "authorizing" && !!status.email);
   useEffect(() => {
     if (snapshot.account !== status.email || !snapshot.searchReadStates) return;
     setSearchMessages((rows) =>
@@ -756,7 +920,6 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
     request.current++;
     setSelection(undefined);
     setLoadingId("");
-    setError("");
     setFilter("all");
     setFolder("inbox");
     setSearchMessages(undefined);
@@ -770,7 +933,6 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
     request.current++;
     setSelection(undefined);
     setLoadingId("");
-    setError("");
     setFilter("all");
     setSelectedIds([]);
     setSelectMode(false);
@@ -792,8 +954,8 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
     try {
       const rows = await api.gmailSent();
       if (current()) setSentMessages({ key, rows });
-    } catch (e) {
-      if (current()) setError(friendly(e));
+    } catch {
+      // Keep cached sent list without showing top-level banners.
     } finally {
       if (current()) setSentLoading(false);
     }
@@ -805,34 +967,32 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
   }, [folder, status.connected, switchingMailbox, viewKey]);
 
   async function refresh() {
-    setError("");
     if (folder === "sent") {
       await loadSent(viewKey);
       return;
     }
     try {
       await api.syncMailbox();
-    } catch (e) {
-      if (mounted.current) setError(friendly(e));
+    } catch {
+      // Silently ignore refresh failure; cached mail stays visible.
     }
   }
   async function loadMore() {
     if (folder === "sent") return;
-    setError("");
     try {
       await api.loadMoreMail();
-    } catch (e) {
-      if (mounted.current) setError(friendly(e));
+    } catch {
+      // Silently ignore load-more failure.
     }
   }
   async function switchMailbox(accountId: string) {
     if (!accountId || switchingMailbox) return;
+    if (mailboxAccounts.find((account) => account.active)?.id === accountId) return;
     setSwitchingMailbox(true);
-    setError("");
     try {
       await api.gmailAction({ type: "switch-mailbox", accountId });
-    } catch (e) {
-      if (mounted.current) setError(friendly(e));
+    } catch {
+      // Silently ignore switch failure in mailbox top area.
     } finally {
       if (mounted.current) setSwitchingMailbox(false);
     }
@@ -847,7 +1007,6 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
     setShowOriginal(false);
     setSelectedIds([]);
     setFolder(next);
-    setError("");
     setSentLoading(next === "sent");
   }
   const selectionStorageKey = `intelmail:last-mail:${status.provider || "mail"}:${status.email || ""}:${folder}`;
@@ -875,7 +1034,6 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
     // the user opens a message that has since been marked unread.
     setSelection({ key, mail: cached ? merge(cached) : row });
     setShowOriginal(false);
-    setError("");
     if (cached && (!row.unread || !status.readStateSupported || folder === "sent")) {
       setLoadingId("");
       return;
@@ -893,8 +1051,8 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
           bodyCache.current.delete(bodyCache.current.keys().next().value!);
         setSelection({ key, mail: merge(mail) });
       }
-    } catch (e) {
-      if (mounted.current && serial === request.current) setError(friendly(e));
+    } catch {
+      // Keep list/cached selection without rendering a top banner.
     } finally {
       if (mounted.current && serial === request.current) setLoadingId("");
     }
@@ -948,7 +1106,6 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
     if (!selected || folder === "sent") return;
     const id = selected.id,
       key = viewKey;
-    setError("");
     try {
       const result = await api.gmailSetUnread(id, !selectedUnread);
       if (mounted.current && accountRef.current === key)
@@ -957,8 +1114,8 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
             ? { ...previous, mail: { ...previous.mail, unread: result.unread } }
             : previous,
         );
-    } catch (e) {
-      if (mounted.current && accountRef.current === key) setError(friendly(e));
+    } catch {
+      // Keep UI clean without top error banner.
     }
   }
   async function deleteSelected(ids = selected ? [selected.id] : []) {
@@ -966,7 +1123,6 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
     if (!ids.length || status.provider === "codex") return;
     const isSent = folder === "sent",
       gone = new Set(ids);
-    setError("");
     setDeleting(true);
     try {
       await api.gmailDeleteMany(ids);
@@ -978,8 +1134,8 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
           ? { key, rows: previous.rows.filter((row) => !gone.has(row.id)) }
           : previous);
       setSelectedIds((previous) => previous.filter((id) => !gone.has(id)));
-    } catch (e) {
-      setError(friendly(e));
+    } catch {
+      // Keep UI clean without top error banner.
     } finally {
       setDeleting(false);
     }
@@ -997,13 +1153,12 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
       return;
     const key = viewKey;
     setBulkBusy(true);
-    setError("");
     try {
       // One batched label write instead of a provider round trip per mail.
       await api.gmailSetUnreadMany(targets, false);
       if (mounted.current && accountRef.current === key) setSelectedIds([]);
-    } catch (e) {
-      if (mounted.current && accountRef.current === key) setError(friendly(e));
+    } catch {
+      // Keep UI clean without top error banner.
     } finally {
       if (mounted.current) setBulkBusy(false);
     }
@@ -1024,7 +1179,6 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
   async function translateSelected() {
     if (!selected || translationBusy) return;
     setTranslationBusy(true);
-    setError("");
     try {
       const full = bodyCache.current.get(selected.id) || selected;
       const result = await api.translateReply(
@@ -1042,8 +1196,8 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
         },
       }));
       setShowOriginal(false);
-    } catch (e) {
-      setError(friendly(e));
+    } catch {
+      // Keep UI clean without top error banner.
     } finally {
       setTranslationBusy(false);
     }
@@ -1053,7 +1207,6 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
     const key = viewKey,
       serial = request.current;
     setReplyBusy(true);
-    setError("");
     try {
       const draft = await api.mailDraftAction({
         type,
@@ -1066,24 +1219,35 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
         request.current === serial
       )
         setComposer({ account: draft.account, draft });
-    } catch (e) {
-      if (mounted.current && accountRef.current === key) setError(friendly(e));
+    } catch {
+      // Keep UI clean without top error banner.
     } finally {
       if (mounted.current) setReplyBusy(false);
     }
   }
-  const problem =
-    error || statusError || (folder === "inbox" ? snapshot.error : "");
   const showingTranslation = !!selected && !!translation && !showOriginal;
+  const mailboxAccounts = status.mailboxAccounts ?? [];
+  const providerNames = {
+    qq: "QQ", zoho: "Zoho", fastmail: "Fastmail", google: "Google", codex: "Codex Gmail",
+  };
+  const mailboxSwitcher = mailboxAccounts.length > 0 ? (
+    <div className="mail-search-account" title={`角标统计该邮箱最近 ${recentMailboxLimit} 封收件中的未读邮件`}>
+      <Select
+        ariaLabel="切换已保存邮箱"
+        value={mailboxVisible ? mailboxAccounts.find((account) => account.active)?.id ?? "" : ""}
+        disabled={switchingMailbox}
+        menuMinWidth={288}
+        options={mailboxAccounts.map((account) => ({
+          value: account.id,
+          label: `${providerNames[account.provider]} · ${account.email}`,
+          unreadCount: snapshot.unreadByAccount?.[account.id],
+        }))}
+        onChange={(accountId) => void switchMailbox(accountId)}
+      />
+    </div>
+  ) : undefined;
   return (
     <div className="gmail-page">
-      {switchingMailbox && (
-        <div className="gmail-switching-overlay" role="status" aria-live="polite">
-          <Loader2 size={24} className="spin" aria-hidden="true" />
-          <strong>正在切换邮箱</strong>
-          <span>正在连接并加载邮件…</span>
-        </div>
-      )}
       <header className="gmail-header">
         <div className="gmail-heading">
           <div
@@ -1109,7 +1273,7 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
             </button>
           </div>
         </div>
-        {status.connected && (
+        {mailboxVisible && status.email && (
           <div className="gmail-header-actions">
             <button
               className="button primary"
@@ -1162,7 +1326,9 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
                 <RefreshCw
                   size={16}
                   className={
-                    (folder === "sent" ? sentLoading : snapshot.syncing)
+                    (folder === "sent"
+                      ? sentLoading
+                      : snapshot.syncing || switchingMailbox || status.flow === "authorizing")
                       ? "spin"
                       : ""
                   }
@@ -1172,65 +1338,19 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
           </div>
         )}
       </header>
+      {!mailboxVisible && mailboxSwitcher && (
+        <div className="gmail-disconnected-accounts">{mailboxSwitcher}</div>
+      )}
       {mailboxVisible ? null : (
         <div className="gmail-disconnected">
           <GmailConnect />
-        </div>
-      )}
-      {folder === "inbox" && snapshot.newCount > 0 && mailboxVisible && (
-        <div className="gmail-new-mail" role="status" aria-live="polite">
-          <Bell size={15} />
-          <span>
-            <strong>{snapshot.newCount}</strong> 封新邮件
-          </span>
-          <button
-            className="icon-button"
-            aria-label="关闭新邮件提示"
-            onClick={() => {
-              void api.dismissNewMail().catch((e) => setError(friendly(e)));
-            }}
-          >
-            <X size={14} />
-          </button>
-        </div>
-      )}
-      {problem && (
-        <div className="gmail-sync-error" role="alert">
-          {problem}
         </div>
       )}
       {mailboxVisible && (
         <MailSearchPanel
           key={viewKey}
           folder={folder}
-          mailboxSwitcher={
-            (status.mailboxAccounts?.length ?? 0) > 1 ? (
-              <div className="mail-search-account">
-                <Select
-                  ariaLabel="切换已登录邮箱"
-                  value={
-                    status.mailboxAccounts?.find((account) => account.active)
-                      ?.id ?? ""
-                  }
-                  disabled={switchingMailbox}
-                  menuMinWidth={260}
-                  options={(status.mailboxAccounts ?? []).map((account) => ({
-                    value: account.id,
-                    label: `${
-                      account.provider === "google"
-                        ? "Google"
-                        : account.provider === "zoho"
-                          ? "Zoho"
-                          : account.provider === "fastmail"
-                            ? "Fastmail"
-                            : "QQ"
-                    } · ${account.email}`,
-                  }))}
-                  onChange={(accountId) => void switchMailbox(accountId)}
-                />
-              </div>
-            ) : undefined
-          }
+          mailboxSwitcher={mailboxSwitcher}
           onResults={(messages) => {
             setSearchMessages(messages);
             setSelectedIds([]);
@@ -1266,6 +1386,7 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
                     item.id === "unread" && unreadCount > 0 ? "has-unread" : ""
                   }
                   role="tab"
+                  title={item.id === "unread" ? "当前列表中的未读邮件" : undefined}
                   aria-selected={filter === item.id}
                   onClick={() => setFilter(item.id)}
                 >
@@ -1397,7 +1518,9 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
                           : filter === "read"
                             ? "暂无已读邮件"
                             : "发件箱暂无邮件"
-                      : snapshot.syncing && !snapshot.lastSyncedAt
+                      : switchingMailbox ||
+                          status.flow === "authorizing" ||
+                          (snapshot.syncing && !snapshot.lastSyncedAt)
                         ? "正在读取收件箱…"
                         : filter === "unread"
                           ? "暂无未读邮件"
@@ -1508,6 +1631,12 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
                       >
                         转发正文
                       </button>
+                      {folder === "inbox" && status.email && customers.length > 0 && (
+                        <button type="button" className="text-button" onClick={() => {
+                          setLinkQuery("");
+                          setLinkMail({ account: status.email!, messageId: selected.id });
+                        }}>{linkedMailId === selected.id ? "已关联 · 更改客户" : "关联客户"}</button>
+                      )}
                       <button
                         className="text-button gmail-mark-button"
                         disabled={
@@ -1601,6 +1730,31 @@ export function GmailInbox({ snapshot }: { snapshot: MailboxSnapshot }) {
           close={() => setComposer(null)}
         />
         </Suspense>
+      )}
+      {linkMail && (
+        <Dialog title="关联客户" close={() => { if (!linking) setLinkMail(undefined); }}>
+          <form onSubmit={async event => {
+            event.preventDefault();
+            const customerId = String(new FormData(event.currentTarget).get("customerId") || "");
+            if (!customerId || linking) return;
+            setLinking(true);
+            try {
+              await api.linkCustomerMail({ ...linkMail, customerId });
+              setLinkedMailId(linkMail.messageId);
+              setLinkMail(undefined);
+            } catch { setLinkMail(undefined); }
+            finally { setLinking(false); }
+          }}>
+            <label>搜索客户<input value={linkQuery} onChange={event => setLinkQuery(event.target.value)} /></label>
+            <label>客户<select name="customerId" required key={linkQuery} defaultValue="">
+              <option value="" disabled>请选择</option>
+              {customers.filter(customer => `${customer.name} ${customer.email}`.toLowerCase().includes(linkQuery.trim().toLowerCase())).map(customer => (
+                <option key={customer.id} value={customer.id}>{customer.name || customer.email}{customer.name && customer.email ? ` · ${customer.email}` : ""}</option>
+              ))}
+            </select></label>
+            <div className="dialog-footer"><button className="button primary" disabled={linking}>确认关联</button></div>
+          </form>
+        </Dialog>
       )}
       {confirmDelete && (
         <Dialog

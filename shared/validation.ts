@@ -155,6 +155,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     smtpPassword: z.string().max(10000).optional(),
   }),
   z.object({ type: z.literal("pause"), paused: z.boolean() }),
+  z.object({ type: z.literal("resume-mail-sender"), id: z.string().min(1).max(512) }),
   z.object({ type: z.literal("demo") }),
   z.object({ type: z.literal("clearDemo") }),
 ]);
@@ -194,6 +195,7 @@ export const gmailReadStateBatchSchema = z
   })
   .strict();
 export const mailDraftActionSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("follow-up"), customerId: z.string().min(1).max(100), sendRecordId: z.string().min(1).max(500) }).strict(),
   z
     .object({
       type: z.literal("resolve"),
@@ -224,9 +226,17 @@ export const mailDraftActionSchema = z.discriminatedUnion("type", [
     .strict(),
   z
     .object({
-      type: z.enum(["reply", "forward"]),
+      type: z.literal("forward"),
       account: z.string().email(),
       messageId: gmailMessageIdSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("reply"),
+      account: z.string().email(),
+      messageId: gmailMessageIdSchema,
+      customerId: z.string().min(1).max(100).optional(),
     })
     .strict(),
   z
@@ -258,6 +268,11 @@ export const mailDraftActionSchema = z.discriminatedUnion("type", [
     })
     .strict(),
 ]);
+export const customerReplyRequestSchema = z.object({
+  customerId: z.string().min(1).max(100),
+  account: z.string().email(),
+  messageId: gmailMessageIdSchema,
+}).strict();
 export const idsSchema = ids;
 export const translationRequestSchema = z.object({
   customerId: z.string().min(1).max(100),

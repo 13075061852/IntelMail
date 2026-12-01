@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { WebsiteInquiries } from "../electron/website-inquiries";
 import { websiteInquiriesRequest, websitePendingCount } from "../shared/website-inquiries";
 import { validateWebsiteNewsTranslation, websiteNewsSave, websiteNewsTargetLanguages, websiteNewsText, websiteNewsTranslationChanges, withWebsiteNewsText, type WebsiteNewsArticle, type WebsiteNewsProgressStep, type WebsiteNewsWrite } from "../shared/website-news";
-import { contentLanguageOptions, contentLanguageName } from "../shared/content-languages";
+import { contentLanguageName } from "../shared/content-languages";
 import { placeNewsImages, planNewsShots } from "../shared/website-news-layout";
 import { Composer } from "../electron/agent";
 import { demoState } from "../shared/domain";
@@ -88,26 +88,26 @@ test("website contact translates via the persisted website cache and retains the
   assert.equal(websitePendingCount(replied.list), 8);
 });
 
-test("news illustrations target distinct sections of the Chinese master draft", () => {
+test("news illustrations target distinct sections of the English master draft", () => {
   const draft = {
-    slug: "camping-table", titleZh: "露营桌", excerptZh: "选购要点",
-    markdownZh: "开头\n\n## 结构设计\n\n框架。\n\n## 使用场景\n\n营地。\n\n## 选购检查\n\n试装。",
+    slug: "camping-table", titleEn: "Camping Table", excerptEn: "Buying tips",
+    markdownEn: "Introduction\n\n## Frame design\n\nFrame.\n\n## Usage scenarios\n\nCampsite.\n\n## Buying checks\n\nTest the setup.",
   };
   const [cover, usage, detail, comparison] = planNewsShots(draft, 4);
   assert.deepEqual([cover.role, usage.role, detail.role, comparison.role], ["cover", "usage", "detail", "comparison"]);
-  assert.deepEqual([usage.section, detail.section, comparison.section], ["使用场景", "结构设计", "选购检查"]);
-  assert.equal(usage.context, "营地。");
+  assert.deepEqual([usage.section, detail.section, comparison.section], ["Usage scenarios", "Frame design", "Buying checks"]);
+  assert.equal(usage.context, "Campsite.");
   const images = [{ shot: usage, url: "/media/cms/use.webp" }, { shot: detail, url: "/media/cms/frame.webp" }];
-  assert.match(placeNewsImages(draft.markdownZh, images), /框架。\n\n!\[结构细节示意\].*frame\.webp\)\n\n## 使用场景\n\n营地。\n\n!\[使用场景示意\].*use\.webp\)\n\n## 选购检查/);
+  assert.match(placeNewsImages(draft.markdownEn, images), /Frame.\n\n!\[Construction detail\].*frame\.webp\)\n\n## Usage scenarios\n\nCampsite.\n\n!\[Product in use\].*use\.webp\)\n\n## Buying checks/);
 });
 
-test("AI news uses the configured model and returns only complete Chinese draft fields", async () => {
+test("AI news uses the configured model and returns only complete English draft fields", async () => {
   const snapshot = { ...demoState(), demo: false };
   const article = {
-    slug: "camping-table-guide", titleZh: "露营桌指南",
-    excerptZh: "选择露营桌", markdownZh: "## 选购要点\n注意桌面尺寸。",
+    slug: "camping-table-guide", titleEn: "Camping Table Guide",
+    excerptEn: "Choosing a Camping Table", markdownEn: "## Buying tips\nCheck tabletop dimensions.",
   };
-  let response: unknown = { ...article, status: "published", titleEn: "Unused alternate" };
+  let response: unknown = { ...article, status: "published", titleZh: "Unused alternate" };
   let calls = 0;
   let selectionCalls = 0;
   let revision: WebsiteNewsWrite["revision"];
@@ -115,7 +115,7 @@ test("AI news uses the configured model and returns only complete Chinese draft 
   const product = { name: "Folding camping table", category: "Camping furniture", details: "Roll-top tabletop" };
   const reference: WebsiteNewsArticle = {
     ...article, id: 7, status: "published", publishedAt: "2026-11-18", coverUrl: "",
-    titleEn: "Camping table guide", excerptEn: "How to choose a camping table", markdownEn: "## Selection tips\nCheck tabletop dimensions.",
+    titleZh: "", excerptZh: "", markdownZh: "",
   };
   const auth = {
     withRuntime: async (settings: unknown, run: (runtime: unknown) => Promise<unknown>) => {
@@ -149,8 +149,8 @@ test("AI news uses the configured model and returns only complete Chinese draft 
   const write = (id?: number) => composer.writeWebsiteNews("介绍如何选择露营桌", product, [reference], id);
   const result = { ...article, referenceId: reference.id };
   assert.deepEqual(await write(), result);
-  response = { ...article, markdownZh: "" };
-  await assert.rejects(write(reference.id), /完整的中文新闻/);
+  response = { ...article, markdownEn: "" };
+  await assert.rejects(write(reference.id), /完整的英文新闻/);
   response = article;
   assert.deepEqual(await write(reference.id), result);
   await assert.rejects(write(123), /指定的参考新闻/);
@@ -164,7 +164,7 @@ test("AI news uses the configured model and returns only complete Chinese draft 
   }), result);
   assert.notEqual(snapshot.settings.provider, expectedModel.provider);
   assert.deepEqual(revision, edit);
-  assert.deepEqual(progress, [{ stage: "writing", referenceTitle: reference.titleZh, revising: true }]);
+  assert.deepEqual(progress, [{ stage: "writing", referenceTitle: reference.titleEn, revising: true }]);
   expectedModel = { provider: "openai-codex", model: "gpt-5.6-luna" };
   assert.deepEqual(await composer.writeWebsiteNews("介绍如何选择露营桌", product, [reference], undefined, {
     modelSelection: expectedModel,
@@ -232,7 +232,7 @@ test("product translation uses one model call for seven complete translations", 
 
 test("editor news translation starts every language in parallel and reports validated completions", { timeout: 5000 }, async () => {
   const snapshot = { ...demoState(), demo: false };
-  const source = { title: "露营", excerpt: "摘要", markdown: [
+  const source = { title: "Camping", excerpt: "Guide", markdown: [
     '正文 } \\ " {',
     "![图片](/media/cms/1.webp#crop=1,2,3,4) [详情](/products/tent)",
     "![大图][photo] [重复链接](/products/tent)",
@@ -243,7 +243,7 @@ test("editor news translation starts every language in parallel and reports vali
   let calls = 0;
   let active = 0;
   let peak = 0;
-  let releaseEnglish: (() => void) | undefined;
+  let releaseFrench: (() => void) | undefined;
   const completed: string[] = [];
   const auth = {
     withRuntime: async (_settings: unknown, run: (runtime: unknown) => Promise<unknown>, mode: string) => {
@@ -260,7 +260,7 @@ test("editor news translation starts every language in parallel and reports vali
           const code = codes.find((value) => contentLanguageName(value) === payload.targetLanguage);
           assert.ok(code);
           peak = Math.max(peak, ++active);
-          if (code === "en" && calls === 1) await new Promise<void>((resolve) => { releaseEnglish = resolve; });
+          if (code === "fr" && calls === 1) await new Promise<void>((resolve) => { releaseFrench = resolve; });
           else await new Promise<void>((resolve) => setImmediate(resolve));
           active--;
           const response = {
@@ -275,18 +275,18 @@ test("editor news translation starts every language in parallel and reports vali
   const composer = new Composer({ snapshot: () => snapshot } as unknown as Store, "", auth);
   const ready = (language: string) => {
     completed.push(language);
-    releaseEnglish?.();
+    releaseFrench?.();
   };
   assert.deepEqual(await composer.translateWebsiteNewsBatch({ source }, ready), translations);
-  assert.equal(completed[0], "fr");
+  assert.equal(completed[0], "es");
   assert.deepEqual([...completed].sort(), [...codes].sort());
   assert.equal(peak, codes.length);
-  assert.equal(calls, 7);
+  assert.equal(calls, 6);
   translations.fr.markdown = "无配图";
   completed.length = 0;
   await assert.rejects(composer.translateWebsiteNewsBatch({ source }, ready), /法语.*配图/);
   assert.deepEqual([...completed].sort(), codes.filter((code) => code !== "fr").sort());
-  assert.equal(calls, 14);
+  assert.equal(calls, 12);
 });
 
 test("news and mail translations send the selected language while inbox translation defaults to Chinese", async () => {
@@ -306,7 +306,7 @@ test("news and mail translations send the selected language while inbox translat
   } as unknown as ModelAuthService;
   const composer = new Composer({ snapshot: () => snapshot, get: () => snapshot } as unknown as Store, "", auth);
   const source = { title: "Example", excerpt: "", markdown: "## Example\n\n![Photo](/media/cms/a.jpg)" };
-  for (const { value } of contentLanguageOptions) {
+  for (const value of websiteNewsTargetLanguages) {
     assert.deepEqual(await composer.translateWebsiteNews({ source, targetLanguage: value }), { ...source, title: "译文" });
   }
   await composer.translateReply("Subject", "Body", "ko");
@@ -316,7 +316,7 @@ test("news and mail translations send the selected language while inbox translat
     modelSelection: snapshot.settings, targetLanguage: "fr", draft: { subject: "", body: "" }, history: [], instruction: "回复客户",
   });
   assert.equal(reply.zhBody, "中文正文");
-  assert.deepEqual(languages, [...contentLanguageOptions.map(({ value }) => contentLanguageName(value)), "한국어", "简体中文", "Français"]);
+  assert.deepEqual(languages, [...websiteNewsTargetLanguages.map(contentLanguageName), "한국어", "简体中文", "Français"]);
 });
 
 test("chat suggestions use conversation and draft with the configured model, and reject invalid replies", async () => {
@@ -403,15 +403,16 @@ test("news drafts, publishing and deletion reuse the website session without ove
   assert.deepEqual(await service.run({ type: "news" }), { connected: true, articles: [] });
 });
 
-test("news keeps Chinese as the source, supports legacy drafts and sends only changed locales", () => {
+test("news requires an English master, retains legacy Chinese and sends only changed locales", () => {
   const chinese = { title: "露营桌", excerpt: "选购指南", markdown: "## 选购\n\n![样品](/media/cms/table.webp)\n\n[详情](/products/table)" };
   const draft = websiteNewsSave.parse({
     slug: "table", publishedAt: "2026-11-19", status: "draft", coverUrl: "",
     titleZh: chinese.title, excerptZh: chinese.excerpt, markdownZh: chinese.markdown,
-    titleEn: "", excerptEn: "", markdownEn: "",
+    titleEn: "Camping Table", excerptEn: "Buying guide", markdownEn: "## Buying checks",
   });
-  assert.ok(!websiteNewsSave.safeParse({ ...draft, status: "published" }).success);
-  assert.deepEqual(websiteNewsTargetLanguages, ["en", "fr", "es", "de", "pt", "ja", "ko"]);
+  assert.ok(websiteNewsSave.safeParse({ ...draft, status: "published", titleZh: "", excerptZh: "", markdownZh: "" }).success);
+  assert.ok(!websiteNewsSave.safeParse({ ...draft, titleEn: "" }).success);
+  assert.deepEqual(websiteNewsTargetLanguages, ["fr", "es", "de", "pt", "ja", "ko"]);
   assert.deepEqual(websiteNewsText(draft, "zh"), chinese);
   const french = { title: "Table de camping", excerpt: "Guide", markdown: "## Choisir\n\n![Exemple](/media/cms/table.webp)\n\n[Détails](/products/table)" };
   assert.equal(validateWebsiteNewsTranslation(chinese, french), french);

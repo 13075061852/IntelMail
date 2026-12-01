@@ -14,12 +14,14 @@ import {
 import type { CodexGmailService } from "../electron/codex-gmail";
 import type { Store } from "../electron/store";
 import { Mailer } from "../electron/mailer";
+import { classifySendFailure } from "../electron/send-failure";
 
 function queueFixture(failure = false) {
   const state = emptyState();
   state.demo = false;
   state.queuePaused = false;
   state.settings.mailTransport = "codex-gmail";
+  state.settings.intervalSeconds = 0;
   state.customers = [
     {
       id: "customer1",
@@ -85,14 +87,141 @@ test("Codex queue uses connected identity, not SMTP credentials, and requires ap
   assert.equal(unapproved.sent.length, 0);
   assert.equal(unapproved.state.customers[0].status, "review");
 });
-test("Codex uncertain send pauses the queue and is never automatically resubmitted", async () => {
+test("an uncertain send is never automatically resubmitted and another mail can send", async () => {
   const f = queueFixture(true),
     mailer = new Mailer(f.store, async () => "DIRECT", f.gmail);
+  f.state.customers.push({
+    ...structuredClone(f.state.customers[0]), id: "customer2", email: "next@example.com",
+  });
+  const send = f.gmail.send;
+  f.gmail.send = async (mail) => {
+    if (mail.to === "next@example.com") {
+      f.sent.push(mail);
+      return { id: "next-id" };
+    }
+    return send(mail);
+  };
   await mailer.tick();
   assert.equal(f.state.customers[0].status, "uncertain");
-  assert.equal(f.state.queuePaused, true);
+  assert.match(f.state.customers[0].error!, /upstream unavailable/);
+  assert.equal(f.state.queuePaused, false);
+  await mailer.tick();
+  await mailer.tick();
+  assert.equal(f.state.customers[1].status, "sent");
+  assert.deepEqual(f.sent.map((mail) => mail.to), ["recipient@example.com", "next@example.com"]);
+});
+
+test("recipient failures skip one mail, while authentication failures pause only their account", async () => {
+  const f = queueFixture();
+  const a = { id: "smtp:a", email: "a@example.com", transport: "smtp" as const, label: "A", active: true };
+  const b = { ...a, id: "smtp:b", email: "b@example.com", label: "B", active: false };
+  const template = f.state.customers[0];
+  f.state.customers = [a, a, a, b].map((sender, index) => ({
+    ...structuredClone(template), id: `c${index}`, email: `recipient${index}@example.com`,
+    senderAccount: sender.email, senderAccountId: sender.id,
+  }));
+  const mailer = new Mailer(f.store, async () => "DIRECT");
+  mailer.senderAccounts = () => [a, b];
+  Object.assign(mailer, {
+    transportFor: async (sender: typeof a) => ({
+      from: sender.email,
+      transport: {
+        close() {},
+        async sendMail(mail: GmailMail) {
+          f.sent.push(mail);
+          if (mail.to === "recipient0@example.com")
+            throw Object.assign(new Error("550 mailbox unavailable"), { code: "EENVELOPE", command: "RCPT TO", responseCode: 550 });
+          if (mail.to === "recipient1@example.com" && f.sent.length === 2)
+            throw Object.assign(new Error("535 bad credentials"), { code: "EAUTH", command: "AUTH LOGIN", responseCode: 535 });
+          return { messageId: "accepted" };
+        },
+      },
+    }),
+  });
+  await mailer.tick();
+  assert.equal(f.state.customers[0].status, "failed");
+  assert.match(f.state.customers[0].error!, /550 mailbox unavailable/);
+  assert.deepEqual(Object.keys(f.state.pausedMailSenders ?? {}), []);
+  await mailer.tick();
+  assert.equal(f.state.queuePaused, false);
+  assert.match(f.state.pausedMailSenders?.[a.id]?.reason ?? "", /535 bad credentials/);
+  assert.equal(mailer.status().readyQueued, 1);
+  await mailer.tick();
+  assert.deepEqual(f.state.customers.map((row) => row.status), ["failed", "queued", "queued", "sent"]);
+  assert.equal(mailer.status().readyQueued, 0);
+  Object.assign(f.state, applyCommand(f.state, { type: "resume-mail-sender", id: a.id }));
+  await mailer.tick();
+  await mailer.tick();
+  assert.deepEqual(f.sent.map((mail) => mail.to), [
+    "recipient0@example.com", "recipient1@example.com", "recipient3@example.com",
+    "recipient1@example.com", "recipient2@example.com",
+  ]);
+});
+
+test("SMTP socket errors can pause a sender without making an ambiguous delivery retryable", () => {
+  const dropped = Object.assign(new Error("Connection closed unexpectedly"), { code: "ECONNECTION", command: "CONN" });
+  assert.equal(classifySendFailure(dropped, true, true).uncertain, true);
+  assert.equal(classifySendFailure(dropped, true, true).account, true);
+  const timeout = Object.assign(new Error("Connection timeout"), { code: "ETIMEDOUT", timeoutType: "CONNECT_TIMEOUT" });
+  assert.equal(classifySendFailure(timeout, true, true).uncertain, false);
+  assert.equal(classifySendFailure(timeout, true, true).account, true);
+  assert.equal(classifySendFailure(timeout, true, true).temporary, true);
+  assert.equal(classifySendFailure(new GmailFailure("request timeout", 408), true, false).uncertain, true);
+});
+
+test("a scheduled queue starts at its configured time and honors a persisted manual pause", async (t) => {
+  const morning = new Date(2026, 10, 24, 8);
+  t.mock.timers.enable({ apis: ["Date"], now: morning });
+  const f = queueFixture();
+  f.state.settings.sendScheduleEnabled = true;
+  f.state.settings.sendScheduleTime = "09:00";
+  f.state.queuePaused = true;
+  const mailer = new Mailer(f.store, async () => "DIRECT", f.gmail);
+  await mailer.tick();
+  assert.equal(f.sent.length, 0);
+  assert.equal(mailer.status().nextAt, new Date(2026, 10, 24, 9).getTime());
+  Object.assign(f.state, applyCommand(f.state, { type: "pause", paused: true }));
+  t.mock.timers.setTime(new Date(2026, 10, 24, 9).getTime());
+  await new Mailer(f.store, async () => "DIRECT", f.gmail).tick();
+  assert.equal(f.sent.length, 0);
+  Object.assign(f.state, applyCommand(f.state, { type: "pause", paused: false }));
+  f.state.queuePaused = true; // An internal safety flag must not override the enabled schedule.
   await mailer.tick();
   assert.equal(f.sent.length, 1);
+});
+
+test("a confirmed temporary rejection is retried after fresh mail, with persisted backoff", async (t) => {
+  const start = new Date(2026, 10, 24, 10).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const f = queueFixture();
+  f.state.customers.push({
+    ...structuredClone(f.state.customers[0]), id: "fresh", email: "fresh@example.com",
+  });
+  let attempts = 0;
+  f.gmail.send = async (mail) => {
+    f.sent.push(mail);
+    if (mail.to === "recipient@example.com" && ++attempts < 3)
+      throw new GmailFailure("temporarily rate limited", 429);
+    return { id: "accepted" };
+  };
+  const openQueue = () => new Mailer(f.store, async () => "DIRECT", f.gmail);
+  await openQueue().tick();
+  assert.equal(f.state.customers[0].sendRetry?.nextAt, start + 30_000);
+  await openQueue().tick();
+  assert.equal(f.sent.length, 1, "account cooldown prevents another submission immediately");
+  t.mock.timers.setTime(start + 30_000);
+  await openQueue().tick();
+  assert.equal(f.sent[1].to, "fresh@example.com");
+  await openQueue().tick();
+  assert.equal(f.state.customers[0].sendRetry?.nextAt, start + 90_000);
+  t.mock.timers.setTime(start + 89_999);
+  await openQueue().tick();
+  assert.equal(attempts, 2);
+  t.mock.timers.setTime(start + 90_000);
+  await openQueue().tick();
+  assert.equal(attempts, 3);
+  assert.equal(f.state.customers[0].status, "sent");
+  assert.equal(f.state.customers[0].sendRetry, undefined);
 });
 test("queue rechecks approval after asynchronous route resolution", async () => {
   const f = queueFixture();

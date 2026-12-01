@@ -5,6 +5,8 @@ import type { Store } from "./store.js";
 import { GmailFailure } from "./mail-types.js";
 import { resolveMailRoute, type SystemProxyResolver } from "./mail-network.js";
 import type { InboxMessage, GmailStatus } from "../shared/gmail.js";
+import type { MailAccount } from "../shared/domain.js";
+import { mailAccount } from "../shared/mail-accounts.js";
 import {
   cleanHtmlMailText,
   cleanPlainMailText,
@@ -18,8 +20,17 @@ const QQ_SMTP_HOST = "smtp.qq.com";
 const QQ_SMTP_PORT = 465;
 const ZOHO_HOST = "imap.zoho.com";
 const ZOHO_ACCOUNT = "zoho-mail:account";
+const idleRetryDelay = 30_000;
+const commandKeepAliveMs = 90_000;
+const imapClientErrors = new WeakMap<ImapFlow, Error>();
 type QQFolder = "inbox" | "sent";
 const idPattern = /^(?:qq|zoho|fastmail)-(?:([a-z]+)-)?(\d{1,20})$/;
+
+export type WarmImapClient = {
+  client: ImapFlow;
+  imapDirect: boolean;
+  sentFolder?: string;
+};
 
 type QQStore = Pick<
   Store,
@@ -57,7 +68,7 @@ function dateValue(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 function flagsUnread(flags?: Set<string>) {
-  return !flags || ![...flags].some((flag) => flag.toLowerCase() === "\\seen");
+  return !!flags && ![...flags].some((flag) => flag.toLowerCase() === "\\seen");
 }
 function preview(value: string) {
   return cleanPlainMailText(value).slice(0, 500);
@@ -70,7 +81,11 @@ export class QQMailService {
   private generation = 0;
   private imapDirect = false;
   private idleClient?: ImapFlow;
+  private idleStarting?: Promise<void>;
+  private idleRetryAt = 0;
+  private watchInbox = true;
   private commandClient?: ImapFlow;
+  private commandBusy = false;
   private commandTimer?: ReturnType<typeof setTimeout>;
   private sentFolder?: string;
   private commands: Promise<unknown> = Promise.resolve();
@@ -82,13 +97,15 @@ export class QQMailService {
     private mailChanged?: () => void,
     factory: QQFactory = (options) => new ImapFlow(options),
     private proxyResolver: SystemProxyResolver = directProxyResolver,
+    private savedAccount?: MailAccount,
   ) {
     this.factory = factory;
   }
 
   // The same IMAP implementation serves QQ, Fastmail and Zoho Mail.
   private settings() {
-    return this.store.settings?.() ?? this.store.get().settings;
+    const settings = this.store.settings?.() ?? this.store.get().settings;
+    return this.savedAccount ? { ...settings, ...this.savedAccount } : settings;
   }
 
   private get fastmail() {
@@ -126,7 +143,7 @@ export class QQMailService {
     let email = settings.smtpUser || undefined;
     try {
       const saved = this.store.secret(this.accountSecret);
-      if (saved) email = JSON.parse(saved).email || email;
+      if (!email && saved) email = JSON.parse(saved).email || undefined;
     } catch {}
     return {
       provider: this.provider,
@@ -147,7 +164,12 @@ export class QQMailService {
   private credentials() {
     const settings = this.settings();
     const email = settings.smtpUser.trim();
-    const password = this.store.secret("smtp");
+    const password = this.savedAccount
+      ? this.store.secret(`mail-account:${this.savedAccount.id}`) ||
+        (mailAccount(this.store.settings?.() ?? this.store.get().settings).id === this.savedAccount.id
+          ? this.store.secret("smtp")
+          : undefined)
+      : this.store.secret("smtp");
     if (!email || !password)
       throw new GmailFailure(
         `请先在设置中填写${this.providerName}和应用专用密码`,
@@ -163,7 +185,7 @@ export class QQMailService {
           { smtpHost: this.imapHost, smtpPort: QQ_PORT },
           this.proxyResolver,
         );
-    return this.factory({
+    const client = this.factory({
       host: this.imapHost,
       port: QQ_PORT,
       secure: true,
@@ -176,6 +198,10 @@ export class QQMailService {
       proxy: route?.proxyUrl,
       logger: false,
     });
+    // ImapFlow emits socket failures after connect() has resolved, then closes
+    // the connection and rejects pending commands. Keep the original cause.
+    client.on("error", (error) => imapClientErrors.set(client, error));
+    return client;
   }
 
   private async sentPath(client: ImapFlow) {
@@ -196,18 +222,54 @@ export class QQMailService {
     this.sentFolder = undefined;
   }
 
+  /** Detach a warm, idle command socket so switching accounts avoids a fresh TCP/TLS/LOGIN handshake. */
+  takeCommandClient(): WarmImapClient | undefined {
+    if (this.commandBusy) return undefined;
+    const client = this.commandClient;
+    if (!client?.usable || imapClientErrors.has(client)) return undefined;
+    clearTimeout(this.commandTimer);
+    this.commandTimer = undefined;
+    this.commandClient = undefined;
+    const sentFolder = this.sentFolder;
+    this.sentFolder = undefined;
+    return { client, imapDirect: this.imapDirect, sentFolder };
+  }
+
+  /** Adopt a previously detached warm command socket when idle. */
+  adoptCommandClient(warm?: WarmImapClient) {
+    if (!warm || !warm.client.usable || imapClientErrors.has(warm.client)) return;
+    if (this.commandBusy || (this.commandClient?.usable && !imapClientErrors.has(this.commandClient))) {
+      warm.client.close();
+      return;
+    }
+    this.closeCommandClient();
+    this.commandClient = warm.client;
+    this.imapDirect = warm.imapDirect;
+    this.sentFolder = warm.sentFolder;
+    this.commandTimer = setTimeout(() => this.closeCommandClient(), commandKeepAliveMs).unref();
+  }
+
+  /** Stop background IDLE watching without tearing down the warm command socket. */
+  pauseIdle() {
+    this.watchInbox = false;
+    this.stopIdle();
+  }
+
   private withMailbox<T>(folder: QQFolder, work: (client: ImapFlow) => Promise<T>) {
     const generation = this.generation;
     const request = this.commands.then(async () => {
       if (generation !== this.generation)
         throw new GmailFailure("邮箱已切换，请重新打开邮件");
       clearTimeout(this.commandTimer);
+      this.commandBusy = true;
       let started = false;
+      let command: ImapFlow | undefined;
       const useMailbox = async (direct = this.imapDirect) => {
         let client = this.commandClient;
-        if (!client?.usable) {
+        command = client;
+        if (!client?.usable || imapClientErrors.has(client)) {
           this.closeCommandClient();
-          client = await this.client(30_000, direct);
+          command = client = await this.client(30_000, direct);
           if (generation !== this.generation) {
             client.close();
             throw new GmailFailure("邮箱已切换，请重新打开邮件");
@@ -233,7 +295,8 @@ export class QQMailService {
       };
       try {
         return await useMailbox();
-      } catch (error) {
+      } catch (caught) {
+        const error = (command && imapClientErrors.get(command)) ?? caught;
         this.closeCommandClient();
         const detail = String(error);
         const retryDirect = !started && !this.imapDirect && generation === this.generation &&
@@ -241,9 +304,11 @@ export class QQMailService {
           /TLS|SSL|ECONNRESET|ESOCKET|ECONNECTION|CONN/i.test(detail) &&
           !/AUTH|LOGIN|AUTHENTICATION/i.test(detail);
         if (retryDirect) {
+          command = undefined;
           try {
             return await useMailbox(true);
-          } catch (retryError) {
+          } catch (caughtAgain) {
+            const retryError = (command && imapClientErrors.get(command)) ?? caughtAgain;
             this.closeCommandClient();
             if (retryError instanceof GmailFailure) throw retryError;
             return this.handleMailboxFailure(retryError);
@@ -252,8 +317,9 @@ export class QQMailService {
         if (error instanceof GmailFailure) throw error;
         return this.handleMailboxFailure(error);
       } finally {
+        this.commandBusy = false;
         if (this.commandClient)
-          this.commandTimer = setTimeout(() => this.closeCommandClient(), 25_000).unref();
+          this.commandTimer = setTimeout(() => this.closeCommandClient(), commandKeepAliveMs).unref();
       }
     });
     this.commands = request.catch(() => {});
@@ -275,17 +341,28 @@ export class QQMailService {
         /(?:enable|disabled|not enabled|not allowed|not permitted).*IMAP|IMAP.*(?:disabled|not enabled|not allowed|not permitted)/i.test(
           detail,
         )
-      )
-        throw new GmailFailure(
-          "Zoho 账号未启用 IMAP 或被管理员禁用，请在 Zoho Mail 的设置 → 邮箱账户 → IMAP 中开启；若无法开启，请联系管理员",
-        );
+      ) {
+        const message =
+          "Zoho 账号未启用 IMAP 或被管理员禁用，请在 Zoho Mail 的设置 → 邮箱账户 → IMAP 中开启；若无法开启，请联系管理员";
+        if (!this.savedAccount && this.connected) {
+          this.connected = false;
+          this.error = message;
+          this.changed();
+        }
+        throw new GmailFailure(message);
+      }
       if (
         failure?.authenticationFailed ||
         /AUTH|LOGIN|AUTHENTICATION/i.test(detail)
-      )
-        throw new GmailFailure(
-          `${this.providerName}认证失败，请确认已开启 IMAP，并使用应用专用密码或授权码`,
-        );
+      ) {
+        const message = `${this.providerName}认证失败，请确认已开启 IMAP，并使用应用专用密码或授权码`;
+        if (!this.savedAccount && this.connected) {
+          this.connected = false;
+          this.error = message;
+          this.changed();
+        }
+        throw new GmailFailure(message);
+      }
       if (/CERT|TLS|SSL/i.test(detail))
         throw new GmailFailure(`${this.providerName} TLS 连接失败，已停止连接`);
       if (/EPROXY|PROXY|系统代理/i.test(detail))
@@ -317,37 +394,50 @@ export class QQMailService {
     return !!this.idleClient && this.connected;
   }
 
+  private ensureIdle() {
+    if (!this.watchInbox || this.idleClient || Date.now() < this.idleRetryAt) return;
+    return this.idleStarting ??= this.startIdle(this.generation).finally(() => {
+      this.idleStarting = undefined;
+    });
+  }
+
   private async startIdle(generation: number) {
-    this.idleClient?.close();
-    this.idleClient = undefined;
     let client: ImapFlow | undefined;
     try {
       client = await this.client(0);
       if (generation !== this.generation) { client.close(); return; }
-      client.on("exists", () => this.mailChanged?.());
+      client.on("exists", () => {
+        if (this.idleClient === client) this.mailChanged?.();
+      });
       client.on("flags", () => {
+        if (this.idleClient === client) this.mailChanged?.();
+      });
+      client.on("expunge", () => {
         if (this.idleClient === client) this.mailChanged?.();
       });
       client.on("close", () => {
         if (this.idleClient === client) {
           this.idleClient = undefined;
+          this.idleRetryAt = Date.now() + idleRetryDelay;
           this.changed();
         }
       });
       await client.connect();
       await client.mailboxOpen("INBOX", { readOnly: true });
-      if (generation !== this.generation) { client.close(); return; }
+      if (generation !== this.generation || !this.watchInbox) { client.close(); return; }
       this.idleClient = client;
       void client.idle().catch(() => {
         if (this.idleClient === client) {
           this.idleClient = undefined;
+          this.idleRetryAt = Date.now() + idleRetryDelay;
           client?.close();
           this.changed();
         }
       });
     } catch {
       client?.close();
-      if (generation === this.generation) this.idleClient = undefined;
+      if (generation === this.generation && this.watchInbox)
+        this.idleRetryAt = Date.now() + idleRetryDelay;
     }
   }
 
@@ -359,6 +449,8 @@ export class QQMailService {
     this.changed();
     const generation = ++this.generation;
     this.closeCommandClient();
+    this.stopIdle();
+    this.idleRetryAt = 0;
     this.imapDirect = false;
     try {
       await this.withInbox(async (client) => {
@@ -381,7 +473,7 @@ export class QQMailService {
       });
       this.storeSecret(email);
       this.connected = true;
-      await this.startIdle(generation);
+      await this.ensureIdle();
       if (generation !== this.generation) return;
       this.connecting = false;
       this.changed();
@@ -398,6 +490,32 @@ export class QQMailService {
     }
   }
 
+  /**
+   * Instant switch to an already-saved IMAP account. Adopts any warm socket from
+   * background monitoring so the cached inbox renders immediately and server sync
+   * plus IDLE run asynchronously without blocking the UI.
+   */
+  activateSaved(warm?: WarmImapClient) {
+    const { email } = this.credentials();
+    this.connecting = false;
+    this.error = undefined;
+    this.generation++;
+    this.closeCommandClient();
+    this.stopIdle();
+    this.idleRetryAt = 0;
+    this.watchInbox = true;
+    this.imapDirect = warm?.imapDirect ?? false;
+    if (warm && warm.client.usable && !imapClientErrors.has(warm.client)) {
+      this.commandClient = warm.client;
+      this.sentFolder = warm.sentFolder;
+      this.commandTimer = setTimeout(() => this.closeCommandClient(), commandKeepAliveMs).unref();
+    }
+    this.storeSecret(email);
+    this.connected = true;
+    this.changed();
+    void this.ensureIdle();
+  }
+
   private storeSecret(email: string) {
     // Keep only the non-sensitive account identity here; the authorization
     // code remains in the existing encrypted SMTP secret.
@@ -411,19 +529,28 @@ export class QQMailService {
 
   private async listFolder(folder: QQFolder, limit: number) {
     const size = Math.min(Math.max(Math.trunc(limit) || 20, 1), 200);
-    return this.withMailbox(folder, async (client) => {
-      const result = await client.search({ all: true }, { uid: true });
-      const uids = Array.isArray(result) ? result.slice(-size) : [];
-      if (!uids.length) return [];
-      const rows = await client.fetchAll(
-        uids,
-        { uid: true, envelope: true, flags: true, internalDate: true },
-        { uid: true },
-      );
-      return rows
-        .sort((a, b) => b.uid - a.uid)
-        .map((row) => this.metadata(row, folder));
-    });
+    return this.withMailbox(folder, (client) => this.latest(client, folder, size));
+  }
+
+  private async latest(client: ImapFlow, folder: QQFolder, size: number) {
+    const result = await client.search({ all: true }, { uid: true });
+    const uids = Array.isArray(result) ? result.slice(-size) : [];
+    if (!uids.length) return [];
+    const rows = await client.fetchAll(
+      uids,
+      { uid: true, envelope: true, flags: true, internalDate: true },
+      { uid: true },
+    );
+    return rows.sort((a, b) => b.uid - a.uid).map((row) => this.metadata(row, folder));
+  }
+
+  /** Read an explicitly bound account without changing the app's selected mailbox. */
+  async checkSavedInbox(watch: boolean) {
+    this.watchInbox = watch;
+    if (!watch) this.stopIdle();
+    const messages = await this.listFolder("inbox", 50);
+    void this.ensureIdle();
+    return messages;
   }
 
   async search(input: MailSearch): Promise<MailSearchResult> {
@@ -466,7 +593,9 @@ export class QQMailService {
   }
   async inbox(limit = 20): Promise<InboxMessage[]> {
     if (!this.connected) throw new GmailFailure(`请先连接${this.providerName}`);
-    return this.listFolder("inbox", limit);
+    const messages = await this.listFolder("inbox", limit);
+    void this.ensureIdle();
+    return messages;
   }
 
   async sent(limit = 20): Promise<InboxMessage[]> {
@@ -477,7 +606,9 @@ export class QQMailService {
   private metadata(row: FetchMessageObject, folder: QQFolder): InboxMessage {
     return {
       id: messageId(this.provider, folder, row.uid),
+      messageId: row.envelope?.messageId,
       from: accountFromEnvelope(row.envelope?.from),
+      to: row.envelope?.to?.map(entry => entry.address).filter(Boolean).join(", ") || undefined,
       inReplyTo: row.envelope?.inReplyTo,
       subject: row.envelope?.subject || "（无主题）",
       date: dateValue(row.internalDate || row.envelope?.date),
@@ -487,7 +618,8 @@ export class QQMailService {
   }
 
   async readMessage(id: string): Promise<InboxMessage> {
-    if (!this.connected) throw new GmailFailure(`请先连接${this.providerName}`);
+    if (!this.connected && !this.savedAccount)
+      throw new GmailFailure(`请先连接${this.providerName}`);
     const folder = folderFromId(id, this.providerName);
     const uid = uidFromId(id, this.providerName);
     return this.withMailbox(folder, async (client) => {
@@ -511,10 +643,14 @@ export class QQMailService {
       const plain = typeof parsed.text === "string" ? parsed.text : "";
       const body = (htmlText || cleanPlainMailText(plain)).slice(0, 200000);
       const message = this.metadata(row, folder);
+      message.messageId = parsed.messageId || message.messageId;
+      message.references = typeof parsed.references === "string" ? [parsed.references] : parsed.references;
       const replyTo = parsed.replyTo?.text?.trim();
       if (replyTo) message.replyTo = replyTo;
       message.snippet = preview(plain || htmlText);
       message.body = body || message.snippet;
+      const attachmentNames = parsed.attachments.flatMap(file => file.filename ? [file.filename] : []);
+      if (attachmentNames.length) message.attachmentNames = attachmentNames;
       if (safeHtml && htmlText) message.htmlBody = safeHtml.slice(0, 300000);
       return message;
     });
@@ -587,11 +723,17 @@ export class QQMailService {
     return { id, unread: result.unread };
   }
 
+  private stopIdle() {
+    const client = this.idleClient;
+    this.idleClient = undefined;
+    client?.close();
+  }
+
   close() {
     this.generation++;
     this.closeCommandClient();
-    this.idleClient?.close();
-    this.idleClient = undefined;
+    this.stopIdle();
+    this.idleRetryAt = 0;
     this.connected = false;
     this.connecting = false;
     this.error = undefined;

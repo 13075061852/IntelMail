@@ -67,7 +67,13 @@ export class MailDrafts {
       .filter((d) => d.account === account)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
-  save(action: Extract<MailDraftAction, { type: "save" }>): MailDraft {
+  save(action: Extract<MailDraftAction, { type: "save" }>, followUp?: {
+    customerId: string;
+    sendRecordId: string;
+    senderAccountId?: string;
+    internetMessageId?: string;
+    threadId?: string;
+  }): MailDraft {
     // A new hand-written mail may intentionally use another saved sender.
     // Reply/forward paths still pass the currently open mailbox themselves.
     const account = action.account.trim().toLowerCase();
@@ -90,6 +96,12 @@ export class MailDrafts {
           (action.to !== row.to || action.subject !== row.replySubject)
         )
           throw new Error("回复须保留原收件人和主题；如需更改，请新建邮件");
+        if (row.followUpSendId && action.to.trim().toLowerCase() !== row.to.toLowerCase())
+          throw new Error("跟进须保留原收件人；如需更改，请新建邮件");
+        if (row.customerId) (row.priorVersions ??= []).push({
+          version: row.version, subject: row.subject, body: row.body, savedAt: row.savedAt ?? row.updatedAt,
+        });
+        const savedAt = new Date().toISOString();
         Object.assign(row, {
           to: action.to,
           subject: action.subject,
@@ -103,7 +115,8 @@ export class MailDrafts {
           version: row.version + 1,
           approvedVersion: undefined,
           status: "draft",
-          updatedAt: new Date().toISOString(),
+          updatedAt: savedAt,
+          savedAt,
           error: undefined,
         });
         saved = structuredClone(row);
@@ -112,9 +125,15 @@ export class MailDrafts {
         if (s.mailDrafts.length >= 1000)
           throw new Error("本地邮件记录已达上限，暂不能新建");
         const now = new Date().toISOString();
+        const recipients = s.customers.filter(customer => action.to.trim().toLowerCase() === customer.email.trim().toLowerCase() && customer.email.trim());
         saved = {
           id: crypto.randomUUID(),
           account,
+          customerId: followUp?.customerId ?? (recipients.length === 1 ? recipients[0].id : undefined),
+          followUpSendId: followUp?.sendRecordId,
+          senderAccountId: followUp?.senderAccountId,
+          replyInternetMessageId: followUp?.internetMessageId,
+          replyThreadId: followUp?.threadId,
           to: action.to,
           subject: action.subject,
           body: action.body,
@@ -128,6 +147,7 @@ export class MailDrafts {
           status: "draft",
           createdAt: now,
           updatedAt: now,
+          savedAt: now,
         };
         s.mailDrafts.push(saved);
       }
@@ -173,6 +193,11 @@ export class MailDrafts {
       this.gmail.status().connectionRevision !== status.connectionRevision
     )
       throw new Error("邮箱已切换，请重新选择回复邮件");
+    return this.createReply(account, parent);
+  }
+  createReply(account: string, parent: InboxMessage, customerId?: string, senderAccountId?: string): MailDraft {
+    account = account.trim().toLowerCase();
+    this.requireSender(account);
     const to = singleReplyAddress(parent.replyTo || parent.from);
     const subject = (
       /^\s*re\s*:/i.test(parent.subject)
@@ -198,6 +223,10 @@ export class MailDrafts {
           ? personalCardImage(companyForSender(s, account))
           : undefined,
         replyMessageId: parent.id,
+        replyInternetMessageId: parent.messageId,
+        replyThreadId: parent.threadId,
+        customerId,
+        senderAccountId,
         replySubject: subject,
         version: 1,
         status: "draft",
@@ -232,7 +261,12 @@ export class MailDrafts {
       row.error = undefined;
       row.updatedAt = new Date().toISOString();
       if (action.outcome === "sent") row.sentAt ??= row.updatedAt;
-      s.queuePaused = true;
+      const record = s.sendRecords?.findLast(item => item.mailDraftId === row.id && item.version === row.version && ["failed", "uncertain"].includes(item.status));
+      if (record) {
+        record.resolution = { outcome: action.outcome, note: action.note, at: row.updatedAt };
+        record.status = action.outcome === "sent" ? "sent" : "failed";
+        if (action.outcome === "sent") record.sentAt ??= row.sentAt;
+      }
       log(
         s,
         "手动邮件人工核查",

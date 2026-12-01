@@ -119,3 +119,42 @@ export function parsePubsubKey(text: string | undefined):
     credentials: { client_email, private_key },
   };
 }
+
+/**
+ * Parses either a unified IntelMail bundle (`{ oauth, pubsub }`) or a
+ * standalone Google Cloud OAuth / Pub/Sub JSON file.
+ */
+export function parseGoogleBundle(text: string | undefined): {
+  oauth?: { client_id: string; client_secret: string };
+  pubsubRaw?: string;
+} | undefined {
+  if (!text) return;
+  let cfg: unknown;
+  try {
+    cfg = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!cfg || typeof cfg !== "object") return;
+  const record = cfg as Record<string, unknown>;
+  const oauth =
+    record.oauth !== undefined
+      ? parseOAuthClient(
+          typeof record.oauth === "string"
+            ? record.oauth
+            : JSON.stringify(record.oauth),
+        )
+      : parseOAuthClient(text);
+  const pubsubCandidate =
+    record.pubsub !== undefined
+      ? typeof record.pubsub === "string"
+        ? record.pubsub
+        : JSON.stringify(record.pubsub)
+      : text;
+  const pubsubRaw = parsePubsubKey(pubsubCandidate) ? pubsubCandidate : undefined;
+  if (!oauth && !pubsubRaw) return;
+  return {
+    ...(oauth ? { oauth } : {}),
+    ...(pubsubRaw ? { pubsubRaw } : {}),
+  };
+}

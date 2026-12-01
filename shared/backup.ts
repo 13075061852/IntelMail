@@ -31,6 +31,12 @@ const companySchema = z.object({
     .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/)
     .optional(),
 });
+const draftOrigin = z.object({
+  kind: z.enum(["ai", "manual"]),
+  previousVersion: z.number().int().positive().optional(),
+  revisionFeedback: text.optional(),
+  templates: z.array(z.object({ name: text, subject: text, body: text })).optional(),
+});
 const draft = z.object({
   company: companySchema.optional(),
   subject: text,
@@ -39,6 +45,10 @@ const draft = z.object({
   createdAt: z.string(),
   durationMs: z.number().optional(),
   feedback: text.optional(),
+  origin: draftOrigin.optional(),
+  approvedAt: text.optional(),
+  rejectedAt: text.optional(),
+  reviewHistory: z.array(z.object({ at: text, action: z.enum(["approved", "rejected"]), feedback: text.optional() })).optional(),
   translation: z
     .object({
       language: z.literal("zh-CN"),
@@ -66,6 +76,8 @@ const customer = customerInput.extend({
     z.object({ url: text, title: text, excerpt: text, fetchedAt: text }),
   ),
   drafts: z.array(draft),
+  archivedDrafts: z.array(draft).optional(),
+  generationFailures: z.array(z.object({ at: text, reason: text, origin: draftOrigin.optional() })).optional(),
   blocked: z.boolean(),
   workflow: workflowSchema.optional(),
   research: text.optional(),
@@ -78,13 +90,19 @@ const customer = customerInput.extend({
 });
 const sendRecord = z.object({
   legacy: z.boolean().optional(),
+  mailboxSynced: z.boolean().optional(),
+  internetMessageId: text.optional(),
   id: text,
   customerId: text,
   version: z.number().int(),
   to: text,
   from: text,
+  senderAccountId: text.optional(),
+  mailDraftId: text.optional(),
   subject: text,
   body: text,
+  attachmentNames: z.array(text).optional(),
+  failureReason: text.optional(),
   submittedAt: text,
   status: z.enum(["sending", "sent", "failed", "uncertain"]),
   company: z.unknown().optional(),
@@ -97,13 +115,16 @@ const sendRecord = z.object({
 });
 const mail = z.object({
   id: text,
+  messageId: text.optional(),
   from: text,
+  to: text.optional(),
   subject: text,
   date: text,
   snippet: text,
   unread: z.boolean(),
   body: text.optional(),
   htmlBody: text.optional(),
+  attachmentNames: z.array(text).optional(),
   replyTo: text.optional(),
   inReplyTo: text.optional(),
   references: z.array(text).optional(),
@@ -153,7 +174,14 @@ const schema = z.object({
             "uncertain",
           ]),
           replyMessageId: text.optional(),
+          replyInternetMessageId: text.optional(),
+          replyThreadId: text.optional(),
+          customerId: text.optional(),
+          senderAccountId: text.optional(),
           replySubject: text.optional(),
+          followUpSendId: text.optional(),
+          priorVersions: z.array(z.object({ version: z.number().int().positive(), subject: text, body: text, savedAt: text })).optional(),
+          savedAt: text.optional(),
           sentAt: text.optional(),
           providerMessageId: text.optional(),
           error: text.optional(),
@@ -172,7 +200,10 @@ const schema = z.object({
       .optional(),
     sendRecords: z.array(sendRecord).optional(),
     customerReplies: z
-      .array(z.object({ customerId: text, account: text, message: mail }))
+      .array(z.object({
+        customerId: text, account: text, mailboxId: text.optional(),
+        senderAccountId: text.optional(), sendRecordId: text.optional(), message: mail,
+      }))
       .optional(),
     contactRules: z
       .array(

@@ -2,28 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-test("the app ships no update mechanism at all", () => {
+test("release packaging and publish script stay aligned for electron-updater", () => {
   const pkg = JSON.parse(readFileSync("package.json", "utf8"));
-  assert.equal(pkg.dependencies["electron-updater"], undefined);
+  assert.ok(pkg.dependencies["electron-updater"]);
   assert.equal(pkg.build.publish[0].repo, "IntelMail");
-
-  const domain = readFileSync("shared/domain.ts", "utf8");
-  assert.doesNotMatch(
-    domain,
-    /openReleases|appVersion|checkUpdate|installUpdate/,
+  assert.equal(pkg.build.publish[0].private, false);
+  assert.equal(
+    pkg.build.win.artifactName,
+    "IntelMail-Setup-${version}-x64.${ext}",
   );
 
-  const main = readFileSync("electron/main.ts", "utf8");
-  assert.doesNotMatch(main, /setupUpdater|electron-updater|releases/);
-
-  const ui = readFileSync("src/main.tsx", "utf8");
-  assert.doesNotMatch(ui, /软件更新|openReleases|checkUpdate/);
-
-  const preload = readFileSync("electron/preload.cts", "utf8");
-  assert.doesNotMatch(preload, /app:version|app:releases|update:check/);
-
-  // Installers are still published by hand for manual installation.
   const script = readFileSync("scripts/publish-release.mjs", "utf8");
   assert.match(script, /IntelMail-Setup-/);
-  assert.doesNotMatch(script, /latest\.yml/);
+  assert.match(script, /latest\.yml/);
+  assert.match(script, /\.blockmap/);
 });

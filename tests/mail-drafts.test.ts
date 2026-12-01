@@ -199,6 +199,36 @@ test("reply uses a single validated Reply-To and locks original recipient, subje
   assert.equal(f.sent[0].text, "Only new reply text");
   assert.equal(f.sent[0].to, "reply@example.com");
 });
+test("a customer reply sends from the original saved account while another inbox is selected", async () => {
+  const f = fixture();
+  const original = "fixture@example.com";
+  const drafts = new MailDrafts(f.store, {
+    status: () => ({ configured: true, connected: true, email: "other@example.com", flow: "idle" }),
+    readMessage: async () => { throw new Error("wrong inbox"); },
+  }, undefined, (address) => address === original);
+  const draft = drafts.createReply(original, {
+    id: "reply1",
+    messageId: "<reply1@example.com>",
+    threadId: "thread1",
+    from: "customer@example.com",
+    subject: "Re: Samples",
+    date: "2026-01-01",
+    snippet: "Can you send samples?",
+    unread: true,
+  }, "customer1", `codex:${original}`);
+  const saved = drafts.save({
+    type: "save", account: original, id: draft.id, version: draft.version,
+    to: draft.to, subject: draft.subject, body: "Yes, we can.",
+  });
+  drafts.approve(saved.id, saved.version);
+  const sent = await f.mailer.sendDraft(saved.id, saved.version);
+  assert.equal(sent.status, "sent");
+  assert.equal(f.sent[0].from, original);
+  assert.equal(f.sent[0].replyMessageId, "reply1");
+  assert.equal(f.sent[0].replyInternetMessageId, "<reply1@example.com>");
+  assert.equal(f.state.sendRecords?.[0].customerId, "customer1");
+  assert.equal(f.state.sendRecords?.[0].senderAccountId, `codex:${original}`);
+});
 test("reply parser rejects multiple recipients, malformed addresses and header injection", () => {
   assert.equal(
     singleReplyAddress("张三 <person@example.com>"),
@@ -298,9 +328,10 @@ test("editing while identity verification waits cancels the old submission witho
   assert.equal(f.state.mailDrafts![0].version, newer.version);
   assert.equal(f.state.mailDrafts![0].status, "draft");
 });
-test("uncertain manual sends pause the queue, remain immutable and never auto-retry", async () => {
+test("uncertain manual sends leave the queue running, remain immutable and never auto-retry", async () => {
   const f = fixture(),
     d = f.save();
+  f.state.queuePaused = false;
   f.setDelivery(async (mail) => {
     f.sent.push(mail);
     throw new GmailFailure("timeout", 503);
@@ -308,7 +339,7 @@ test("uncertain manual sends pause the queue, remain immutable and never auto-re
   f.drafts.approve(d.id, d.version);
   const result = await f.mailer.sendDraft(d.id, d.version);
   assert.equal(result.status, "uncertain");
-  assert.equal(f.state.queuePaused, true);
+  assert.equal(f.state.queuePaused, false);
   assert.equal(result.approvedVersion, undefined);
   assert.throws(() => f.drafts.approve(d.id, d.version), /先编辑/);
   assert.throws(

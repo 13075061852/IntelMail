@@ -1,3 +1,14 @@
+import { z } from "zod";
+
+export const leadRequestSchema = z
+  .object({
+    need: z.string().trim().min(1, "请填写开发需求").max(1000),
+    country: z.string().trim().max(120).optional(),
+    industry: z.string().trim().max(120).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+  })
+  .strict();
+
 export type LeadCandidate = {
   name: string;
   website: string;

@@ -10,7 +10,14 @@ export type MailDraft = {
   approvedVersion?: number;
   status: "draft" | "approved" | "sending" | "sent" | "failed" | "uncertain";
   replyMessageId?: string;
+  replyInternetMessageId?: string;
+  replyThreadId?: string;
+  customerId?: string;
+  senderAccountId?: string;
   replySubject?: string;
+  followUpSendId?: string;
+  priorVersions?: { version: number; subject: string; body: string; savedAt: string }[];
+  savedAt?: string;
   createdAt: string;
   updatedAt: string;
   sentAt?: string;
@@ -24,6 +31,7 @@ export type MailDraft = {
   }[];
 };
 export type MailDraftAction =
+  | { type: "follow-up"; customerId: string; sendRecordId: string }
   | {
       type: "resolve";
       id: string;
@@ -41,7 +49,8 @@ export type MailDraftAction =
       subject: string;
       body: string;
     }
-  | { type: "reply" | "forward"; account: string; messageId: string }
+  | { type: "reply"; account: string; messageId: string; customerId?: string }
+  | { type: "forward"; account: string; messageId: string }
   | { type: "approve" | "send"; id: string; version: number }
   /** Save, approve and send a hand-written mail in a single step. */
   | {

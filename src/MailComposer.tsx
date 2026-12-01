@@ -36,10 +36,12 @@ export function MailComposer({
   account,
   initial,
   websiteReply,
+  timelineContext,
   close,
 }: {
   account: string;
   initial?: MailDraft;
+  timelineContext?: { research?: string; title: string; subject?: string; body?: string; at?: string; template?: string };
   websiteReply?: {
     to: string;
     subject: string;
@@ -238,6 +240,14 @@ export function MailComposer({
       protectChanges={false}
       className={`mail-compose-dialog${websiteReply && stage === "edit" ? " has-reply-assistant" : ""}`}
     >
+      {timelineContext && stage === "edit" && <details className="website-reply-inquiry">
+        <summary>{timelineContext.title}</summary>
+        {timelineContext.at && <p>{new Date(timelineContext.at).toLocaleString()}</p>}
+        {timelineContext.subject && <strong>{timelineContext.subject}</strong>}
+        {timelineContext.template && <p>原模板 · {timelineContext.template}</p>}
+        {timelineContext.body && <div className="website-reply-inquiry-message">{timelineContext.body}</div>}
+        {timelineContext.research && <details><summary>已有客户研究</summary><div className="website-reply-inquiry-message">{timelineContext.research}</div></details>}
+      </details>}
       {websiteReply && stage === "edit" && (
         <section className="website-reply-inquiry" aria-label="客户留言">
           <div className="website-reply-inquiry-heading">
@@ -304,7 +314,7 @@ export function MailComposer({
                 inputMode="email"
                 autoComplete="off"
                 value={to}
-                readOnly={!!(draft?.replyMessageId || websiteReply)}
+                readOnly={!!(draft?.replyMessageId || draft?.followUpSendId || websiteReply)}
                 onChange={(e) => {
                   setTo(e.target.value);
                   setSavedNotice("");

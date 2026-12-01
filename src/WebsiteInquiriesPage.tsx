@@ -186,7 +186,7 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
     const reportGeneration = () => report(true, `生成中 ${completed.size}/${websiteNewsTargetLanguages.length}`);
     reportGeneration();
     try {
-      const source = websiteNewsText(article, "zh");
+      const source = websiteNewsText(article, "en");
       const requestId = crypto.randomUUID();
       const stopProgress = api.onWebsiteNewsProgress((event) => {
         if (event.stage !== "translation-ready" || event.requestId !== requestId || !active() || completed.has(event.language)) return;
@@ -209,7 +209,7 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
         const confirmed = websiteNewsText(saved, language);
         const expected = batch[language];
         return confirmed.title === expected.title && confirmed.excerpt === expected.excerpt && confirmed.markdown === expected.markdown;
-      })) throw new Error("网站未确认全部 7 种译文，请刷新核对。");
+      })) throw new Error(`网站未确认全部 ${websiteNewsTargetLanguages.length} 种译文，请刷新核对。`);
       const draft = { ...saved, publishedAt: saved.publishedAt.slice(0, 10) };
       newsRevision.current++;
       setArticles((previous) => [saved, ...previous.filter((row) => row.id !== saved.id)]);
@@ -217,7 +217,7 @@ export function WebsiteInquiriesPage({ active, newsMode, adminMode, senderAccoun
         ? { draft, baseline: draft } : current);
       setNewsJobs((previous) => {
         const { [key]: _job, ...remaining } = previous;
-        return { ...remaining, [websiteNewsDraftKey(saved)]: { draft, pending: false, message: "已自动保存 7 种译文到云端" } };
+        return { ...remaining, [websiteNewsDraftKey(saved)]: { draft, pending: false, message: `已自动保存 ${websiteNewsTargetLanguages.length} 种译文到云端` } };
       });
     } catch (cause) {
       if (!active()) return;

@@ -6,7 +6,7 @@ import {
   parseBusiness,
   restoreBusiness,
 } from "../shared/backup.js";
-import { collectReplies } from "../shared/workspace.js";
+import { collectReplies, collectSentMail, emailAddress, type CustomerReply } from "../shared/workspace.js";
 import {
   app,
   BrowserWindow,
@@ -20,7 +20,7 @@ import {
   type IpcMainInvokeEvent,
 } from "electron";
 import { join, dirname } from "node:path";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { z } from "zod";
 import { fileURLToPath } from "node:url";
 import { prepareMailAccount } from "./mail-accounts.js";
@@ -30,6 +30,7 @@ import { CodexGmailService } from "./codex-gmail.js";
 import { GoogleGmailService } from "./google-gmail.js";
 import { QQMailService } from "./qq-mail.js";
 import { MailboxSync } from "./mailbox-sync.js";
+import { SavedMailboxMonitor } from "./saved-mailboxes.js";
 import { Store } from "./store.js";
 import { Composer } from "./agent.js";
 import { Mailer } from "./mailer.js";
@@ -50,13 +51,14 @@ import { generateWebsiteNewsImage } from "./website-news-image.js";
 import { discoverLeads } from "./lead-discovery.js";
 import { searchWeb } from "./lead-search.js";
 import { LeadJobService } from "./lead-jobs.js";
+import { leadRequestSchema } from "../shared/lead-jobs.js";
 import {
   applyCommand,
   applySettings,
   companyForSender,
   seedCompanyProfiles,
 } from "../shared/domain.js";
-import type { InboxMessage } from "../shared/gmail.js";
+import { countRecentUnread, recentMailboxLimit, type InboxMessage, type MailboxAccountStatus, type MailboxSnapshot } from "../shared/gmail.js";
 import {
   commandSchema,
   generateRequestSchema,
@@ -69,13 +71,19 @@ import {
   gmailReadStateSchema,
   gmailReadStateBatchSchema,
   mailDraftActionSchema,
+  customerReplyRequestSchema,
   importRowsSchema,
   senderIconRequestSchema,
 } from "../shared/validation.js";
 import { ModelAuthService } from "./model-auth.js";
 import { ProviderBalanceService } from "./provider-balance.js";
+import { AppLogger } from "./logger.js";
+import { AppUpdaterService } from "./updater.js";
+import { appUpdateActionSchema } from "../shared/app-update.js";
 const root = dirname(fileURLToPath(import.meta.url));
 const dev = !app.isPackaged && process.argv.includes("--dev");
+let logger: AppLogger | undefined;
+let updater: AppUpdaterService | undefined;
 let window: BrowserWindow | null = null;
 let store: Store;
 let mailer: Mailer;
@@ -93,6 +101,8 @@ let codexGmail: CodexGmailService;
 let googleGmail: GoogleGmailService;
 let qqMail: QQMailService;
 let mailbox: MailboxSync;
+let savedMailboxMonitor: SavedMailboxMonitor | undefined;
+const savedImap = new Map<string, QQMailService>();
 let mailNotification: Notification | undefined;
 function inboxProviderFor(account: { smtpHost: string }) {
   const host = account.smtpHost.toLowerCase();
@@ -116,6 +126,16 @@ else {
       // default identity there and let the window icon stand in.
       if (process.platform === "win32" && app.isPackaged)
         app.setAppUserModelId("com.intelmail.desktop.mail");
+      logger = new AppLogger(app.getPath("userData"));
+      logger.info("app", `IntelMail ${app.getVersion()} ready`);
+      process.on("uncaughtException", (error) => {
+        logger?.error("process", "Uncaught exception", error);
+        console.error("Uncaught exception", error);
+      });
+      process.on("unhandledRejection", (reason) => {
+        logger?.error("process", "Unhandled rejection", reason);
+        console.error("Unhandled rejection", reason);
+      });
       let changeNotification: ReturnType<typeof setTimeout> | undefined;
       const notifyChanged = () => {
         changeNotification ??= setTimeout(() => {
@@ -197,8 +217,11 @@ else {
           }
         },
       });
-      googleGmail = new GoogleGmailService(store, () => {
-        void mailbox?.refresh();
+      googleGmail = new GoogleGmailService(store, (email) => {
+        if (store.settings().inboxProvider === "google-api" &&
+            (!email || googleGmail.status().email === email))
+          void mailbox?.refresh();
+        savedMailboxMonitor?.refresh(email ? `google:${email}` : undefined);
         notifyChanged();
       });
       codexGmail = new CodexGmailService(
@@ -218,6 +241,8 @@ else {
         },
         () => {
           void mailbox?.refresh();
+          const active = mailboxSource.status().mailboxAccounts.find((account) => account.active);
+          if (active) savedMailboxMonitor?.refresh(active.id);
         },
         undefined,
         resolveSystemProxy,
@@ -230,6 +255,13 @@ else {
             ? googleGmail
             : codexGmail;
       };
+      const imapAccounts = () => {
+        const settings = store.settings();
+        return savedMailAccounts(settings).flatMap((account) => {
+          const provider = inboxProviderFor(account);
+          return provider && account.smtpPasswordSet ? [{ account, provider }] : [];
+        });
+      };
       const mailboxSource = {
         status: () => {
           const status = activeMailboxSource().status();
@@ -240,33 +272,35 @@ else {
               status.provider === "google" &&
               account.email.toLowerCase() === status.email?.toLowerCase(),
           }));
-          const savedInboxAccounts = savedMailAccounts(store.settings())
-            .filter((account) => account.smtpPasswordSet)
-            .map((account) => ({ account, provider: inboxProviderFor(account) }))
-            .filter(
-              (value): value is typeof value & { provider: "qq" | "zoho" | "fastmail" } =>
-                !!value.provider,
-            )
+          const savedInboxAccounts = imapAccounts()
             .map(({ account, provider }) => ({
               id: `smtp:${account.id}`,
               email: account.smtpUser,
               provider,
               active:
                 status.provider === provider &&
-                account.smtpUser.toLowerCase() === status.email?.toLowerCase(),
+                account.id === mailAccount(store.settings()).id,
             }));
+          const codex = codexGmail.status();
+          const mailboxAccounts: MailboxAccountStatus[] = [
+            ...savedInboxAccounts,
+            ...googleAccounts.map((account) => ({
+              id: `google:${account.email.toLowerCase()}`,
+              email: account.email,
+              provider: "google" as const,
+              active: account.active,
+            })),
+          ];
+          if (codex.email) mailboxAccounts.push({
+            id: `codex:${codex.email.toLowerCase()}`,
+            email: codex.email,
+            provider: "codex",
+            active: status.provider === "codex" && status.email === codex.email,
+          });
           return {
             ...status,
             googleAccounts,
-            mailboxAccounts: [
-              ...savedInboxAccounts,
-              ...googleAccounts.map((account) => ({
-                id: `google:${account.email.toLowerCase()}`,
-                email: account.email,
-                provider: "google" as const,
-                active: account.active,
-              })),
-            ],
+            mailboxAccounts,
             // Setup state belongs to the Google tab, not the active provider.
             oauthConfigured: google.oauthConfigured,
             pushConfigured: google.pushConfigured,
@@ -290,15 +324,90 @@ else {
         },
         supportsPush: () => activeMailboxSource().supportsPush?.() ?? false,
       };
+      const currentMailboxId = () =>
+        mailboxSource.status().mailboxAccounts.find((account) => account.active)?.id;
+      const imapFor = (id: string) => {
+        let source = savedImap.get(id);
+        if (!source) {
+          const entry = imapAccounts().find(({ account }) => `smtp:${account.id}` === id);
+          if (!entry) throw new Error("此邮箱已移除，请重新添加后再读取邮件");
+          source = new QQMailService(
+            store, () => {},
+            () => savedMailboxMonitor?.refresh(id),
+            undefined, resolveSystemProxy, entry.account,
+          );
+          savedImap.set(id, source);
+        }
+        return source;
+      };
+      const collectMailboxReplies = (account: string, messages: InboxMessage[], id?: string) => {
+        if (!messages.length) return;
+        const next = store.get();
+        if (collectReplies(next, account, messages, id)) store.save(next);
+      };
+      const collectMailboxSent = (account: string, messages: InboxMessage[]) => {
+        if (!messages.length) return;
+        const next = store.get();
+        if (collectSentMail(next, account, messages)) store.save(next);
+      };
+      let mailboxRevision = 0;
+      const mailboxSnapshot = (snapshot = mailbox.snapshot()): MailboxSnapshot => {
+        const unreadByAccount = savedMailboxMonitor?.unreadByAccount ?? {};
+        const status = mailboxSource.status();
+        const activeId = status.email?.toLowerCase() === snapshot.account?.toLowerCase()
+          ? status.mailboxAccounts.find((account) => account.active)?.id
+          : undefined;
+        if (activeId && snapshot.lastSyncedAt)
+          unreadByAccount[activeId] = countRecentUnread(snapshot.messages);
+        return { ...snapshot, revision: mailboxRevision, unreadByAccount };
+      };
+      const publishMailbox = (snapshot?: MailboxSnapshot) => {
+        mailboxRevision++;
+        window?.webContents.send("gmail:mailbox", mailboxSnapshot(snapshot));
+      };
+      savedMailboxMonitor = new SavedMailboxMonitor(
+        () => {
+          const status = mailboxSource.status();
+          const accounts = status.mailboxAccounts;
+          const ids = new Set(accounts.map(({ id }) => id));
+          for (const [id, source] of savedImap) {
+            if (ids.has(id)) continue;
+            source.close();
+            savedImap.delete(id);
+          }
+          return accounts.map(({ id, email, provider, active }) => ({
+            id, email,
+            check: () => provider === "google"
+              ? googleGmail.checkSavedInbox(email)
+              : provider === "codex"
+                ? codexGmail.checkSavedInbox(email)
+                : imapFor(id).checkSavedInbox(!(active && status.connected)),
+          }));
+        },
+        (email, messages, id) => {
+          collectMailboxReplies(email, messages, id);
+          if (id !== currentMailboxId()) {
+            if (messages.length)
+              store.saveMailboxSnapshot(email, messages.slice(0, recentMailboxLimit));
+            return;
+          }
+          if (!activeMailboxSource().status().connected) return;
+          const snapshot = mailbox.snapshot();
+          if (snapshot.syncing || snapshot.account?.toLowerCase() !== email.toLowerCase()) return;
+          const latest = messages.slice(0, recentMailboxLimit);
+          const current = snapshot.messages.slice(0, recentMailboxLimit);
+          if (latest.length !== current.length ||
+              latest.some((message, index) => message.id !== current[index]?.id || message.unread !== current[index]?.unread))
+            void mailbox.refresh();
+        },
+        publishMailbox,
+      );
       mailbox = new MailboxSync(
         mailboxSource,
         (snapshot) => {
-          if (snapshot.account && store.snapshot().sendRecords?.length) {
-            const next = store.get();
-            if (collectReplies(next, snapshot.account, snapshot.messages))
-              store.save(next);
-          }
-          window?.webContents.send("gmail:mailbox", snapshot);
+          if (snapshot.account)
+            collectMailboxReplies(snapshot.account, snapshot.messages, currentMailboxId());
+          publishMailbox(snapshot);
           if (!snapshot.account || snapshot.newCount === 0) {
             mailNotification?.close();
             mailNotification = undefined;
@@ -318,6 +427,10 @@ else {
           );
         },
         {
+          onReadStateChanged: () => {
+            const id = currentMailboxId();
+            if (id) savedMailboxMonitor?.refresh(id);
+          },
           cache: {
             read: (account, id) => {
               const stored = store.mailBody(account, id);
@@ -363,15 +476,10 @@ else {
               await googleGmail.restore();
             return;
           }
-          await codexGmail.detect();
-          const saved =
-            settings.mailTransport === "codex-gmail" &&
-            !!store.secret("codex-gmail:account");
-          if (!saved) return;
           const state = codexGmail.status();
           if (state.connected || state.flow === "authorizing") return;
-          if (!state.codexAvailable) throw new Error("Codex 尚未就绪");
-          await codexGmail.connect();
+          if (state.email) await codexGmail.connect(state.email);
+          else await codexGmail.detect();
         } catch {
           if (attempt >= 5) return;
           const delay = [3000, 8000, 20000, 45000][attempt - 1] || 45000;
@@ -534,7 +642,7 @@ else {
         window?.webContents.send("leads:job", job),
       );
       handle("leads:start", (data) =>
-        leadJobs.start(data as import("./lead-discovery.js").LeadRequest),
+        leadJobs.start(leadRequestSchema.parse(data)),
       );
       handle("leads:status", () => leadJobs.status());
       handle("leads:cancel", () => leadJobs.cancel());
@@ -549,6 +657,27 @@ else {
         };
       });
       let closeGuard = false;
+      updater = new AppUpdaterService({
+        currentVersion: app.getVersion(),
+        isPackaged: app.isPackaged,
+        onState: (state) => {
+          if (window && !window.isDestroyed())
+            window.webContents.send("update:state", state);
+        },
+        openExternal: (url) => shell.openExternal(url),
+        hasActiveWork: () =>
+          hasSendingMail() ||
+          composer.isRunning() ||
+          customerImport.status().running,
+        prepareQuitForInstall: () => {
+          closeGuard = false;
+        },
+        logger,
+      });
+      handle("update:status", () => updater!.status());
+      handle("update:action", (data) =>
+        updater!.run(appUpdateActionSchema.parse(data)),
+      );
       handle("window:close-guard", (value) => {
         closeGuard = z.boolean().parse(value);
       });
@@ -574,7 +703,7 @@ else {
       handle("auth:balance", (data) => {
         const { providerId, refresh } =
           providerBalanceRequestSchema.parse(data);
-        return balances.get(providerId, refresh, store.get().demo);
+        return balances.get(providerId, refresh, store.snapshot().demo);
       });
       handle("auth:action", (data) =>
         modelAuth.action(authActionSchema.parse(data)),
@@ -613,9 +742,14 @@ else {
             throw new Error("正在发送邮件，请稍后修改邮箱账户");
         }
         if (c.type === "pause") {
-          store.saveSettings(store.settings(), c.paused);
+          store.mutate((s) => {
+            s.queuePaused = c.paused;
+            s.manualQueuePaused = c.paused;
+          });
           return store.snapshot();
         }
+        if (c.type === "resume-mail-sender" && !mailer.senderAccounts().some((sender) => sender.id === c.id))
+          throw new Error("请先重新连接此发件账号");
         const before = c.type === "settings" ? store.snapshot() : store.get();
         let command = c;
         let selectedSender: ReturnType<Mailer["senderAccounts"]>[number] | undefined;
@@ -676,11 +810,7 @@ else {
             mailAccount(before.settings).id !== mailAccount(next.settings).id ||
             before.settings.mailTransport !== next.settings.mailTransport
           ) {
-            qqMail.disconnect();
-            if (next.settings.mailTransport !== "codex-gmail")
-              codexGmail.close();
-            if (next.settings.mailTransport !== "google-api")
-              void googleGmail.close();
+            qqMail.close();
             next.settings.inboxProvider =
               next.settings.mailTransport === "codex-gmail"
                 ? "codex-gmail"
@@ -699,6 +829,15 @@ else {
         } else store.save(next);
         if (c.type === "mail-account-delete")
           store.deleteSecret(`mail-account:${c.id}`);
+        if (c.type === "settings" || c.type === "mail-account-delete") {
+          if (c.type === "settings" && c.smtpPassword) {
+            const id = `smtp:${mailAccount(next.settings).id}`;
+            savedImap.get(id)?.close();
+            savedImap.delete(id);
+          }
+          mailbox.connectionChanged();
+          savedMailboxMonitor?.refresh();
+        }
         if (c.type === "approve") composer.learnApprovals(c.ids);
         return next;
       });
@@ -739,9 +878,9 @@ else {
             filters: [{ name: "业务备份", extensions: ["json"] }],
           });
           if (chosen.canceled || !chosen.filePath) return { canceled: true };
-          writeFileSync(
+          await writeFile(
             chosen.filePath,
-            JSON.stringify(exportBusiness(store.get()), null, 2),
+            JSON.stringify(exportBusiness(store.snapshot()), null, 2),
             "utf8",
           );
           return { path: chosen.filePath };
@@ -754,10 +893,10 @@ else {
           });
           if (chosen.canceled || !chosen.filePaths[0])
             return { canceled: true };
-          if (statSync(chosen.filePaths[0]).size > 100_000_000)
+          if ((await stat(chosen.filePaths[0])).size > 100_000_000)
             throw new Error("备份超过 100 MB，请分批恢复");
           const value = parseBusiness(
-            JSON.parse(readFileSync(chosen.filePaths[0], "utf8")),
+            JSON.parse(await readFile(chosen.filePaths[0], "utf8")),
           );
           const token = crypto.randomUUID();
           restorePreview = { token, value };
@@ -873,14 +1012,129 @@ else {
         return { path, imported };
       });
       handle("mail:drafts", () => mailDrafts.list());
-      handle("mail:draft-action", (data) => {
+      const findCustomerReply = ({ customerId, account, messageId }: {
+        customerId?: string; account: string; messageId: string;
+      }) => store.snapshot().customerReplies?.find((row) =>
+        (!customerId || row.customerId === customerId) &&
+        emailAddress(row.account) === emailAddress(account) && row.message.id === messageId,
+      );
+      const readCustomerReply = async (reply: CustomerReply) => {
+        if (reply.message.body !== undefined) return reply.message;
+        const address = emailAddress(reply.account);
+        const id = reply.message.id;
+        const accounts = mailboxSource.status().mailboxAccounts.filter(
+          (item) => emailAddress(item.email) === address,
+        );
+        const provider = /^(qq|zoho|fastmail)-/.exec(id)?.[1];
+        const account = reply.mailboxId
+          ? accounts.find((item) => item.id === reply.mailboxId)
+          : accounts.find((item) => provider ? item.provider === provider :
+            item.id === reply.senderAccountId) ??
+            accounts.find((item) => !provider && (item.provider === "google" || item.provider === "codex"));
+        if (!account) throw new Error("收件邮箱已断开，请重新连接此邮箱");
+        const saved = store.mailBody(account.email, id);
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved) as InboxMessage;
+            if (parsed.body !== undefined && parsed.messageId)
+              return { ...parsed, unread: reply.message.unread };
+          } catch {}
+        }
+        const message = account.provider === "google"
+          ? await googleGmail.readMessage(id, address)
+          : account.provider === "codex"
+            ? await codexGmail.readMessage(id, address)
+            : await imapFor(account.id).readMessage(id);
+        store.saveMailBody(account.email, id, JSON.stringify(message));
+        store.mutate((state) => {
+          const stored = state.customerReplies?.find((row) => row.customerId === reply.customerId &&
+            row.account === reply.account && row.message.id === id);
+          if (stored) stored.message = { ...message, unread: stored.message.unread };
+        });
+        return message;
+      };
+      handle("mail:customer-reply", (data) => {
+        const reply = findCustomerReply(customerReplyRequestSchema.parse(data));
+        if (!reply) throw new Error("找不到这封客户回复，请刷新后重试");
+        return readCustomerReply(reply);
+      });
+      handle("mail:customer-link", async (data) => {
+        const request = customerReplyRequestSchema.parse(data);
+        const address = emailAddress(request.account);
+        const existing = findCustomerReply(request) ?? findCustomerReply({ ...request, customerId: undefined });
+        const source = activeMailboxSource();
+        const status = source.status();
+        const mailboxId = currentMailboxId();
+        if (!existing && (!status.email || emailAddress(status.email) !== address)) throw new Error("邮箱已切换，请重新选择邮件");
+        const message = existing?.message ?? await source.readMessage(request.messageId);
+        if (!existing && (activeMailboxSource() !== source || source.status().email !== status.email || source.status().connectionRevision !== status.connectionRevision || currentMailboxId() !== mailboxId))
+          throw new Error("邮箱已切换，请重新选择邮件");
+        store.mutate((state) => {
+          if (!state.customers.some(customer => customer.id === request.customerId)) throw new Error("客户已不存在");
+          const row = state.customerReplies?.find(reply => emailAddress(reply.account) === address && reply.message.id === message.id);
+          if (row) {
+            if (row.customerId !== request.customerId) { row.customerId = request.customerId; delete row.sendRecordId; }
+          } else (state.customerReplies ??= []).push({ customerId: request.customerId, account: address, mailboxId, message });
+        });
+      });
+      handle("mail:timeline-sent", async (data) => {
+        const { customerId, sendRecordId } = z.object({ customerId: z.string().min(1).max(100), sendRecordId: z.string().min(1).max(500) }).strict().parse(data);
+        const record = store.snapshot().sendRecords?.find(row => row.id === sendRecordId && row.customerId === customerId);
+        if (!record) throw new Error("找不到此发信记录");
+        if (record.body || !record.mailboxSynced || !record.providerMessageId) return record.body;
+        const address = emailAddress(record.from);
+        const available = mailboxSource.status().mailboxAccounts.filter(account => emailAddress(account.email) === address);
+        const provider = /^(qq|zoho|fastmail)-/.exec(record.providerMessageId)?.[1];
+        const account = available.find(item => provider ? item.provider === provider : item.provider === "google" || item.provider === "codex");
+        if (!account) throw new Error("原发件邮箱已断开，请重新连接后读取正文");
+        const message = account.provider === "google" ? await googleGmail.readMessage(record.providerMessageId, address)
+          : account.provider === "codex" ? await codexGmail.readMessage(record.providerMessageId, address)
+            : await imapFor(account.id).readMessage(record.providerMessageId);
+        const body = message.body || "";
+        if (body || message.attachmentNames?.length) store.mutate(state => {
+          const saved = state.sendRecords?.find(row => row.id === record.id && row.customerId === customerId);
+          if (saved && !saved.body) Object.assign(saved, { body, attachmentNames: message.attachmentNames });
+        });
+        return body;
+      });
+      handle("mail:draft-action", async (data) => {
         const action = mailDraftActionSchema.parse(data);
+        if (action.type === "follow-up") {
+          const state = store.snapshot();
+          const customer = state.customers.find((row) => row.id === action.customerId);
+          const record = state.sendRecords?.find((row) => row.id === action.sendRecordId && row.customerId === action.customerId && row.status === "sent");
+          if (!customer || customer.blocked || !record || !record.from || emailAddress(record.to) !== emailAddress(customer.email))
+            throw new Error("这条发信记录无法创建跟进草稿，请检查客户和收件地址");
+          return mailDrafts.save({ type: "save", account: emailAddress(record.from), to: emailAddress(record.to),
+            subject: (/^\s*re\s*:/i.test(record.subject) ? record.subject : `Re: ${record.subject}`).replace(/[\r\n]/g, " ").slice(0, 300),
+            body: "",
+          }, {
+            customerId: customer.id, sendRecordId: record.id, senderAccountId: record.senderAccountId,
+            internetMessageId: record.internetMessageId || (/^<[^\s<>]+@[^\s<>]+>$/.test(record.id) ? record.id : undefined),
+            threadId: record.threadId,
+          });
+        }
         if (action.type === "resolve") return mailDrafts.resolve(action);
         if (action.type === "save") return mailDrafts.save(action);
         if (action.type === "forward")
           return mailDrafts.forward(action.messageId, action.account);
-        if (action.type === "reply")
+        if (action.type === "reply") {
+          const reply = findCustomerReply(action);
+          if (reply) {
+            const available = mailer.senderAccounts().filter(
+              (sender) => emailAddress(sender.email) === emailAddress(reply.account),
+            );
+            const sender = reply.senderAccountId
+              ? available.find((item) => item.id === reply.senderAccountId)
+              : available.find((item) => item.id === reply.mailboxId) ?? available[0];
+            if (!sender) throw new Error("原发件账号不可用，请重新连接该邮箱后再回复");
+            return mailDrafts.createReply(
+              reply.account, await readCustomerReply(reply), reply.customerId, sender.id,
+            );
+          }
+          if (action.customerId) throw new Error("找不到这封客户回复，请刷新后重试");
           return mailDrafts.reply(action.messageId, action.account);
+        }
         if (action.type === "approve")
           return mailDrafts.approve(action.id, action.version);
         if (action.type === "send-now") {
@@ -905,29 +1159,45 @@ else {
       });
       handle("gmail:status", () => mailboxSource.status());
       handle("gmail:credential", async (data) => {
-        const { kind } = z
-          .object({ kind: z.enum(["oauth", "pubsub"]) })
+        const { kind, text: supplied } = z
+          .object({
+            kind: z.enum(["bundle", "oauth", "pubsub"]),
+            text: z.string().trim().min(1).max(200_000).optional(),
+          })
           .parse(data);
-        if (!window) throw new Error("窗口尚未准备好");
-        const picked = await dialog.showOpenDialog(window, {
-          title:
-            kind === "oauth"
-              ? "选择 Google OAuth 客户端 JSON"
-              : "选择 Pub/Sub 服务账号密钥 JSON",
-          properties: ["openFile"],
-          filters: [{ name: "JSON 凭据", extensions: ["json"] }],
-        });
-        const path = picked.filePaths[0];
-        if (picked.canceled || !path) return { canceled: true };
-        // Credentials are small; refuse anything unexpectedly large.
-        if (statSync(path).size > 200_000)
-          throw new Error(
-            "这个 JSON 文件过大，请选择 Google Cloud 下载的凭据文件",
-          );
-        const text = readFileSync(path, "utf8");
-        if (kind === "oauth") googleGmail.importOAuthClient(text);
-        else googleGmail.importPubsubKey(text);
-        return { canceled: false, status: googleGmail.status() };
+        let text = supplied;
+        if (text === undefined) {
+          if (!window) throw new Error("窗口尚未准备好");
+          const picked = await dialog.showOpenDialog(window, {
+            title:
+              kind === "bundle"
+                ? "选择 Google 统一配置文件（IntelMail-Google-Credentials.json）"
+                : kind === "oauth"
+                  ? "选择 Google OAuth 客户端 JSON"
+                  : "选择 Pub/Sub 服务账号密钥 JSON",
+            properties: ["openFile"],
+            filters: [{ name: "JSON 凭据", extensions: ["json"] }],
+          });
+          const path = picked.filePaths[0];
+          if (picked.canceled || !path) return { canceled: true };
+          // Credentials are small; refuse anything unexpectedly large.
+          if ((await stat(path)).size > 200_000)
+            throw new Error(
+              "这个 JSON 文件过大，请选择 Google 凭据 JSON 文件",
+            );
+          text = await readFile(path, "utf8");
+        }
+        let imported: { oauth: boolean; pubsub: boolean };
+        if (kind === "bundle") {
+          imported = googleGmail.importBundle(text);
+        } else if (kind === "oauth") {
+          googleGmail.importOAuthClient(text);
+          imported = { oauth: true, pubsub: googleGmail.pushConfigured() };
+        } else {
+          googleGmail.importPubsubKey(text);
+          imported = { oauth: googleGmail.oauthConfigured(), pubsub: true };
+        }
+        return { canceled: false, imported, status: googleGmail.status() };
       });
       handle("gmail:action", async (data) => {
         const action = gmailActionSchema.parse(data);
@@ -951,15 +1221,14 @@ else {
             store.settings().inboxProvider === "qq-imap" ||
             store.settings().inboxProvider === "zoho-imap"
           )
-            qqMail.disconnect();
+            qqMail.close();
           store.mutate((s) => {
             s.settings.inboxProvider = "codex-gmail";
           });
           return codexGmail.connect();
         }
         if (action.type === "connect-google") {
-          codexGmail.close();
-          qqMail.disconnect();
+          qqMail.close();
           store.mutate((s) => {
             s.settings.inboxProvider = "google-api";
           });
@@ -973,8 +1242,7 @@ else {
           return;
         }
         if (action.type === "connect-google-account") {
-          codexGmail.close();
-          qqMail.disconnect();
+          qqMail.close();
           store.mutate((s) => {
             s.settings.inboxProvider = "google-api";
           });
@@ -987,22 +1255,51 @@ else {
           });
           return;
         }
+        const parkActiveImap = () => {
+          const settings = store.settings();
+          if (settings.inboxProvider !== "qq-imap" && settings.inboxProvider !== "zoho-imap") {
+            qqMail.close();
+            return;
+          }
+          const warm = qqMail.takeCommandClient();
+          const prevId = `smtp:${mailAccount(settings).id}`;
+          qqMail.close();
+          if (warm) {
+            const existing = savedImap.get(prevId);
+            if (existing) existing.adoptCommandClient(warm);
+            else warm.client.close();
+          }
+        };
         if (action.type === "switch-mailbox") {
           if (!action.accountId) throw new Error("请选择要切换的邮箱");
+          if (action.accountId.startsWith("codex:")) {
+            const saved = codexGmail.status();
+            if (!saved.email || action.accountId !== `codex:${saved.email.toLowerCase()}`)
+              throw new Error("此 Codex Gmail 邮箱已断开");
+            parkActiveImap();
+            store.mutate((s) => {
+              s.settings.inboxProvider = "codex-gmail";
+              s.settings.mailTransport = "codex-gmail";
+              s.queuePaused = true;
+            });
+            mailbox.connectionChanged();
+            notifyChanged();
+            if (!saved.connected) {
+              void codexGmail.connect(saved.email).catch(() => {});
+            }
+            return;
+          }
           if (action.accountId.startsWith("google:")) {
             const email = action.accountId.slice("google:".length);
             if (!email) throw new Error("请选择要使用的 Google 账号");
             const before = store.settings().inboxProvider;
+            parkActiveImap();
             store.mutate((s) => {
               s.settings.inboxProvider = "google-api";
-            });
-            codexGmail.close();
-            qqMail.disconnect();
-            await googleGmail.switchTo(email);
-            store.mutate((s) => {
               s.settings.mailTransport = "google-api";
               s.queuePaused = true;
             });
+            await googleGmail.switchTo(email);
             if (before !== "google-api") mailbox?.connectionChanged();
             return;
           }
@@ -1016,10 +1313,16 @@ else {
           const provider = account && inboxProviderFor(account);
           if (!account || !provider)
             throw new Error("该邮箱不可用，请在邮箱账户中重新连接");
+          const prevImapId =
+            before.settings.inboxProvider === "qq-imap" || before.settings.inboxProvider === "zoho-imap"
+              ? `smtp:${mailAccount(before.settings).id}`
+              : undefined;
           const next = structuredClone(before);
-          qqMail.disconnect();
-          codexGmail.close();
-          googleGmail.close();
+          if (prevImapId && prevImapId !== action.accountId) {
+            parkActiveImap();
+          } else if (!prevImapId) {
+            qqMail.close();
+          }
           Object.assign(next.settings, account, {
             mailTransport: "smtp" as const,
             inboxProvider: provider === "zoho" ? "zoho-imap" : "qq-imap",
@@ -1027,22 +1330,26 @@ else {
           prepareMailAccount(store, before.settings, next.settings);
           next.queuePaused = true;
           store.save(next);
-          await qqMail.connect();
+          if (prevImapId === action.accountId && qqMail.status().connected) {
+            notifyChanged();
+            return;
+          }
+          const savedSource = savedImap.get(action.accountId);
+          savedSource?.pauseIdle();
+          const warm = savedSource?.takeCommandClient();
+          qqMail.activateSaved(warm);
           return;
         }
         if (action.type === "switch-google-account") {
           if (!action.email) throw new Error("请选择要使用的 Google 账号");
           const before = store.settings().inboxProvider;
+          parkActiveImap();
           store.mutate((s) => {
             s.settings.inboxProvider = "google-api";
-          });
-          codexGmail.close();
-          qqMail.disconnect();
-          await googleGmail.switchTo(action.email);
-          store.mutate((s) => {
             s.settings.mailTransport = "google-api";
             s.queuePaused = true;
           });
+          await googleGmail.switchTo(action.email);
           if (before !== "google-api") mailbox?.connectionChanged();
           return;
         }
@@ -1051,8 +1358,6 @@ else {
           return googleGmail.disconnect(action.email);
         }
         if (action.type === "connect-qq") {
-          codexGmail.close();
-          googleGmail.close();
           store.mutate((s) => {
             s.settings.inboxProvider = "qq-imap";
           });
@@ -1062,8 +1367,6 @@ else {
           const host = store.settings().smtpHost.toLowerCase();
           if (host !== "smtp.zoho.com" && host !== "smtppro.zoho.com")
             throw new Error("请先在设置中选择并保存 Zoho Mail 账户");
-          codexGmail.close();
-          googleGmail.close();
           store.mutate((s) => {
             s.settings.inboxProvider = "zoho-imap";
           });
@@ -1075,6 +1378,7 @@ else {
         }
         if (action.type === "cancel") {
           codexGmail.cancel();
+          googleGmail.cancel();
           return;
         }
         if (action.type === "disconnect") {
@@ -1089,10 +1393,15 @@ else {
           // Leaving the account drops cached bodies so mail content does not linger.
           store.clearMailBodies();
           mailbox?.connectionChanged();
+          savedMailboxMonitor?.refresh();
         }
       });
-      handle("gmail:mailbox", () => mailbox.snapshot());
-      handle("gmail:sync", () => mailbox.refresh());
+      handle("gmail:mailbox", () => mailboxSnapshot());
+      handle("gmail:sync", async () => {
+        savedMailboxMonitor?.refresh();
+        await mailbox.refresh();
+        return mailboxSnapshot();
+      });
       handle("gmail:dismiss-new", () => mailbox.dismissNew());
       handle("gmail:inbox", async () => (await mailbox.refresh()).messages);
       handle("gmail:search", async (data) => {
@@ -1107,11 +1416,9 @@ else {
         )
           throw new Error("邮箱已切换，请重新搜索");
         mailbox.registerSearch(result.messages);
-        if (identity.email && query.folder === "inbox") {
-          const next = store.get();
-          if (collectReplies(next, identity.email, result.messages))
-            store.save(next);
-        }
+        if (identity.email && query.folder === "inbox")
+          collectMailboxReplies(identity.email, result.messages, currentMailboxId());
+        if (identity.email && query.folder === "sent") collectMailboxSent(identity.email, result.messages);
         return result;
       });
       const sentIdentity = () => {
@@ -1119,6 +1426,7 @@ else {
         const status = source.status();
         return {
           source,
+          account: status.email,
           revision: status.connectionRevision,
           key: status.email ? `sent:${status.provider}:${status.email.toLowerCase()}` : undefined,
         };
@@ -1141,6 +1449,7 @@ else {
             throw new Error("邮箱已切换，请重新打开已发送邮件");
           if (version === sentVersion && identity.key) {
             try { store.saveMailboxSnapshot(identity.key, messages); } catch {}
+            if (identity.account) collectMailboxSent(identity.account, messages);
           }
           return version === sentVersion ? messages : store.mailboxSnapshot(identity.key!) ?? [];
         }).finally(() => {
@@ -1156,7 +1465,10 @@ else {
         const cached = store.mailboxSnapshot(key) as InboxMessage[] | undefined;
         if (cached) store.saveMailboxSnapshot(key, cached.filter((mail) => !removed.has(mail.id)));
       };
-      handle("gmail:more", () => mailbox.loadMore());
+      handle("gmail:more", async () => {
+        await mailbox.loadMore();
+        return mailboxSnapshot();
+      });
       handle("gmail:sender-icons", (data) =>
         senderIcons.list(senderIconRequestSchema.parse(data)),
       );
@@ -1196,22 +1508,40 @@ else {
       window.on("closed", () => {
         window = null;
       });
+      window.webContents.on("render-process-gone", (_event, details) => {
+        logger?.error("renderer", "Render process gone", details);
+      });
       if (dev) void window.loadURL("http://127.0.0.1:5173");
       else void window.loadFile(renderer);
       window.webContents.once("did-finish-load", () => {
-        setImmediate(() => { if (window) void restoreMailbox(); });
+        setImmediate(() => {
+          if (!window) return;
+          void restoreMailbox();
+          if (store.settings().inboxProvider !== "google-api" &&
+              (store.secret(GOOGLE_ACCOUNTS_SECRET) || store.secret("google-gmail-api:token")))
+            void googleGmail.restore().catch(() => {});
+          savedMailboxMonitor?.start();
+          updater?.start();
+        });
       });
     })
-    .catch((error) => {
+    .catch(async (error) => {
+      logger?.error("app", "Startup failed", error);
+      await logger?.flush();
       console.error(error);
       app.quit();
     });
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", () => {
+    updater?.stop();
     subscriptionThanks?.stop();
     modelAuth?.cancel();
     mailbox?.stop();
+    savedMailboxMonitor?.stop();
+    for (const source of savedImap.values()) source.close();
+    savedImap.clear();
     qqMail?.close();
+    void googleGmail?.close();
     mailNotification?.close();
     codexGmail?.close();
     mailer?.stop();

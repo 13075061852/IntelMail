@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Database } from "lucide-react";
 import { api, isDesktop } from "./bridge";
 import { Dialog } from "./Dialog";
 import type { BackupPreview } from "../shared/backup";
@@ -57,75 +58,82 @@ export function WorkspacePanel({
   }
   return (
     <section className="settings-section workspace-panel">
-      <div className="section-title">
-        <h2>工作区数据</h2>
-      </div>
-      <div className="action-row">
-        <button
-          type="button"
-          className="button"
-          disabled={busy || !isDesktop}
-          onClick={() => void run({ type: "export" })}
-        >
-          导出业务备份
-        </button>
-        <button
-          type="button"
-          className="button"
-          disabled={busy || !isDesktop}
-          onClick={() => void run({ type: "backup-preview" })}
-        >
-          恢复备份
-        </button>
+      <div className="section-title workspace-panel-header">
+        <span className="section-title-group">
+          <Database size={18} aria-hidden="true" />
+          <h2>工作区数据</h2>
+        </span>
+        <div className="action-row workspace-panel-actions">
+          <button
+            type="button"
+            className="button"
+            disabled={busy || !isDesktop}
+            onClick={() => void run({ type: "export" })}
+          >
+            导出业务备份
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={busy || !isDesktop}
+            onClick={() => void run({ type: "backup-preview" })}
+          >
+            恢复备份
+          </button>
+        </div>
       </div>
       {message && (
-        <div role="status" className="save-state">
+        <div role="status" className="save-state workspace-panel-feedback">
           {message}
         </div>
       )}
       {error && (
-        <div role="alert" className="warning">
+        <div role="alert" className="warning workspace-panel-feedback">
           {error}
         </div>
       )}
       {status?.path && (
         <div className="workspace-import">
-          <strong>名单同步</strong>
-          <div className="file-path" title={status.path}>
-            {status.path}
-          </div>
-          <div className="save-state">
-            {status.running ? "同步中" : status.paused ? "已暂停" : "监控中"}
-            {status.lastAt &&
-              ` · ${new Date(status.lastAt).toLocaleString()} · 新增 ${status.added ?? 0}`}
+          <div className="workspace-import-row">
+            <div className="workspace-import-meta">
+              <strong>名单同步</strong>
+              <div className="file-path" title={status.path}>
+                {status.path}
+              </div>
+              <div className="save-state">
+                {status.running ? "同步中" : status.paused ? "已暂停" : "监控中"}
+                {status.lastAt &&
+                  ` · ${new Date(status.lastAt).toLocaleString()} · 新增 ${status.added ?? 0}`}
+              </div>
+            </div>
+            <div className="action-row workspace-import-actions">
+              {(
+                ["retry", status.paused ? "resume" : "pause", "remove"] as const
+              ).map((action) => (
+                <button
+                  type="button"
+                  className="button"
+                  key={action}
+                  disabled={busy || status.running}
+                  onClick={() => void run({ type: "import-control", action })}
+                >
+                  {
+                    {
+                      retry: "立即同步",
+                      resume: "恢复",
+                      pause: "暂停",
+                      remove: "取消监控",
+                    }[action]
+                  }
+                </button>
+              ))}
+            </div>
           </div>
           {status.error && (
             <div className="warning" role="alert">
               {status.error}
             </div>
           )}
-          <div className="action-row">
-            {(
-              ["retry", status.paused ? "resume" : "pause", "remove"] as const
-            ).map((action) => (
-              <button
-                type="button"
-                className="button"
-                key={action}
-                disabled={busy || status.running}
-                onClick={() => void run({ type: "import-control", action })}
-              >
-                {
-                  {
-                    retry: "立即同步",
-                    resume: "恢复",
-                    pause: "暂停",
-                    remove: "取消监控",
-                  }[action]
-                }
-              </button>
-            ))}
-          </div>
         </div>
       )}
       {!!state.contactRules?.length && (

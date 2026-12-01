@@ -53,6 +53,12 @@ export type DraftTranslation = {
   sourceSubject: string;
   sourceBody: string;
 };
+export type DraftOrigin = {
+  kind: "ai" | "manual";
+  previousVersion?: number;
+  revisionFeedback?: string;
+  templates?: { name: string; subject: string; body: string }[];
+};
 export type Draft = {
   /** Company identity used when this outreach was generated. */
   company?: Company;
@@ -67,6 +73,10 @@ export type Draft = {
   /** How long this version took to produce, from agent start to saved draft. */
   durationMs?: number;
   feedback?: string;
+  origin?: DraftOrigin;
+  approvedAt?: string;
+  rejectedAt?: string;
+  reviewHistory?: { at: string; action: "approved" | "rejected"; feedback?: string }[];
 };
 export type Customer = CustomerInput & {
   id: string;
@@ -77,6 +87,8 @@ export type Customer = CustomerInput & {
   researchNotes?: string;
   sources: Source[];
   drafts: Draft[];
+  archivedDrafts?: Draft[];
+  generationFailures?: { at: string; reason: string; origin?: DraftOrigin }[];
   error?: string;
   messageId?: string;
   providerMessageId?: string;
@@ -85,6 +97,7 @@ export type Customer = CustomerInput & {
   senderAccount?: string;
   /** Saved sending-account identifier used to deliver even when it is not active. */
   senderAccountId?: string;
+  sendRetry?: { attempts: number; nextAt: number };
   blocked: boolean;
 };
 export type Company = {
@@ -176,6 +189,8 @@ export type AppState = {
   settings: Settings;
   audit: Audit[];
   queuePaused: boolean;
+  manualQueuePaused?: boolean;
+  pausedMailSenders?: Record<string, { email: string; reason: string; retryAt?: number; attempts?: number }>;
   demo: boolean;
 };
 export type Command =
@@ -226,6 +241,7 @@ export type Command =
       smtpPassword?: string;
     }
   | { type: "pause"; paused: boolean }
+  | { type: "resume-mail-sender"; id: string }
   | { type: "demo" }
   | { type: "clearDemo" };
 export interface Bridge {
@@ -248,6 +264,13 @@ export interface Bridge {
   websiteInquiries(
     action: import("./website-inquiries.js").WebsiteInquiriesRequest,
   ): Promise<import("./website-inquiries.js").WebsiteInquiriesResult>;
+  getAppUpdate(): Promise<import("./app-update.js").AppUpdateState>;
+  appUpdateAction(
+    action: import("./app-update.js").AppUpdateAction,
+  ): Promise<import("./app-update.js").AppUpdateState>;
+  onAppUpdate(
+    callback: (state: import("./app-update.js").AppUpdateState) => void,
+  ): () => void;
   setWindowCloseGuard?(enabled: boolean): Promise<void>;
   closeWindow?(): Promise<void>;
   onWindowClose?(callback: () => void): () => void;
@@ -264,10 +287,21 @@ export interface Bridge {
   mailDraftAction(
     action: import("./outgoing.js").MailDraftAction,
   ): Promise<import("./outgoing.js").MailDraft>;
+  readCustomerReply(request: {
+    customerId: string;
+    account: string;
+    messageId: string;
+  }): Promise<import("./gmail.js").InboxMessage>;
+  linkCustomerMail(request: { customerId: string; account: string; messageId: string }): Promise<void>;
+  readTimelineSent(request: { customerId: string; sendRecordId: string }): Promise<string>;
   getGmail(): Promise<import("./gmail.js").GmailStatus>;
-  /** Import Google OAuth client or Pub/Sub service account JSON locally. */
-  googleCredential(kind: "oauth" | "pubsub"): Promise<{
+  /** Import or manually save Google OAuth client / Pub/Sub / unified bundle credentials locally. */
+  googleCredential(
+    kind: "bundle" | "oauth" | "pubsub",
+    text?: string,
+  ): Promise<{
     canceled: boolean;
+    imported?: { oauth: boolean; pubsub: boolean };
     status?: import("./gmail.js").GmailStatus;
   }>;
   getMailbox(): Promise<import("./gmail.js").MailboxSnapshot>;
@@ -406,6 +440,8 @@ export const emptyState = (): AppState => ({
   demo: false,
 });
 export const latest = (c: Customer) => c.drafts.at(-1);
+export const nextDraftVersion = (c: Customer) =>
+  Math.max(latest(c)?.version ?? 0, c.archivedDrafts?.at(-1)?.version ?? 0) + 1;
 /** Sender-specific company identity, with the original global profile as fallback. */
 export const companyForSender = (state: AppState, account?: string) =>
   (account && state.companyProfiles?.[account.toLowerCase()]) || state.company;
@@ -520,6 +556,7 @@ export function applyCommand(original: AppState, command: Command): AppState {
     );
     if (s.settings.mailAccounts.length === before)
       throw new Error("邮箱账户不存在或已删除");
+    if (s.pausedMailSenders) delete s.pausedMailSenders[`smtp:${command.id}`];
     log(s, "删除邮箱账户", command.id);
     return s;
   }
@@ -577,7 +614,6 @@ export function applyCommand(original: AppState, command: Command): AppState {
     if (command.outcome === "sent") c.sentAt ??= record?.submittedAt ?? now();
     c.error = undefined;
     if (latest(c)) latest(c)!.approvedVersion = undefined;
-    s.queuePaused = true;
     log(
       s,
       "人工核查",
@@ -626,6 +662,11 @@ export function applyCommand(original: AppState, command: Command): AppState {
   }
   if (command.type === "pause") {
     s.queuePaused = command.paused;
+    s.manualQueuePaused = command.paused;
+    return s;
+  }
+  if (command.type === "resume-mail-sender") {
+    if (s.pausedMailSenders) delete s.pausedMailSenders[command.id];
     return s;
   }
   if (command.type === "import") {
@@ -773,6 +814,7 @@ export function applyCommand(original: AppState, command: Command): AppState {
       if (!c) throw new Error("客户不存在");
       if (!['review', 'approved'].includes(c.status) || !c.drafts.length)
         throw new Error(`${c.name} 当前没有可删除的开发信`);
+      (c.archivedDrafts ??= []).push(...c.drafts);
       c.drafts = [];
       c.status = "new";
       log(s, "删除开发信", c.name, c.id);
@@ -785,12 +827,13 @@ export function applyCommand(original: AppState, command: Command): AppState {
     if (!command.subject.trim() || !command.body.trim())
       throw new Error("主题和正文不能为空");
     c.drafts.push({
+      origin: { kind: "manual", previousVersion: latest(c)?.version },
       company: latest(c)?.company
         ? structuredClone(latest(c)!.company)
         : undefined,
       subject: command.subject,
       body: command.body,
-      version: (latest(c)?.version ?? 0) + 1,
+      version: nextDraftVersion(c),
       createdAt: now(),
     });
     c.status = "review";
@@ -805,8 +848,11 @@ export function applyCommand(original: AppState, command: Command): AppState {
       if (c.status !== "review" || !d || c.blocked)
         throw new Error(`${c.name} 无法审批`);
       d.approvedVersion = d.version;
+      d.approvedAt = now();
+      (d.reviewHistory ??= []).push({ at: d.approvedAt, action: "approved" });
       d.approvedRecipient = c.email.toLowerCase();
       d.approvedCompany = structuredClone(s.company);
+      delete c.sendRetry;
       c.status = "approved";
       // A chosen saved sender can queue immediately even when it is not the
       // account currently open in the inbox.
@@ -839,12 +885,15 @@ export function applyCommand(original: AppState, command: Command): AppState {
       if (!command.feedback.trim()) throw new Error("请填写重写意见");
       d.approvedVersion = undefined;
       d.feedback = command.feedback;
+      d.rejectedAt = now();
+      (d.reviewHistory ??= []).push({ at: d.rejectedAt, action: "rejected", feedback: command.feedback });
       // Rejected drafts return directly to the rewrite queue; there is no
       // intermediate "待重写" status for the user to manage.
       c.status = "new";
     } else if (command.type === "cancel") {
       if (c.status !== "queued") throw new Error("仅可取消尚未发送的排队邮件");
       c.status = "approved";
+      delete c.sendRetry;
     } else if (command.type === "block") {
       if (c.status === "sending") throw new Error("邮件正在提交，暂时不能更改");
       c.blocked = !c.blocked;

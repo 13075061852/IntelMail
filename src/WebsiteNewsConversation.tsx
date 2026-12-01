@@ -62,9 +62,9 @@ export function WebsiteNewsConversation({ turns, pending, hasDraft, canWrite, in
         <div className="website-news-chat-responses">
           {turn.entries.map((entry, index) => {
             if (entry.type === "draft") return <article className="website-news-chat-draft" key={index}>
-              <strong>{entry.draft.titleZh}</strong>
-              <p>{entry.draft.excerptZh}</p>
-              <details><summary>查看中文正文</summary><div>{entry.draft.markdownZh}</div></details>
+              <strong>{entry.draft.titleEn}</strong>
+              <p>{entry.draft.excerptEn}</p>
+              <details><summary>查看英文正文</summary><div>{entry.draft.markdownEn}</div></details>
             </article>;
             if (entry.type === "image") {
               const { role, assetId } = entry;

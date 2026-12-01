@@ -106,6 +106,20 @@
   flex: 0 0 auto;
   color: var(--accent);
 }
+.select-trigger .select-value:has(+ .select-unread),
+.select-option > span:first-child:has(+ .select-unread) {
+  flex: 1 1 auto;
+}
+.select-unread {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 8px;
+  background: #fff0ed;
+  color: #ac4131;
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
 @keyframes select-in {
   from {
     opacity: 0;

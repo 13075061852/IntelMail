@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { Ellipsis, Globe, Loader2, MessageCircle, Pencil, Send, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { ChatConversation, ChatThreads, WebsiteAdminAction } from "../shared/website-admin";
@@ -7,15 +8,47 @@ import { api } from "./bridge";
 import { Dialog } from "./Dialog";
 import { websiteAdminError } from "./WebsiteAdminError";
 import { WebsiteChatSnippets } from "./WebsiteChatSnippets";
-import "flag-icons/css/flag-icons.min.css";
 import "./website-admin.css";
 
 const sessionRegions = new Map<string, string | null>();
+const flagLoaders = import.meta.glob<string>(
+  "../node_modules/flag-icons/flags/4x3/*.svg",
+  { query: "?url", import: "default" },
+);
+const flagUrlCache = new Map<string, string>();
 
 function VisitorRegion({ code }: { code: string | null | undefined }) {
+  const lower = code?.toLowerCase();
   const name = code && chatRegionName(code);
-  if (code && name) return <span className={`website-chat-region fi fi-${code.toLowerCase()}`} role="img"
-    aria-label={`推测地区：${name}`} title={`推测地区：${name}`} />;
+  const [flagUrl, setFlagUrl] = useState<string | undefined>(() =>
+    lower ? flagUrlCache.get(lower) : undefined,
+  );
+  useEffect(() => {
+    if (!lower || !name) {
+      setFlagUrl(undefined);
+      return;
+    }
+    const cached = flagUrlCache.get(lower);
+    if (cached) {
+      setFlagUrl(cached);
+      return;
+    }
+    const loader = flagLoaders[`../node_modules/flag-icons/flags/4x3/${lower}.svg`];
+    if (!loader) {
+      setFlagUrl(undefined);
+      return;
+    }
+    let active = true;
+    void loader().then((url) => {
+      flagUrlCache.set(lower, url);
+      if (active) setFlagUrl(url);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [lower, name]);
+  if (code && name && flagUrl) return <img className="website-chat-region fi" src={flagUrl}
+    alt={`推测地区：${name}`} title={`推测地区：${name}`} width={16} height={12} />;
+  if (code && name) return <span className="website-chat-region website-chat-region-code" role="img"
+    aria-label={`推测地区：${name}`} title={`推测地区：${name}`}>{code}</span>;
   return <span className="website-chat-region website-chat-region-unknown" role="img" aria-label="地区未确定" title="地区未确定">
     <Globe size={13} aria-hidden="true" />
   </span>;

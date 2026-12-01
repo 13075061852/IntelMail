@@ -686,8 +686,8 @@ td:first-child {
 .queue-data-table th:nth-child(5) {
   width: 190px;
 }
-.queue-data-table th:nth-child(6) {
-  width: 110px;
+.queue-data-table .queue-result-col {
+  width: 220px;
 }
 .queue-data-table th:nth-child(7) {
   width: 80px;
@@ -771,6 +771,30 @@ tbody tr.active-row td:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.meta-cell > .queue-error-text {
+  max-height: 48px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 16px;
+  text-align: left;
+  color: #963d32;
+}
+.queue-account-pause {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  color: #963d32;
+  overflow-wrap: anywhere;
+}
+.queue-account-pause button {
+  flex-shrink: 0;
 }
 th.meta-col {
   white-space: nowrap;
@@ -1230,6 +1254,12 @@ tr:hover .row-arrow,
 .customer-reply-toggle small {
   color: var(--muted);
   font-size: 10.5px;
+}
+.customer-reply-snippet {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .customer-reply-toggle svg {
   transition: transform 0.15s;

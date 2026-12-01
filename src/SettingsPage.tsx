@@ -31,6 +31,7 @@ import { ModelSettings } from "./ModelAuth";
 import { Select } from "./Select";
 import { finishFormSave, navigateSafely, useDirtyForm } from "./UnsavedChanges";
 import { WorkspacePanel } from "./WorkspacePanel";
+import { UpdatePanel } from "./UpdatePanel";
 import "./company-page.css";
 type ProductCatalog = Awaited<ReturnType<typeof api.getProductCatalog>>;
 
@@ -695,6 +696,17 @@ export function SettingsForm({
             <div className="settings-main">
               <ModelSettings settings={s} />
               <MailAccounts settings={s} save={save} busy={busy} />
+              <WorkspacePanel
+                state={state}
+                command={async (c) => {
+                  try {
+                    await api.command(c);
+                    return true;
+                  } catch {
+                    return false;
+                  }
+                }}
+              />
             </div>
             <aside className="settings-side">
               <section className="settings-section settings-analysis">
@@ -795,17 +807,7 @@ export function SettingsForm({
                   </label>
                 </div>
               </section>
-              <WorkspacePanel
-                state={state}
-                command={async (c) => {
-                  try {
-                    await api.command(c);
-                    return true;
-                  } catch {
-                    return false;
-                  }
-                }}
-              />
+              <UpdatePanel />
             </aside>
           </div>
         </form>

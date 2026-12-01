@@ -45,9 +45,11 @@ import {
   type SenderAccount,
 } from "../shared/domain";
 import { draftDurationLabel, draftTimeLabel } from "../shared/draft-timing";
+import { isMailQueuePaused } from "../shared/mail-queue";
 import { contentLanguage, contentLanguageOptions, type ContentLanguage } from "../shared/content-languages";
 import { displayError } from "../shared/error-text";
-import type { InboxMessage } from "../shared/gmail";
+import type { CustomerReply } from "../shared/workspace";
+import { countRecentUnread, mailTimestamp, recentMailboxLimit } from "../shared/gmail";
 import { websitePendingCount } from "../shared/website-inquiries";
 import { api, isDesktop } from "./bridge";
 import { CustomerEditForm, ImportCustomers } from "./CustomerForms";
@@ -76,6 +78,7 @@ import {
   useDirtyForm,
   finishFormSave,
 } from "./UnsavedChanges";
+import { useAppUpdate } from "./UpdatePanel";
 import "./settings.css";
 import "./ui-consistency.css";
 const CompanyForm = React.lazy(() =>
@@ -95,6 +98,9 @@ const SettingsForm = React.lazy(() =>
 );
 const MailEditor = React.lazy(() =>
   import("./ReviewPanels").then((m) => ({ default: m.MailEditor })),
+);
+const CustomerTimeline = React.lazy(() =>
+  import("./CustomerTimeline").then((m) => ({ default: m.CustomerTimeline })),
 );
 const QueueSummary = React.lazy(() =>
   import("./ReviewPanels").then((m) => ({ default: m.QueueSummary })),
@@ -140,13 +146,17 @@ function useWindowWidth() {
   return width;
 }
 /** The send center shows where each mail stands in time, not just its status. */
-function queueTimeLabel(customer: Customer) {
+function queueTimeLabel(customer: Customer, accountPauseReason?: string) {
   if (customer.status === "sent" && customer.sentAt)
     return draftTimeLabel(customer.sentAt);
   if (customer.status === "sending") return "正在发送";
-  if (customer.status === "queued") return "等待发送";
-  if (customer.status === "failed") return customer.error || "发送失败";
-  if (customer.status === "uncertain") return "结果待核查";
+  if (customer.status === "queued") {
+    if (customer.sendRetry)
+      return `待补发 · 第 ${customer.sendRetry.attempts} 次失败 · ${displayError(customer.error)}`;
+    return accountPauseReason || "等待发送";
+  }
+  if (customer.status === "failed" || customer.status === "uncertain")
+    return displayError(customer.error) || (customer.status === "failed" ? "发送失败" : "结果待核查");
   return "";
 }
 const navGroups = [
@@ -174,6 +184,15 @@ const isWebsitePage = (page: string) =>
   ["website-inquiries", "website-news", "website-chat", "website-products"].includes(page);
 const emptyCustomers: Customer[] = [];
 const lastTemplateSelectionKey = "intelmail.lastTemplateSelection";
+const customerSearchCache = new WeakMap<Customer, string>();
+function customerSearchText(c: Customer) {
+  let text = customerSearchCache.get(c);
+  if (text === undefined) {
+    text = `${c.name} ${c.email} ${c.contact} ${c.country} ${c.industry} ${c.senderAccount ?? ""} ${latest(c)?.subject ?? ""} ${c.workflow?.tags.join(" ") ?? ""} ${JSON.stringify(c.sourceRows ?? [])}`.toLowerCase();
+    customerSearchCache.set(c, text);
+  }
+  return text;
+}
 function useWebsiteCount(type: "list" | "chat-threads", paused = false) {
   const [count, setCount] = useState(0);
   const revision = useRef(0);
@@ -211,10 +230,17 @@ function useWebsiteCount(type: "list" | "chat-threads", paused = false) {
   return { count, update };
 }
 function App() {
+  const appUpdate = useAppUpdate();
   const mailbox = useMailbox();
-  const mailboxUnread = mailbox.messages.filter((mail) => mail.unread).length;
+  const mailboxUnread = mailbox.unreadByAccount
+    ? Object.values(mailbox.unreadByAccount).reduce((sum, count) => sum + count, 0)
+    : countRecentUnread(mailbox.messages);
   const websitePending = useWebsiteCount("list");
   const [state, setState] = useState<AppState>();
+  const customersWithReplies = useMemo(() =>
+    new Set(state?.customerReplies?.map((reply) => reply.customerId)),
+    [state?.customerReplies],
+  );
   const [senderAccounts, setSenderAccounts] = useState<SenderAccount[]>([]);
   const [queueSenderId, setQueueSenderId] = useState("");
   const queueSenderMailboxRef = useRef("");
@@ -258,14 +284,23 @@ function App() {
   const [previewTemplateId, setPreviewTemplateId] = useState<string>();
   const [outreachLanguage, setOutreachLanguage] = useState("");
   const generationProgress = useGenerationProgress();
-  const writingIds = new Set(
-    generationProgress?.running
-      ? [...generationProgress.active, ...generationProgress.pending].map((task) => task.customerId)
-      : [],
+  const writingIds = useMemo(
+    () =>
+      new Set(
+        generationProgress?.running
+          ? [...generationProgress.active, ...generationProgress.pending].map(
+              (task) => task.customerId,
+            )
+          : [],
+      ),
+    [generationProgress],
   );
   const readyGenerateIds = pendingGenerateIds.filter((id) => !writingIds.has(id));
   const leadJob = useLeadJob();
   const [tab, setTab] = useState("mail");
+  useEffect(() => {
+    if (tab === "timeline" && mailbox.account) void api.gmailSent().catch(() => {});
+  }, [mailbox.account, tab]);
   /** Set when a generation task asks to open one customer across a page change. */
   const locateTarget = useRef<string | undefined>(undefined);
   const [editorDirty, setEditorDirty] = useState(false);
@@ -326,7 +361,7 @@ function App() {
           setActiveId(undefined);
         });
       }),
-    [editorDirty],
+    [],
   );
   const refresh = () => api.getState().then(setState);
   /** A customer holding a draft is reviewed in the approval center, not the list. */
@@ -395,14 +430,14 @@ function App() {
   }
   /** Approval also parks the mail in the send center when it can be sent. */
   async function approve(ids: string[], senderAccountId: string) {
+    let next: AppState | undefined;
     if (
-      !(await run(() =>
-        api.command({ type: "approve", ids, senderAccountId }),
-      ))
+      !(await run(async () => {
+        next = await api.command({ type: "approve", ids, senderAccountId });
+      }))
     )
       return false;
-    const next = await api.getState();
-    const queued = next.customers.filter(
+    const queued = (next?.customers ?? []).filter(
       (c) => ids.includes(c.id) && c.status === "queued",
     ).length;
     setToast(
@@ -474,21 +509,22 @@ function App() {
   };
   const hasQuery = Boolean(deferredQuery);
   const searchIndex = useMemo(
-    () => hasQuery
-      ? new Map(
-        (state?.customers ?? []).map((c) => [
-          c.id,
-          `${c.name} ${c.email} ${c.contact} ${c.country} ${c.industry} ${c.senderAccount ?? ""} ${latest(c)?.subject ?? ""} ${c.workflow?.tags.join(" ") ?? ""} ${JSON.stringify(c.sourceRows ?? [])}`.toLowerCase(),
-        ]),
-      )
-      : undefined,
+    () =>
+      hasQuery
+        ? new Map(
+            (state?.customers ?? []).map((c) => [c.id, customerSearchText(c)]),
+          )
+        : undefined,
     [hasQuery, state?.customers],
   );
   useEffect(() => {
     setSelected(new Set());
   }, [query, filter, queueSenderFilter]);
   const all = state?.customers ?? emptyCustomers;
-  const reviewCount = all.filter((c) => c.status === "review").length;
+  const reviewCount = useMemo(
+    () => all.filter((c) => c.status === "review").length,
+    [all],
+  );
   const base = useMemo(() => {
     if (page === "review") return all.filter((c) => ["review", "approved"].includes(c.status));
     if (page === "queue") return all.filter((c) =>
@@ -496,23 +532,25 @@ function App() {
     );
     return all;
   }, [all, page]);
-  const queueSenders = Array.from(
-    new Set(
-      [...senderAccounts.map((account) => account.email), ...base.map((c) => c.senderAccount)]
-        .filter((email): email is string => !!email)
-        .map((email) => email.trim()),
-    ),
-  ).sort((a, b) => a.localeCompare(b));
-  const queueSenderOptions = [
-    { value: "all", label: "发件账号" },
-    ...queueSenders.map((email) => ({
-      value: email.toLowerCase(),
-      label: email,
-    })),
-    ...(base.some((customer) => !customer.senderAccount)
-      ? [{ value: "unassigned", label: "未设置发件账号" }]
-      : []),
-  ];
+  const queueSenderOptions = useMemo(() => {
+    const senders = Array.from(
+      new Set(
+        [...senderAccounts.map((account) => account.email), ...base.map((c) => c.senderAccount)]
+          .filter((email): email is string => !!email)
+          .map((email) => email.trim()),
+      ),
+    ).sort((a, b) => a.localeCompare(b));
+    return [
+      { value: "all", label: "发件账号" },
+      ...senders.map((email) => ({
+        value: email.toLowerCase(),
+        label: email,
+      })),
+      ...(base.some((customer) => !customer.senderAccount)
+        ? [{ value: "unassigned", label: "未设置发件账号" }]
+        : []),
+    ];
+  }, [base, senderAccounts]);
   const senderColorByEmail = useMemo(
     () => new Map(senderAccounts.map((account) => [account.email.toLowerCase(), account.color || defaultMailAccountColor(account.id)])),
     [senderAccounts],
@@ -548,6 +586,18 @@ function App() {
     // Reveal explicit selections without pulling the scroll position back on list refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, customerWindow.ready, page, narrowWorkspace, narrowWorkspaceDetail]);
+  const activeReplies = useMemo(
+    () =>
+      active
+        ? (state?.customerReplies ?? [])
+            .filter((r) => r.customerId === active.id)
+            .sort(
+              (a, b) =>
+                mailTimestamp(b.message.date) - mailTimestamp(a.message.date),
+            )
+        : [],
+    [active, state?.customerReplies],
+  );
   if (!state)
     return (
       <div className="loading">
@@ -556,7 +606,7 @@ function App() {
     );
   const historicalSend =
     active && ["sent", "uncertain"].includes(active.status)
-      ? state.sendRecords?.findLast((r) => r.customerId === active.id)
+      ? state.sendRecords?.findLast((r) => r.customerId === active.id && !r.mailDraftId)
       : undefined;
   // An empty workspace keeps the full width so the list can show its own hints.
   const showDetail = permanent ? wide && base.length > 0 : !!active;
@@ -569,13 +619,11 @@ function App() {
     !!generationProgress?.running &&
     generationProgress.active.some((task) => task.customerId === activeId);
   const activeInWritingQueue = !!activeId && writingIds.has(activeId);
-  const activeReplies = active
-    ? (state.customerReplies ?? [])
-        .filter(
-          (r) => r.customerId === active.id && r.account === mailbox.account,
-        )
-        .map((r) => r.message)
-    : [];
+  const composerCustomer = replyComposer && all.find(customer => customer.id === replyComposer.customerId);
+  const composerReply = replyComposer?.replyMessageId && state.customerReplies?.find(reply =>
+    reply.customerId === replyComposer.customerId && reply.message.id === replyComposer.replyMessageId && reply.account === replyComposer.account);
+  const composerSend = replyComposer?.followUpSendId && state.sendRecords?.find(record =>
+    record.customerId === replyComposer.customerId && record.id === replyComposer.followUpSendId);
   const columnCount = 4 + listColumns.length + (page === "review" || page === "queue" ? 2 : 0) + (queueMeta ? 3 : 0);
   const allSelected = rows.length > 0 && rows.every((customer) => selected.has(customer.id));
   const chosen = selected.size ? all.filter((c) => selected.has(c.id)) : emptyCustomers;
@@ -656,7 +704,7 @@ function App() {
                     : n.id === "website-chat" && websiteChatUnread.count > 0 ? `${websiteChatUnread.count} 条在线消息未读` : undefined}
                   title={
                     n.id === "inbox"
-                      ? `最近邮件中 ${mailboxUnread} 封未读`
+                      ? `各邮箱最近 ${recentMailboxLimit} 封邮件中，共 ${mailboxUnread} 封未读`
                       : n.id === "website-inquiries" && websitePending.count > 0
                         ? `${websitePending.count} 条网站留言待回复`
                         : n.id === "website-chat" && websiteChatUnread.count > 0
@@ -691,11 +739,23 @@ function App() {
             className={`nav-item ${page === "settings" ? "active" : ""}`}
             aria-label="设置"
             aria-current={page === "settings" ? "page" : undefined}
-            title="设置"
+            title={
+              appUpdate?.phase === "downloaded"
+                ? `设置 · v${appUpdate.availableVersion} 可安装`
+                : appUpdate?.phase === "available"
+                  ? `设置 · 发现新版本 v${appUpdate.availableVersion}`
+                  : "设置"
+            }
             onClick={() => switchPage("settings")}
           >
             <Settings2 size={18} />
             <span>设置</span>
+            {(appUpdate?.phase === "available" ||
+              appUpdate?.phase === "downloaded") && (
+              <b className="unread-count" aria-hidden="true">
+                {appUpdate.phase === "downloaded" ? "装" : "新"}
+              </b>
+            )}
           </button>
           <div className="profile">
             <span
@@ -755,15 +815,15 @@ function App() {
                     <button
                       className="button"
                       onClick={() =>
-                        command({ type: "pause", paused: !state.queuePaused })
+                        command({ type: "pause", paused: !isMailQueuePaused(state) })
                       }
                     >
-                      {state.queuePaused ? (
+                      {isMailQueuePaused(state) ? (
                         <Play size={15} />
                       ) : (
                         <Pause size={15} />
                       )}{" "}
-                      {state.queuePaused ? "恢复队列" : "暂停队列"}
+                      {isMailQueuePaused(state) ? "恢复队列" : "暂停队列"}
                     </button>
                   ) : (
                     <>
@@ -829,6 +889,16 @@ function App() {
                   onStop={() => void api.cancelLeadDiscovery()}
                 />
               )}
+              {page === "queue" && Object.entries(state.pausedMailSenders ?? {}).map(([id, sender]) => (
+                <div className="queue-account-pause" key={id}>
+                  <span>
+                    <strong>{sender.email} {sender.retryAt ? "连接异常，待自动恢复" : "已暂停"}</strong> · {sender.reason}
+                  </span>
+                  <button className="button" type="button" onClick={() => command({ type: "resume-mail-sender", id })}>
+                    恢复账号
+                  </button>
+                </div>
+              ))}
               <div className={`content-workspace${narrowWorkspaceDetail ? " review-detail-only" : ""}`}>
                 <section
                   className={`list-pane ${showDetail ? "with-detail" : ""}`}
@@ -952,7 +1022,7 @@ function App() {
                           {queueMeta && (
                             <>
                               <th className="meta-col">收件邮箱</th>
-                              <th className="meta-col">发送时间</th>
+                              <th className="meta-col queue-result-col">发送时间 / 失败原因</th>
                               <th className="meta-col">用时</th>
                             </>
                           )}
@@ -968,6 +1038,13 @@ function App() {
                         )}
                         {rows.slice(customerWindow.start, customerWindow.end).map((c, offset) => {
                           const index = customerWindow.start + offset;
+                          const accountPause = c.status === "queued" && c.senderAccountId
+                            ? state.pausedMailSenders?.[c.senderAccountId]
+                            : undefined;
+                          const accountStatus = accountPause
+                            ? `${accountPause.retryAt ? "账号待自动恢复" : "账号已暂停"} · ${accountPause.reason}`
+                            : undefined;
+                          const queueError = displayError(c.error) || accountStatus;
                           return (
                           <tr
                             key={c.id}
@@ -1005,13 +1082,7 @@ function App() {
                                 <div>
                                   <strong title={c.name}>
                                     {c.name || c.email || "未命名客户"}
-                                    {c.email &&
-                                      c.sentAt &&
-                                      state.customerReplies?.some(
-                                        (reply) =>
-                                          reply.customerId === c.id &&
-                                          reply.account === mailbox.account,
-                                      ) && (
+                                    {customersWithReplies.has(c.id) && (
                                         <span
                                           className="customer-reply-dot"
                                           title="有客户回复"
@@ -1078,8 +1149,12 @@ function App() {
                                   <span>{c.email}</span>
                                 </td>
                                 <td className="meta-cell">
-                                  <span title={displayError(c.error)}>
-                                    {queueTimeLabel(c)}
+                                  <span
+                                    className={queueError ? "queue-error-text" : undefined}
+                                    title={queueError}
+                                    tabIndex={queueError ? 0 : undefined}
+                                  >
+                                    {queueTimeLabel(c, accountStatus)}
                                   </span>
                                 </td>
                                 <td className="meta-cell">
@@ -1246,7 +1321,7 @@ function App() {
                       {rows.length} {page === "queue" ? "封邮件" : "位客户"}
                     </span>
                     {page === "queue" ? (
-                      <QueueSummary paused={state.queuePaused} />
+                      <QueueSummary paused={isMailQueuePaused(state)} />
                     ) : (
                       state.demo && <span>示例数据 · 不会发送邮件</span>
                     )}
@@ -1363,23 +1438,6 @@ function App() {
                           邮件
                         </button>
                         <button
-                          className={tab === "replies" ? "selected" : ""}
-                          onClick={() =>
-                            navigateSafely(() => {
-                              setEditorDirty(false);
-                              setTab("replies");
-                            })
-                          }
-                        >
-                          <Mail size={14} />
-                          客户回复
-                          {!!activeReplies.length && (
-                            <span className="reply-badge">
-                              {activeReplies.length}
-                            </span>
-                          )}
-                        </button>
-                        <button
                           className={tab === "research" ? "selected" : ""}
                           onClick={() =>
                             navigateSafely(() => {
@@ -1395,18 +1453,18 @@ function App() {
                           )}
                         </button>
                         <button
-                          className={tab === "history" ? "selected" : ""}
+                          className={tab === "timeline" ? "selected" : ""}
                           onClick={() =>
                             navigateSafely(() => {
                               setEditorDirty(false);
-                              setTab("history");
+                              setTab("timeline");
                             })
                           }
                         >
                           <Clock3 size={14} />
-                          版本
-                          {!!active.drafts.length && (
-                            <span>{active.drafts.length}</span>
+                          往来时间线
+                          {activeReplies.some(reply => reply.message.unread) && (
+                            <span className="reply-badge">{activeReplies.filter(reply => reply.message.unread).length}</span>
                           )}
                         </button>
                       </div>
@@ -1494,27 +1552,37 @@ function App() {
                               )
                             }
                           />
-                        ) : tab === "replies" ? (
-                          <CustomerReplies
-                            messages={activeReplies}
-                            account={mailbox.account || ""}
-                            sent={!!active.sentAt}
-                            notify={(message) => setToast(message)}
-                            onReply={async (message) => {
-                              try {
-                                const draft = await api.mailDraftAction({
-                                  type: "reply",
-                                  account: mailbox.account || "",
-                                  messageId: message.id,
-                                });
-                                setReplyComposer(draft);
-                              } catch (e) {
-                                setToast(
-                                  e instanceof Error ? e.message : String(e),
-                                );
-                              }
-                            }}
-                          />
+                        ) : tab === "timeline" ? (
+                          <React.Suspense fallback={<div className="small-empty" role="status">正在打开往来时间线…</div>}>
+                            <CustomerTimeline
+                              key={active.id}
+                              customer={active}
+                              company={companyForSender(state, mailbox.account || state.settings.smtpUser)}
+                              sends={(state.sendRecords ?? []).filter(record => record.customerId === active.id)}
+                              replies={activeReplies}
+                              manualDrafts={(state.mailDrafts ?? []).filter(draft => draft.customerId === active.id)}
+                              onFollowUp={async (record) => {
+                                try {
+                                  setReplyComposer(await api.mailDraftAction({ type: "follow-up", customerId: active.id, sendRecordId: record.id }));
+                                } catch (e) { setToast(displayError(e instanceof Error ? e.message : String(e))); }
+                              }}
+                              renderReply={reply => <CustomerReplies key={reply.message.id} replies={[reply]} embedded notify={setToast} onReply={async (reply) => {
+                                try {
+                                  const draft = await api.mailDraftAction({
+                                    type: "reply",
+                                    account: reply.account,
+                                    messageId: reply.message.id,
+                                    customerId: reply.customerId,
+                                  });
+                                  setReplyComposer(draft);
+                                } catch (e) {
+                                  setToast(
+                                    e instanceof Error ? e.message : String(e),
+                                  );
+                                }
+                              }} />}
+                            />
+                          </React.Suspense>
                         ) : tab === "research" ? (
                           <div className="research">
                             {active.research ? (
@@ -1558,39 +1626,9 @@ function App() {
                               </a>
                             ))}
                           </div>
-                        ) : (
-                          <div className="history">
-                            {!active.drafts.length && (
-                              <div className="detail-empty-state">
-                                <Clock3 size={26} />
-                                <h3>暂无邮件版本</h3>
-                                <p>生成或修改邮件后，版本记录会显示在这里。</p>
-                              </div>
-                            )}
-                            {[...active.drafts].reverse().map((d) => (
-                              <div key={d.version}>
-                                <span className="version-dot" />
-                                <strong>版本 {d.version}</strong>
-                                <small>
-                                  {draftTimeLabel(d.createdAt)}
-                                  {d.durationMs !== undefined &&
-                                    ` · 用时 ${draftDurationLabel(d.durationMs)}`}
-                                </small>
-                                <p>{d.subject}</p>
-                                {d.feedback && (
-                                  <p className="feedback">{d.feedback}</p>
-                                )}
-                                {d.approvedVersion === d.version && (
-                                  <span className="status approved">
-                                    已批准
-                                  </span>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                        ) : null}
                       </div>
-                      {tab !== "history" && (
+                      {tab !== "timeline" && (
                         <div className="detail-actions">
                           <div>
                             {["review", "approved", "failed", "new"].includes(
@@ -1624,7 +1662,7 @@ function App() {
                                     {activeInWritingQueue
                                       ? activeGenerating ? "正在写信" : "等待写信"
                                       : active.research
-                                      ? "重新研究与写信"
+                                      ? "重写开发信"
                                       : "研究与写信"}
                                   </button>
                                 ) : active.status === "approved" ? (
@@ -1667,7 +1705,7 @@ function App() {
                                     <Sparkles size={15} />
                                     {activeInWritingQueue
                                       ? activeGenerating ? "正在写信" : "等待写信"
-                                      : "研究与写信"}
+                                      : active.research ? "根据研究写信" : "研究与写信"}
                                   </button>
                                 )}
                               </>
@@ -1747,7 +1785,7 @@ function App() {
               }
             />
           ) : (
-            <GmailInbox snapshot={mailbox} />
+            <GmailInbox snapshot={mailbox} customers={state.customers} />
           )}
           {websiteOpened && (
             <React.Activity mode={isWebsitePage(page) ? "visible" : "hidden"}>
@@ -1797,6 +1835,14 @@ function App() {
         <MailComposer
           account={replyComposer.account}
           initial={replyComposer}
+          timelineContext={composerSend ? {
+            title: "原发信与客户研究", subject: composerSend.subject, body: composerSend.body, at: composerSend.sentAt || composerSend.submittedAt,
+            research: composerCustomer?.research,
+            template: composerCustomer && [...(composerCustomer.archivedDrafts ?? []), ...composerCustomer.drafts].find(draft => draft.version === composerSend.version)?.origin?.templates?.[0]?.name,
+          } : composerReply ? {
+            title: "来信与客户研究", subject: composerReply.message.subject, body: composerReply.message.body || composerReply.message.snippet,
+            research: composerCustomer?.research,
+          } : undefined}
           close={() => setReplyComposer(undefined)}
         />
         </React.Suspense>
@@ -1925,7 +1971,7 @@ function App() {
                   }}
                 >
                   <Sparkles size={15} />
-                  {generationProgress?.running ? "追加到写信队列" : "开始研究与写信"}
+                  {generationProgress?.running ? "追加到写信队列" : "开始写信"}
                 </button>
               </div>
             </div>
@@ -2046,7 +2092,7 @@ function App() {
                 账号会随每封邮件保存；即使随后切换收件箱，定时发送仍会使用这里选择的账号。
               </p>
               <p className="muted">
-                {state.queuePaused
+                {isMailQueuePaused(state)
                   ? "队列已暂停，需在发送中心恢复。"
                   : `间隔 ${state.settings.intervalSeconds} 秒 · 每日最多 ${state.settings.dailyLimit} 封`}
               </p>
@@ -2131,6 +2177,7 @@ function App() {
                 draftDeleteTargets[0]?.email ||
                 "未命名客户"}
           </p>
+          <p className="muted">草稿会从当前邮件中移除，历史版本仍可在往来时间线查看。</p>
           <div className="dialog-footer">
             <button
               type="button"
@@ -2226,127 +2273,150 @@ function App() {
   );
 }
 function CustomerReplies({
-  messages,
-  account,
+  replies,
   sent = false,
+  embedded = false,
   notify,
   onReply,
 }: {
-  messages: InboxMessage[];
-  account: string;
+  replies: CustomerReply[];
   sent?: boolean;
+  embedded?: boolean;
   notify: (message: string) => void;
-  onReply: (message: InboxMessage) => Promise<void>;
+  onReply: (reply: CustomerReply) => Promise<void>;
 }) {
-  const [open, setOpen] = useState<string>();
+  const [open, setOpen] = useState<string | null>();
   const [bodies, setBodies] = useState<Record<string, string>>({});
+  const [attachments, setAttachments] = useState<Record<string, string[]>>({});
   const [translations, setTranslations] = useState<
     Record<string, { subject: string; body: string }>
   >({});
   const [loading, setLoading] = useState("");
   const [translating, setTranslating] = useState("");
-  async function show(message: InboxMessage) {
-    setOpen(open === message.id ? undefined : message.id);
-    if (bodies[message.id] || !message.id) return;
-    setLoading(message.id);
-    try {
-      const full = await api.gmailRead(message.id);
-      setBodies((previous) => ({
-        ...previous,
-        [message.id]: full.body || full.snippet,
-      }));
-    } finally {
-      setLoading("");
-    }
-  }
+  const replyKey = (reply: CustomerReply) => `${reply.account}:${reply.message.id}`;
+  const selected = embedded || open === undefined ? replies[0] : replies.find((reply) => replyKey(reply) === open);
+  const openKey = selected ? replyKey(selected) : null;
+  const customerId = selected?.customerId;
+  const account = selected?.account;
+  const messageId = selected?.message.id;
+  const bodyLoaded = openKey !== null && openKey in bodies;
+  useEffect(() => {
+    if (!openKey || !customerId || !account || !messageId || bodyLoaded || selected?.message.body !== undefined) return;
+    let active = true;
+    setLoading(openKey);
+    void api.readCustomerReply({ customerId, account, messageId }).then((full) => {
+      if (active) {
+        setBodies((previous) => ({ ...previous, [openKey]: full.body || full.snippet }));
+        if (full.attachmentNames?.length) setAttachments(previous => ({ ...previous, [openKey]: full.attachmentNames! }));
+      }
+    }).catch((e: unknown) => {
+      if (active) notify(e instanceof Error ? e.message : String(e));
+    }).finally(() => {
+      if (active) setLoading("");
+    });
+    return () => { active = false; };
+  }, [account, bodyLoaded, customerId, messageId, notify, openKey, selected?.message.body]);
   return (
     <section className="customer-replies" aria-label="客户回复">
-      <div className="customer-replies-heading">
+      {!embedded && <div className="customer-replies-heading">
         <strong>客户回复</strong>
-        <span>{messages.length} 条</span>
-      </div>
-      {!messages.length && (
+        <span>{replies.length} 条</span>
+      </div>}
+      {!replies.length && (
         <div className="customer-replies-empty">
           {sent
             ? "暂未收到这位客户的回复。邮箱同步后，新回复会显示在这里。"
             : "邮件发送后，这里会显示客户的回复。"}
         </div>
       )}
-      {messages.map((message) => (
-        <article
-          className={`customer-reply ${message.unread ? "unread" : ""}`}
-          key={message.id}
-        >
-          <button
-            type="button"
-            className="customer-reply-toggle"
-            onClick={() => void show(message)}
+      {replies.map((reply) => {
+        const { account, message } = reply;
+        const key = replyKey(reply);
+        const timestamp = mailTimestamp(message.date);
+        return (
+          <article
+            className={`customer-reply ${message.unread ? "unread" : ""}`}
+            key={key}
           >
-            <span>
-              <b>{message.subject || "无主题"}</b>
-              <small>
-                {new Date(message.date).toLocaleString()} ·{" "}
-                {message.unread ? "未读" : "已读"}
-              </small>
-            </span>
-            <ChevronRight
-              size={14}
-              className={open === message.id ? "reply-open" : ""}
-            />
-          </button>
-          {open === message.id && (
-            <div className="customer-reply-body">
-              {loading === message.id ? (
-                "正在读取回复…"
-              ) : (
-                <LinkifiedText
-                  text={
-                    translations[message.id]?.body ||
-                    bodies[message.id] ||
-                    message.snippet
-                  }
-                />
-              )}
-              <button
-                type="button"
-                className="text-button"
-                disabled={!account}
-                onClick={() => void onReply(message)}
-              >
-                继续回复
-              </button>
-              <button
-                type="button"
-                className="text-button"
-                disabled={translating === message.id}
-                onClick={async () => {
-                  setTranslating(message.id);
-                  try {
-                    const result = await api.translateReply(
-                      message.subject,
-                      bodies[message.id] || message.snippet,
-                    );
-                    setTranslations((previous) => ({
-                      ...previous,
-                      [message.id]: result,
-                    }));
-                  } catch (e) {
-                    notify(e instanceof Error ? e.message : String(e));
-                  } finally {
-                    setTranslating("");
-                  }
-                }}
-              >
-                {translating === message.id
-                  ? "正在翻译…"
-                  : translations[message.id]
-                    ? "重新翻译"
-                    : "翻译成中文"}
-              </button>
-            </div>
-          )}
-        </article>
-      ))}
+            {!embedded && <button
+              type="button"
+              className="customer-reply-toggle"
+              aria-expanded={openKey === key}
+              onClick={() => setOpen(openKey === key ? null : key)}
+            >
+              <span>
+                <b>{message.subject || "无主题"}</b>
+                <small>回复至 {account}</small>
+                <small>
+                  {timestamp ? `${new Date(timestamp).toLocaleString()} · ` : ""}
+                  {message.unread ? "未读" : "已读"}
+                </small>
+                {openKey !== key && (message.snippet || bodies[key]) && (
+                  <small className="customer-reply-snippet">{message.snippet || bodies[key]}</small>
+                )}
+              </span>
+              <ChevronRight
+                size={14}
+                className={openKey === key ? "reply-open" : ""}
+              />
+            </button>}
+            {openKey === key && (
+              <div className="customer-reply-body">
+                {loading === key && !bodyLoaded ? (
+                  "正在读取回复…"
+                ) : (
+                  <LinkifiedText
+                    text={
+                      translations[key]?.body ||
+                      bodies[key] ||
+                      message.body ||
+                      message.snippet ||
+                      "暂无可显示的正文"
+                    }
+                  />
+                )}
+                {!!(attachments[key] ?? message.attachmentNames)?.length && <p>附件：{(attachments[key] ?? message.attachmentNames)!.join("、")}</p>}
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={loading === key && !bodyLoaded}
+                  onClick={() => void onReply(reply)}
+                >
+                  继续回复
+                </button>
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={translating === key || !(bodies[key] || message.body || message.snippet)}
+                  onClick={async () => {
+                    setTranslating(key);
+                    try {
+                      const result = await api.translateReply(
+                        message.subject,
+                        bodies[key] || message.body || message.snippet,
+                      );
+                      setTranslations((previous) => ({
+                        ...previous,
+                        [key]: result,
+                      }));
+                    } catch (e) {
+                      notify(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setTranslating("");
+                    }
+                  }}
+                >
+                  {translating === key
+                    ? "正在翻译…"
+                    : translations[key]
+                      ? "重新翻译"
+                      : "翻译成中文"}
+                </button>
+              </div>
+            )}
+          </article>
+        );
+      })}
     </section>
   );
 }

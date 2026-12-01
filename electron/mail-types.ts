@@ -13,12 +13,14 @@ export type GmailMail = {
   }>;
   messageId: string;
   replyMessageId?: string;
+  replyInternetMessageId?: string;
+  replyThreadId?: string;
 };
 
 export class GmailFailure extends Error {
   responseCode?: number;
   code: string;
-  constructor(message: string, status?: number) {
+  constructor(message: string, status?: number, readonly beforeSubmission = false) {
     super(message);
     this.code = status === 401 ? "EAUTH" : "EGMAIL";
     // Only explicit 4xx rejections are definitely not sent. Network/5xx are uncertain.

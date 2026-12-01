@@ -267,7 +267,7 @@ test("Codex write adapter sends only explicit recipient and approved plain text;
     await f.cleanup();
   }
 });
-test("Codex account mismatch prevents sending and a stopped server pauses the queue", async () => {
+test("Codex account mismatch prevents sending without pausing other accounts", async () => {
   const f = await fixture();
   try {
     await f.service.connect();
@@ -285,10 +285,10 @@ test("Codex account mismatch prevents sending and a stopped server pauses the qu
       (e) => e instanceof GmailFailure && e.code === "EAUTH",
     );
     assert.ok(!f.calls.some((c) => c.params?.tool === "gmail.send_email"));
-    assert.equal(f.state.queuePaused, true);
+    assert.equal(f.state.queuePaused, false);
     f.stop();
     assert.equal(f.service.status().connected, false);
-    assert.equal(f.state.queuePaused, true);
+    assert.equal(f.state.queuePaused, false);
   } finally {
     await f.cleanup();
   }

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Bold, Code, Eye, ImagePlus, Italic, Link, List, Loader2, Minus, Newspaper, Pencil, Plus, Quote, Save, Search, Send, Sparkles, Trash2 } from "lucide-react";
 import type { ModelSelection } from "../shared/auth";
-import { contentLanguage, contentLanguageOptions, type ContentLanguage } from "../shared/content-languages";
-import { websiteNewsDraftKey, websiteNewsImageUrl, websiteNewsPublicationDay, websiteNewsSave, websiteNewsTargetLanguages, websiteNewsText, withWebsiteNewsText, type WebsiteNewsArticle, type WebsiteNewsDraft, type WebsiteNewsTargetLanguage, type WebsiteNewsTranslation } from "../shared/website-news";
+import { contentLanguageOptions } from "../shared/content-languages";
+import { websiteNewsDraftKey, websiteNewsImageUrl, websiteNewsLanguage, websiteNewsPublicationDay, websiteNewsSave, websiteNewsTargetLanguages, websiteNewsText, withWebsiteNewsText, type WebsiteNewsArticle, type WebsiteNewsDraft, type WebsiteNewsLanguage, type WebsiteNewsTargetLanguage, type WebsiteNewsTranslation } from "../shared/website-news";
 import { api } from "./bridge";
 import { Dialog } from "./Dialog";
 import { Select } from "./Select";
@@ -14,8 +14,8 @@ import { newsBodyImages, newsImageMarkdown, replaceNewsBodyImage } from "../shar
 import { WebsiteNewsImagePicker } from "./WebsiteNewsImagePicker";
 import "./website-news.css";
 
-const editorLanguages = contentLanguageOptions.map((option) =>
-  option.value === "zh" ? { ...option, label: "简体中文（主稿）" } : option,
+const editorLanguages = contentLanguageOptions.flatMap((option) =>
+  option.value === "zh" ? [] : [option.value === "en" ? { ...option, label: "English（主稿）" } : option],
 );
 const markdownTools = [
   { label: "一级标题", before: "# ", after: "", placeholder: "标题", block: true, icon: "H1" },
@@ -62,9 +62,9 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
   const [aiOpen, setAiOpen] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [language, setLanguage] = useState<ContentLanguage>("zh");
+  const [language, setLanguage] = useState<WebsiteNewsLanguage>("en");
   const [cloudText, setCloudText] = useState<{
-    article: WebsiteNewsArticle; language: ContentLanguage; text?: WebsiteNewsTranslation; error?: string;
+    article: WebsiteNewsArticle; language: WebsiteNewsLanguage; text?: WebsiteNewsTranslation; error?: string;
   }>();
   const [cloudRetry, setCloudRetry] = useState(0);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -74,11 +74,11 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
   const draftKey = draft && websiteNewsDraftKey(draft);
   const translationJob = draftKey ? translationJobs[draftKey] : undefined;
   const completedLanguages = contentLanguageOptions.filter(({ value }) =>
-    value !== "zh" && translationJob?.completed?.includes(value),
+    value !== "zh" && value !== "en" && translationJob?.completed?.includes(value),
   ).map(({ label }) => label);
   const navigatingLocked = busy || uploadingImage;
   const locked = navigatingLocked || !!translationJob?.pending;
-  const source = draft && websiteNewsText(draft, "zh");
+  const source = draft && websiteNewsText(draft, "en");
   const query = search.trim().toLowerCase();
   const rows = [...articles, ...Object.values(translationJobs).flatMap((job) => job.draft.id ? [] : [job.draft])].filter((article) =>
     [article.titleZh, article.titleEn, article.slug].some((value) => value.toLowerCase().includes(query)),
@@ -127,7 +127,7 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
 
   function open(article: WebsiteNewsDraft, previous?: WebsiteNewsDraft) {
     if (navigatingLocked || (changed && !translationJob?.pending && !window.confirm("放弃当前文章的未保存修改？"))) return;
-    setLanguage("zh");
+    setLanguage("en");
     setPreview(false);
     setError("");
     setNotice("");
@@ -235,8 +235,7 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
     if (!draft || !source?.title.trim() || !source.markdown.trim() || locked) return;
     setError("");
     setNotice("");
-    // A published article can receive its required English title from this batch.
-    const valid = websiteNewsSave.safeParse({ ...draft, titleEn: draft.titleEn.trim() || draft.titleZh });
+    const valid = websiteNewsSave.safeParse(draft);
     if (!valid.success) {
       setError(valid.error.issues[0].message);
       return;
@@ -249,12 +248,12 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
     const merged = websiteNewsTargetLanguages.reduce((updated, language) => {
       const text = websiteNewsText(article, language);
       return text.title.trim() ? withWebsiteNewsText(updated, language, text) : updated;
-    }, withWebsiteNewsText({ ...target, slug: target.slug || article.slug, coverUrl: article.coverUrl }, "zh", websiteNewsText(article, "zh")));
+    }, withWebsiteNewsText({ ...target, slug: target.slug || article.slug, coverUrl: article.coverUrl }, "en", websiteNewsText(article, "en")));
     change(merged);
     setPreview(false);
-    setLanguage("zh");
+    setLanguage("en");
     setError("");
-    setNotice("已填入中文定稿和生成的译文");
+    setNotice("已填入英文定稿和生成的译文");
     setAiOpen(false);
   }
 
@@ -270,7 +269,7 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
         <ul className="website-news-list">
           {rows.map((article) => {
             const cover = websiteNewsImageUrl(article.coverUrl);
-            const title = article.titleZh || article.titleEn || article.slug;
+            const title = article.titleEn || article.slug;
             const date = article.publishedAt.slice(0, 10);
             const key = websiteNewsDraftKey(article);
             const job = translationJobs[key];
@@ -322,7 +321,7 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
                 <label>SEO 地址<input value={draft.slug} maxLength={200} disabled={locked} placeholder="例如 outdoor-product-news" onChange={(event) => editSlug(event.target.value)} /></label>
                 <div className="website-news-language-bar">
                   <Select ariaLabel="编辑语言" options={editorLanguages} value={language} disabled={uploadingImage}
-                    onChange={(value) => setLanguage(contentLanguage.parse(value))} />
+                    onChange={(value) => setLanguage(websiteNewsLanguage.parse(value))} />
                   <button type="button" className="button primary website-news-translate-button"
                     disabled={locked || !source?.title.trim() || !source.markdown.trim()}
                     aria-busy={translationJob?.pending} onClick={generateTranslations}>
@@ -405,7 +404,7 @@ export function WebsiteNewsPanel({ articles, draft, baseline, busy, defaultModel
         close={() => setAiOpen(false)} apply={applyNews} />}
       {deletion && (
         <Dialog title="删除文章" close={() => setDeletion(undefined)}>
-          <p className="confirm-copy">确定删除「{deletion.titleZh || deletion.titleEn || deletion.slug}」？{deletion.status === "published" ? "删除后，网站上的这篇文章也会移除。" : "删除后无法恢复。"}{changed && "当前未保存的修改也会丢失。"}</p>
+          <p className="confirm-copy">确定删除「{deletion.titleEn || deletion.slug}」？{deletion.status === "published" ? "删除后，网站上的这篇文章也会移除。" : "删除后无法恢复。"}{changed && "当前未保存的修改也会丢失。"}</p>
           <div className="dialog-footer">
             <button type="button" className="button" onClick={() => setDeletion(undefined)}>取消</button>
             <button type="button" className="button danger" disabled={busy} onClick={() => void deleteArticle(deletion)}>确认删除</button>

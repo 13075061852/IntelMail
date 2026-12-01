@@ -5,6 +5,7 @@ import {
   googleHistorySecret,
   googleTokenSecret,
   parseGoogleAccounts,
+  parseGoogleBundle,
   parseGooglePush,
   parseOAuthClient,
   parsePubsubKey,
@@ -128,15 +129,45 @@ test("Pub/Sub key import keeps the project and never invents credentials", () =>
   );
 });
 
-test("built-in credentials are valid, so a new computer needs no import", () => {
-  const oauth = parseOAuthClient(BUILTIN_OAUTH_CLIENT);
-  assert.ok(oauth?.client_id.endsWith(".apps.googleusercontent.com"));
-  assert.ok(oauth?.client_secret);
-  const pubsub = parsePubsubKey(BUILTIN_PUBSUB_KEY);
-  assert.equal(pubsub?.projectId, "my-project-intelmail");
-  assert.match(pubsub?.credentials.client_email ?? "", /pubsub/);
-  assert.match(
-    pubsub?.credentials.private_key ?? "",
-    /BEGIN PRIVATE KEY[\s\S]+END PRIVATE KEY/,
+test("built-in credentials contain no hardcoded secrets for public repositories", () => {
+  assert.equal(BUILTIN_OAUTH_CLIENT, "");
+  assert.equal(BUILTIN_PUBSUB_KEY, "");
+  assert.equal(parseOAuthClient(BUILTIN_OAUTH_CLIENT), undefined);
+  assert.equal(parsePubsubKey(BUILTIN_PUBSUB_KEY), undefined);
+  // Manual Client ID + Client Secret entry parses identically to downloaded JSON.
+  assert.deepEqual(
+    parseOAuthClient(
+      JSON.stringify({
+        client_id: "demo.apps.googleusercontent.com",
+        client_secret: "demo-secret",
+      }),
+    ),
+    {
+      client_id: "demo.apps.googleusercontent.com",
+      client_secret: "demo-secret",
+    },
   );
+  // Single unified bundle configures both OAuth and Pub/Sub in one import.
+  const bundle = parseGoogleBundle(
+    JSON.stringify({
+      type: "intelmail-google-bundle",
+      oauth: {
+        installed: {
+          client_id: "demo.apps.googleusercontent.com",
+          client_secret: "demo-secret",
+        },
+      },
+      pubsub: {
+        type: "service_account",
+        project_id: "my-project-intelmail",
+        client_email: "reader@project.iam.gserviceaccount.com",
+        private_key: "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n",
+      },
+    }),
+  );
+  assert.deepEqual(bundle?.oauth, {
+    client_id: "demo.apps.googleusercontent.com",
+    client_secret: "demo-secret",
+  });
+  assert.ok(bundle?.pubsubRaw && parsePubsubKey(bundle.pubsubRaw));
 });

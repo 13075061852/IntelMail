@@ -3,17 +3,19 @@ import {
   type MailSearch,
   type MailSearchResult,
 } from "../shared/mail-search.js";
+import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 import { shell } from "electron";
-import type { gmail_v1 } from "googleapis";
+import type { gmail_v1 } from "@googleapis/gmail";
+import { CodeChallengeMethod, OAuth2Client } from "google-auth-library";
 import type { PubSub } from "@google-cloud/pubsub";
 import type { Store } from "./store.js";
 import { log } from "../shared/domain.js";
 import { GmailFailure, type GmailMail } from "./mail-types.js";
 import { encodeGmailMessage } from "./google-send.js";
-import type { GmailStatus, InboxMessage } from "../shared/gmail.js";
+import { recentMailboxLimit, type GmailStatus, type InboxMessage } from "../shared/gmail.js";
 import {
   GOOGLE_ACCOUNTS_SECRET,
   GOOGLE_ACTIVE_SECRET,
@@ -23,6 +25,7 @@ import {
   googleTokenSecret,
   normalizeGoogleEmail,
   parseGoogleAccounts,
+  parseGoogleBundle,
   parseGooglePush,
   parseOAuthClient,
   parsePubsubKey,
@@ -39,11 +42,7 @@ const SCOPES = [
 ];
 const OAUTH_SECRET = "google-oauth-client";
 const PUBSUB_SECRET = "google-pubsub-key";
-/** Files used by earlier installs; still read so they keep working. */
-const LEGACY_OAUTH_FILE =
-  "C:\\Users\\32911\\Desktop\\client_secret_886384108212-8s0h5vc5adep9p9se5nesko3ko3gonhl.apps.googleusercontent.com.json";
-const LEGACY_PUBSUB_FILE =
-  "C:\\Users\\32911\\Desktop\\my-project-intelmail-d83768a5adc9.json";
+const OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_PROJECT = "my-project-intelmail";
 const SUBSCRIPTION = "intelmail-gmail-pull";
 
@@ -64,6 +63,7 @@ type GoogleAccount = {
   gmail: gmail_v1.Gmail;
   historyId?: string;
   watchExpiresAt?: number;
+  lastVerifiedAt?: number;
 };
 
 function message(raw: gmail_v1.Schema$Message): InboxMessage {
@@ -75,7 +75,9 @@ function message(raw: gmail_v1.Schema$Message): InboxMessage {
   );
   return {
     id: String(raw.id),
+    messageId: headers["message-id"] || undefined,
     from: headers.from || "",
+    to: headers.to || undefined,
     replyTo: headers["reply-to"] || undefined,
     inReplyTo: headers["in-reply-to"] || undefined,
     references: headers.references?.split(/\s+/),
@@ -108,15 +110,16 @@ export class GoogleGmailService {
   private error?: string;
   private generation = 0;
   private connecting = false;
+  private cancelAuth?: () => void;
   private loading?: Promise<void>;
   private renewTimer?: ReturnType<typeof setInterval>;
-  private onChange?: () => void;
+  private onChange?: (mailbox?: string) => void;
   constructor(
     private store: Pick<
       Store,
       "secret" | "setSecret" | "deleteSecret" | "mutate"
     >,
-    onChange?: () => void,
+    onChange?: (mailbox?: string) => void,
   ) {
     this.onChange = onChange;
   }
@@ -132,9 +135,6 @@ export class GoogleGmailService {
     // Built in, so a new computer needs no file import at all.
     const builtin = parseOAuthClient(BUILTIN_OAUTH_CLIENT);
     if (builtin) return builtin;
-    const legacy = parseOAuthClient(readTextFile(LEGACY_OAUTH_FILE));
-    // Portable installs can ignore the old hard-coded files entirely.
-    if (legacy && process.env.INTELMAIL_GOOGLE_NO_LEGACY !== "1") return legacy;
     throw new GmailFailure(
       "尚未配置 Google OAuth 客户端，请先导入 Google Cloud 下载的客户端 JSON",
     );
@@ -162,33 +162,69 @@ export class GoogleGmailService {
     }
     const builtin = parsePubsubKey(BUILTIN_PUBSUB_KEY);
     if (builtin) return builtin;
-    // Portable installs can ignore the old hard-coded files entirely.
-    if (process.env.INTELMAIL_GOOGLE_NO_LEGACY === "1") return;
-    const path = LEGACY_PUBSUB_FILE;
-    const file = parsePubsubKey(readTextFile(path));
-    if (file) return { projectId: file.projectId, keyFilename: path };
   }
   pushConfigured() {
     return !!this.pubsubConfig();
   }
+  /** Import a single unified JSON (oauth + pubsub) or either standalone Google JSON. */
+  importBundle(text: string): { oauth: boolean; pubsub: boolean } {
+    const bundle = parseGoogleBundle(text);
+    if (!bundle)
+      throw new GmailFailure(
+        "这不是有效的 Google 配置文件，请选择桌面上的 IntelMail-Google-Credentials.json 或 Google Cloud 下载的 JSON 文件",
+      );
+    if (bundle.oauth) {
+      this.store.setSecret(OAUTH_SECRET, JSON.stringify(bundle.oauth));
+    }
+    if (bundle.pubsubRaw) {
+      this.store.setSecret(PUBSUB_SECRET, bundle.pubsubRaw);
+    }
+    this.error = undefined;
+    if (bundle.pubsubRaw && this.connected) {
+      void this.startPull().then(async () => {
+        for (const account of this.accounts.values()) {
+          await this.watch(account.email);
+        }
+        this.startRenewal();
+      }).catch(() => {});
+    }
+    this.changed();
+    return { oauth: Boolean(bundle.oauth), pubsub: Boolean(bundle.pubsubRaw) };
+  }
   /** Store only the two OAuth fields; unrelated download metadata is dropped. */
   importOAuthClient(text: string) {
-    const fields = parseOAuthClient(text);
-    if (!fields)
+    const bundle = parseGoogleBundle(text);
+    if (!bundle?.oauth)
       throw new GmailFailure(
-        "这不是有效的 OAuth 客户端 JSON，请选择从 Google Cloud 下载的 client_secret 文件",
+        "这不是有效的 OAuth 客户端 JSON，请选择从 Google Cloud 下载的 client_secret 文件或统一配置文件",
       );
-    this.store.setSecret(OAUTH_SECRET, JSON.stringify(fields));
+    this.store.setSecret(OAUTH_SECRET, JSON.stringify(bundle.oauth));
+    if (bundle.pubsubRaw) {
+      this.store.setSecret(PUBSUB_SECRET, bundle.pubsubRaw);
+    }
     this.error = undefined;
     this.changed();
     return true;
   }
   importPubsubKey(text: string) {
-    if (!parsePubsubKey(text))
+    const bundle = parseGoogleBundle(text);
+    if (!bundle?.pubsubRaw)
       throw new GmailFailure(
-        "这不是有效的服务账号密钥 JSON，请选择 Pub/Sub 读取服务账号的密钥文件",
+        "这不是有效的服务账号密钥 JSON，请选择 Pub/Sub 读取服务账号的密钥文件或统一配置文件",
       );
-    this.store.setSecret(PUBSUB_SECRET, text);
+    if (bundle.oauth) {
+      this.store.setSecret(OAUTH_SECRET, JSON.stringify(bundle.oauth));
+    }
+    this.store.setSecret(PUBSUB_SECRET, bundle.pubsubRaw);
+    if (this.connected) {
+      void this.startPull().then(async () => {
+        for (const account of this.accounts.values()) {
+          await this.watch(account.email);
+        }
+        this.startRenewal();
+      }).catch(() => {});
+    }
+    this.changed();
     return true;
   }
   status(): GmailStatus {
@@ -226,9 +262,8 @@ export class GoogleGmailService {
     this.onChange?.();
   }
   private async clientFor(credentials: object) {
-    const { auth } = await import("googleapis/build/src/apis/gmail/index.js");
     const installed = this.oauthConfig();
-    const client = new auth.OAuth2(
+    const client = new OAuth2Client(
       installed.client_id,
       installed.client_secret,
       "http://localhost",
@@ -256,7 +291,7 @@ export class GoogleGmailService {
         JSON.stringify({ ...(client.credentials || {}), ...tokens }),
       ),
     );
-    const { gmail } = await import("googleapis/build/src/apis/gmail/index.js");
+    const { gmail } = await import("@googleapis/gmail");
     const registered = this.accounts.get(key);
     if (registered) return registered;
     const account: GoogleAccount = {
@@ -297,7 +332,7 @@ export class GoogleGmailService {
     const legacy = parseJson(this.store.secret(LEGACY_GOOGLE_TOKEN_SECRET));
     if (!legacy) return;
     try {
-      const { gmail: createGmail } = await import("googleapis/build/src/apis/gmail/index.js");
+      const { gmail: createGmail } = await import("@googleapis/gmail");
       const gmail = createGmail({
         version: "v1",
         auth: await this.clientFor(legacy),
@@ -320,46 +355,89 @@ export class GoogleGmailService {
       this.store.deleteSecret(LEGACY_GOOGLE_HISTORY_SECRET);
     }
   }
+  cancel() {
+    this.cancelAuth?.();
+  }
   private async authorize() {
+    if (this.connecting) throw new Error("已有 Google 授权正在进行中");
     this.connecting = true;
     this.error = undefined;
     this.changed();
     try {
       const client = await this.clientFor({});
+      const expectedState = randomBytes(24).toString("hex");
+      const codeVerifier = randomBytes(32).toString("base64url");
+      const codeChallenge = createHash("sha256")
+        .update(codeVerifier)
+        .digest("base64url");
       let redirectUri = "";
       const code = await new Promise<string>((resolve, reject) => {
+        let settled = false;
+        const finish = (error?: unknown, authCode?: string) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (this.cancelAuth === cancel) this.cancelAuth = undefined;
+          server.close();
+          if (error) reject(error);
+          else resolve(authCode!);
+        };
+        const cancel = () => finish(new Error("已取消 Google 授权"));
+        const timer = setTimeout(
+          () => finish(new Error("Google 授权超时，请重新点击连接")),
+          OAUTH_TIMEOUT_MS,
+        );
         const server = createServer((req, res) => {
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
           try {
             const url = new URL(req.url || "/", "http://127.0.0.1");
-            const code = url.searchParams.get("code");
-            if (!code) throw new Error("授权回调缺少 code");
+            if (url.pathname === "/favicon.ico") {
+              res.statusCode = 204;
+              res.end();
+              return;
+            }
+            const returnedError = url.searchParams.get("error");
+            if (returnedError)
+              throw new Error(`Google 授权未完成（${returnedError}）`);
+            const returnedState = url.searchParams.get("state");
+            if (!returnedState || returnedState !== expectedState)
+              throw new Error("授权状态校验失败，请重试");
+            const authCode = url.searchParams.get("code");
+            if (!authCode) throw new Error("授权回调缺少 code");
             res.end("IntelMail 授权成功，请返回应用。");
-            server.close();
-            resolve(code);
+            finish(undefined, authCode);
           } catch (e) {
             res.statusCode = 400;
-            res.end("授权失败");
-            server.close();
-            reject(e);
+            res.end("授权失败，请返回 IntelMail 重试。");
+            finish(e);
           }
         });
+        server.on("error", (err) => finish(err));
+        this.cancelAuth = cancel;
         server.listen(0, "localhost", () => {
           const port = (server.address() as any).port;
           redirectUri = `http://localhost:${port}`;
-          shell.openExternal(
+          void shell.openExternal(
             client.generateAuthUrl({
               redirect_uri: redirectUri,
               access_type: "offline",
               // Always let the user choose the mailbox, even when one is saved.
               prompt: "select_account consent",
               scope: SCOPES,
+              state: expectedState,
+              code_challenge: codeChallenge,
+              code_challenge_method: CodeChallengeMethod.S256,
             }),
           );
         });
       });
-      const token = await client.getToken({ code, redirect_uri: redirectUri });
+      const token = await client.getToken({
+        code,
+        redirect_uri: redirectUri,
+        codeVerifier,
+      });
       client.setCredentials(token.tokens);
-      const { gmail: createGmail } = await import("googleapis/build/src/apis/gmail/index.js");
+      const { gmail: createGmail } = await import("@googleapis/gmail");
       const gmail = createGmail({ version: "v1", auth: client });
       const profile = await gmail.users.getProfile({ userId: "me" });
       const email = normalizeGoogleEmail(profile.data.emailAddress ?? "");
@@ -378,6 +456,7 @@ export class GoogleGmailService {
         email,
         client,
         gmail,
+        lastVerifiedAt: Date.now(),
         ...(this.store.secret(googleHistorySecret(email))
           ? { historyId: this.store.secret(googleHistorySecret(email)) }
           : {}),
@@ -430,32 +509,35 @@ export class GoogleGmailService {
       if (token) account.client.setCredentials(token);
     }
     let usable = 0;
-    for (const account of [...this.accounts.values()]) {
-      try {
-        await account.gmail.users.getProfile({ userId: "me" });
-        usable++;
-      } catch (e) {
-        const message = e instanceof Error ? e.message : "Google 连接失败";
-        // Revoked or deleted credentials are dropped; network errors are not.
-        if (
-          /invalid_grant|invalid_client|invalid_request|unauthorized|401/i.test(
-            message,
-          )
-        ) {
-          this.accounts.delete(account.email);
-          this.store.deleteSecret(googleTokenSecret(account.email));
-          this.store.deleteSecret(googleHistorySecret(account.email));
-          this.store.mutate((s) =>
-            log(
-              s,
-              "Google 账号授权已失效",
-              `${account.email}：请重新授权这个邮箱`,
-            ),
-          );
-          if (account.email === this.activeEmail) this.activeEmail = undefined;
-        } else if (account.email === this.activeEmail) this.error = message;
-      }
-    }
+    await Promise.all(
+      [...this.accounts.values()].map(async (account) => {
+        try {
+          await account.gmail.users.getProfile({ userId: "me" });
+          account.lastVerifiedAt = Date.now();
+          usable++;
+        } catch (e) {
+          const message = e instanceof Error ? e.message : "Google 连接失败";
+          // Revoked or deleted credentials are dropped; network errors are not.
+          if (
+            /invalid_grant|invalid_client|invalid_request|unauthorized|401/i.test(
+              message,
+            )
+          ) {
+            this.accounts.delete(account.email);
+            this.store.deleteSecret(googleTokenSecret(account.email));
+            this.store.deleteSecret(googleHistorySecret(account.email));
+            this.store.mutate((s) =>
+              log(
+                s,
+                "Google 账号授权已失效",
+                `${account.email}：请重新授权这个邮箱`,
+              ),
+            );
+            if (account.email === this.activeEmail) this.activeEmail = undefined;
+          } else if (account.email === this.activeEmail) this.error = message;
+        }
+      }),
+    );
     if (!this.accounts.has(this.activeEmail ?? ""))
       this.activeEmail = [...this.accounts.keys()][0];
     this.connected = usable > 0;
@@ -467,8 +549,7 @@ export class GoogleGmailService {
       return;
     }
     await this.startPull();
-    for (const account of this.accounts.values())
-      await this.watch(account.email);
+    await Promise.all([...this.accounts.values()].map((account) => this.watch(account.email)));
     this.generation++;
     this.startRenewal();
     this.persist();
@@ -481,8 +562,29 @@ export class GoogleGmailService {
       throw new Error("这个 Google 账号尚未连接");
     const account = this.accounts.get(key)!;
     this.error = undefined;
+    this.activeEmail = key;
+    this.connected = true;
+    this.generation++;
+    this.startRenewal();
+    this.persist();
+    this.changed();
+    // Renew watch and verify credentials in the background so switching is instant.
+    if (!this.subscription && this.pubsubConfig()) {
+      void this.startPull().catch(() => {});
+    }
+    if (!account.watchExpiresAt || account.watchExpiresAt - Date.now() < WATCH_RENEW_MS) {
+      void this.watch(key);
+    }
+    if (!account.lastVerifiedAt || Date.now() - account.lastVerifiedAt > 5 * 60 * 1000) {
+      void this.verifyAccountInBackground(key);
+    }
+  }
+  private async verifyAccountInBackground(key: string) {
+    const account = this.accounts.get(key);
+    if (!account) return;
     try {
       await account.gmail.users.getProfile({ userId: "me" });
+      account.lastVerifiedAt = Date.now();
     } catch (e) {
       const message = e instanceof Error ? e.message : "Google 连接失败";
       if (
@@ -496,25 +598,19 @@ export class GoogleGmailService {
         this.store.mutate((s) =>
           log(s, "Google 账号授权已失效", `${key}：请重新添加这个邮箱`),
         );
-        this.activeEmail = [...this.accounts.keys()][0];
+        if (this.activeEmail === key) {
+          this.activeEmail = [...this.accounts.keys()][0];
+        }
         this.connected = this.accounts.size > 0;
         if (!this.accounts.size) await this.stopPull();
         this.generation++;
         this.persist();
         this.changed();
-        throw new Error(`这个 Google 账号的授权已失效，请重新添加：${key}`);
+      } else if (this.activeEmail === key) {
+        this.error = message;
+        this.changed();
       }
-      this.error = message;
-      this.changed();
-      throw e;
     }
-    this.activeEmail = key;
-    this.connected = true;
-    this.generation++;
-    await this.watch(key);
-    this.startRenewal();
-    this.persist();
-    this.changed();
   }
   private async watch(email: string) {
     const account = this.accounts.get(normalizeGoogleEmail(email));
@@ -563,17 +659,17 @@ export class GoogleGmailService {
     this.pubsub = new PubSub(config as any);
     this.subscription = this.pubsub.subscription(SUBSCRIPTION);
     this.subscription.on("message", async (msg: any) => {
-      let routed = false;
+      let routed: string | undefined;
       try {
         const info = parseGooglePush(msg.data?.toString() ?? "");
         if (!info) return;
         const account = this.accounts.get(info.email);
         if (!account) return;
-        routed = true;
+        routed = account.email;
         await this.syncHistory(account, info.historyId);
       } finally {
         msg.ack();
-        if (routed) this.changed();
+        if (routed) this.onChange?.(routed);
       }
     });
     this.subscription.on("error", (e: Error) => {
@@ -629,8 +725,7 @@ export class GoogleGmailService {
     if (!account) throw new Error("邮箱尚未连接，请连接后再读取邮件");
     return account.gmail;
   }
-  private async listFolder(label: "INBOX" | "SENT", limit: number) {
-    const gmail = this.gmailOf();
+  private async listFolder(label: "INBOX" | "SENT", limit: number, gmail = this.gmailOf()) {
     const result = await gmail.users.messages.list({
       userId: "me",
       labelIds: [label],
@@ -640,18 +735,20 @@ export class GoogleGmailService {
     const rows: InboxMessage[] = [];
     // Gmail list() returns IDs only. Fetch lightweight metadata in small
     // batches so subject/sender/date/unread are available without downloading bodies.
-    for (let index = 0; index < ids.length; index += 5) {
+    for (let index = 0; index < ids.length; index += 10) {
       const batch = await Promise.all(
-        ids.slice(index, index + 5).map(async (item) => {
+        ids.slice(index, index + 10).map(async (item) => {
           const full = await gmail.users.messages.get({
             userId: "me",
             id: String(item.id),
             format: "metadata",
             metadataHeaders: [
               "From",
+              "To",
               "Reply-To",
               "Subject",
               "Date",
+              "Message-ID",
               "In-Reply-To",
               "References",
             ],
@@ -686,9 +783,11 @@ export class GoogleGmailService {
                   format: "metadata",
                   metadataHeaders: [
                     "From",
+                    "To",
                     "Reply-To",
                     "Subject",
                     "Date",
+                    "Message-ID",
                     "In-Reply-To",
                     "References",
                   ],
@@ -706,22 +805,36 @@ export class GoogleGmailService {
   async sent(limit = 20) {
     return this.listFolder("SENT", limit);
   }
-  async readMessage(id: string) {
-    const result = await this.gmailOf().users.messages.get({
+  private async gmailFor(email?: string) {
+    if (!email) return this.gmailOf();
+    const account = await this.ensureAccount(email);
+    if (!account) throw new GmailFailure("请重新连接此 Google 邮箱", 401);
+    return account.gmail;
+  }
+  async checkSavedInbox(email: string) {
+    const gmail = await this.gmailFor(email);
+    return this.listFolder("INBOX", recentMailboxLimit, gmail);
+  }
+  async readMessage(id: string, email?: string) {
+    const gmail = await this.gmailFor(email);
+    const result = await gmail.users.messages.get({
       userId: "me",
       id,
       format: "full",
     });
     const item = message(result.data);
     const parts: string[] = [];
+    const attachmentNames: string[] = [];
     const walk = (part: gmail_v1.Schema$MessagePart | undefined) => {
       if (!part) return;
+      if (part.filename) { attachmentNames.push(part.filename); return; }
       if (part.mimeType === "text/plain" && part.body?.data)
         parts.push(Buffer.from(part.body.data, "base64url").toString("utf8"));
       for (const child of part.parts || []) walk(child);
     };
     walk(result.data.payload);
-    item.body = parts.join("\\n\\n") || String(result.data.snippet || "");
+    item.body = parts.join("\n\n") || String(result.data.snippet || "");
+    if (attachmentNames.length) item.attachmentNames = attachmentNames;
     return item;
   }
   async deleteMessage(id: string) {
@@ -787,7 +900,7 @@ export class GoogleGmailService {
     const raw = await encodeGmailMessage(mail);
     const result = await account.gmail.users.messages.send({
       userId: "me",
-      requestBody: { raw },
+      requestBody: { raw, ...(mail.replyThreadId ? { threadId: mail.replyThreadId } : {}) },
     });
     if (typeof result.data.id !== "string" || !result.data.id)
       throw new GmailFailure(
@@ -831,6 +944,7 @@ export class GoogleGmailService {
   }
   /** Keep credentials but stop network work (used when another provider is chosen). */
   async close() {
+    this.cancel();
     await this.stopPull();
     this.connected = false;
     this.generation++;

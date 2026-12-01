@@ -198,6 +198,7 @@ export function QueueSummary({ paused }: { paused: boolean }) {
     return () => clearInterval(timer);
   }, []);
   const queued = status?.queued ?? 0,
+    readyQueued = status?.readyQueued ?? queued,
     isPaused = status?.paused ?? paused,
     sent = status?.dailySent ?? 0,
     limit = status?.dailyLimit ?? 0,
@@ -210,9 +211,11 @@ export function QueueSummary({ paused }: { paused: boolean }) {
           ? "paused"
           : queued === 0
             ? "idle"
-            : left > 0
-              ? "waiting"
-              : "ready",
+            : readyQueued === 0
+              ? "blocked"
+              : left > 0
+                ? "waiting"
+                : "ready",
     progress = status ? dailyProgress(status) : 0;
   return (
     <div
@@ -245,9 +248,11 @@ export function QueueSummary({ paused }: { paused: boolean }) {
                 ? "正在发送邮件…"
                 : phase === "idle"
                   ? "暂无排队邮件"
-                  : phase === "ready"
-                    ? "即将发送下一封"
-                    : "下一封邮件"}
+                  : phase === "blocked"
+                    ? "等待发件账号恢复"
+                    : phase === "ready"
+                      ? "即将发送下一封"
+                      : "下一封邮件"}
           </span>
           {phase === "waiting" && (
             <strong className="queue-countdown" role="timer">
@@ -255,6 +260,8 @@ export function QueueSummary({ paused }: { paused: boolean }) {
             </strong>
           )}
           {queued > 0 && <span className="queue-chip">排队 {queued} 封</span>}
+          {!!status?.retryQueued && <span className="queue-chip">待补发 {status.retryQueued} 封</span>}
+          {queued > readyQueued && <span className="queue-chip">账号暂停或不可用 {queued - readyQueued} 封</span>}
           {(phase === "waiting" || phase === "ready") && status && (
             <span className="queue-timer" aria-hidden="true">
               <i

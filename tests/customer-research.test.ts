@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { emptyState, type Customer } from "../shared/domain.js";
+import { applyCommand, emptyState, type Customer } from "../shared/domain.js";
 import { research } from "../electron/research.js";
 import {
   customerResearchCandidates,
@@ -174,6 +174,129 @@ test("generated sign-offs do not duplicate the application signature", () => {
     withSignature("Hello Jane,\n\nBest regards,\nDawson", signature),
     "Hello Jane,\n\nBest regards,\n\nDawson\nFounder, DawnriseCamp",
   );
+  assert.equal(
+    withSignature("Hello Jane,\n\nThanks for your time.", signature, "Regards,"),
+    "Hello Jane,\n\nThanks for your time.\n\nRegards,\n\nDawson\nFounder, DawnriseCamp",
+  );
+});
+test("explicit follow-up templates take priority and out-of-template drafts must be corrected before saving", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "intelmail-follow-up-template-"));
+  try {
+    let state = emptyState();
+    const makeTemplate = (name: string, subject: string, body: string) => ({
+      id: crypto.randomUUID(), name, subject, body, enabled: true, updatedAt: new Date().toISOString(),
+    });
+    const intro = makeTemplate("Intro", "Introduction", "Introduce the sender in one short paragraph.");
+    const followUp = makeTemplate("第二封跟进开发信", "跟进户外货源信息", [
+      "开头：Hi + 客户名字", "第一段介绍自己并回顾前次联系。", "第二段填入【产品线】。",
+      "第三段介绍服务。", "第四段询问是否需要报价。",
+      "6. 落款：Regards,", "总词数控制在80-200词，分成四段，每段空一行。",
+    ].join("\n"));
+    state.emailTemplates = [intro, followUp];
+    state.customers = [customer({ id: "buyer", email: "buyer@example.com" })];
+    state.sendRecords = [{
+      id: "outbound", customerId: "buyer", version: 1, from: "sales@example.com",
+      to: "buyer@example.com", subject: "Outdoor sourcing", body: "Hello",
+      submittedAt: "2026-01-15T12:00:00Z", status: "sent",
+    }];
+    const store = {
+      get: () => structuredClone(state), mutate: (fn: (s: typeof state) => void) => fn(state),
+    } as unknown as Store;
+    const auth = {
+      withRuntime: async (_: unknown, task: (runtime: unknown) => Promise<unknown>) =>
+        task({ getModel: () => ({}) }),
+    } as unknown as ModelAuthService;
+    const prompts: string[] = [];
+    const body = [
+      "I'm Dawson at DawnriseCamp. I'm following up on the outdoor sourcing note I sent on January 15, and wanted to see whether any relevant needs have come up since then.",
+      "Your product catalog includes trail accessories. Compact seating might complement that range if you are considering new equipment for outdoor displays or seasonal events.",
+      "We can discuss small-batch customization, OEM/ODM, private labeling, packing and secondary quality checks. This gives you a practical way to review the proposed specification before committing to a larger order.",
+      "Is there a particular type of outdoor equipment you would like us to quote?",
+    ];
+    const zhBody = [
+      "我是 DawnriseCamp 的 Dawson，想跟进我在 1 月 15 日发出的户外产品采购邮件。",
+      "贵公司的产品目录包括徒步配件，便携座椅可以作为户外展示的补充。",
+      "我们可以讨论小批量定制、OEM/ODM、贴牌、包装和出货前二次质检。",
+      "您有哪类户外装备希望我们报价吗？",
+    ];
+    const sources = [{
+      title: "Product catalog", url: "https://example.com/catalog", excerpt: "Trail accessories",
+      fetchedAt: "2026-01-16T12:00:00Z",
+    }];
+    let researchCalls = 0;
+    const feedback = "结尾请直接询问便携座椅的报价需求。";
+    const revisedBody = [...body.slice(0, -1), "Would you like a quote for compact seating?"];
+    const composer = new Composer(store, dir, auth, {
+      senderEmail: () => "sales@example.com",
+      collectResearch: async () => {
+        researchCalls++;
+        return { sources, attempts: [], limitations: ["部分页面不可访问"] };
+      },
+      createSession: (async () => ({
+        session: {
+          prompt: async (value: string) => { prompts.push(value); },
+          getLastAssistantText: () => JSON.stringify(prompts.length === 3
+            ? {
+                subject: "Following up on outdoor sourcing", greeting: "Hi Jane,", body: revisedBody,
+                zhSubject: "跟进户外货源", zhGreeting: "Jane，您好！",
+                zhBody: [...zhBody.slice(0, -1), "您需要便携座椅的报价吗？"],
+              }
+            : prompts.length !== 2
+            ? {
+                subject: "A new offer", greeting: "Hello Jane,", research: "研究",
+                body: [...body, "Here is an offer for 【产品线】."],
+              }
+            : {
+                subject: "Following up on outdoor sourcing", greeting: "Hi Jane,", body, research: "研究",
+                zhSubject: "跟进户外货源", zhGreeting: "Jane，您好！", zhBody,
+              }),
+          abort: async () => {}, dispose: () => {},
+        },
+      })) as any,
+    });
+    await composer.generate(["buyer"], [followUp.id, intro.id]);
+    assert.equal(prompts.length, 2);
+    const initial = JSON.parse(prompts[0]);
+    assert.deepEqual(initial.referenceTemplates.map(({ name }: { name: string }) => name), [followUp.name, intro.name]);
+    assert.deepEqual(initial.confirmedOutboundHistory, [{ sentAt: "2026-01-15T12:00:00Z", subject: "Outdoor sourcing" }]);
+    assert.match(initial.draftOutput, /exactly 4 nonempty paragraph strings/);
+    assert.match(prompts[1], /要求 4 段正文，实际 5 段/);
+    assert.ok(prompts[1].includes(initial.draftOutput));
+    assert.match(prompts[1], /开头请按模板使用/);
+    assert.match(prompts[1], /模板占位符/);
+    assert.match(prompts[1], /保留跟进意图/);
+    assert.equal(state.customers[0].status, "review");
+    assert.equal(state.customers[0].drafts.length, 1);
+    const saved = state.customers[0].drafts[0];
+    assert.deepEqual(saved.origin?.templates?.map(template => template.name), [followUp.name, intro.name]);
+    assert.ok(saved.body.startsWith(["Hi Jane,", ...body, "Regards,"].join("\n\n")));
+    assert.ok(saved.translation?.body.startsWith(["Jane，您好！", ...zhBody, "Regards,"].join("\n\n")));
+    assert.equal(researchCalls, 1);
+    state = applyCommand(state, { type: "reject", ids: ["buyer"], feedback });
+    await composer.generate(["buyer"], [followUp.id]);
+    assert.equal(researchCalls, 1);
+    assert.equal(prompts.length, 3);
+    const revision = JSON.parse(prompts[2]);
+    assert.equal(revision.savedResearch, "研究");
+    assert.equal(revision.revisionFeedback, feedback);
+    assert.equal(revision.previousDraft.body, saved.body);
+    assert.deepEqual(revision.sources, sources);
+    assert.equal(revision.draftOutput.includes("Include research"), false);
+    assert.equal(state.customers[0].status, "review");
+    assert.equal(state.customers[0].drafts.at(-1)?.version, 2);
+    assert.equal(state.customers[0].drafts.at(-1)?.origin?.revisionFeedback, feedback);
+    assert.match(state.customers[0].drafts.at(-1)!.body, /quote for compact seating/);
+    assert.equal(state.customers[0].research, "研究");
+    assert.equal(state.customers[0].researchNotes, "部分页面不可访问");
+    assert.deepEqual(state.customers[0].sources, sources);
+    await assert.rejects(composer.generate(["buyer"], [followUp.id]), /1 位客户未完成/);
+    assert.equal(researchCalls, 1);
+    assert.equal(state.customers[0].drafts.length, 2);
+    assert.match(state.customers[0].error ?? "", /要求 4 段/);
+    assert.equal(state.customers[0].generationFailures?.[0].origin?.templates?.[0].name, followUp.name);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 test("Composer generates review-only drafts for sparse prospects and fetch failures, passing individualized context", async () => {
   const dir = await mkdtemp(join(tmpdir(), "intelmail-sparse-research-"));

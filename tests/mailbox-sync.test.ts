@@ -211,6 +211,31 @@ test("manual and scheduled sync share one in-flight request", async () => {
   assert.equal(f.sync.snapshot().syncing, false);
   f.sync.stop();
 });
+test("new-mail reminders exclude already-read arrivals and clear after read confirmation or removal", async () => {
+  const f = fixture();
+  try {
+    await f.sync.refresh();
+    f.setRows([
+      row("read-on-phone", "2026-11-12T10:03:00Z", false),
+      row("removed-later", "2026-11-12T10:02:00Z"),
+      row("marked-later", "2026-11-12T10:01:00Z"),
+    ]);
+    await f.sync.refresh();
+    assert.deepEqual(f.notifications, [2]);
+    assert.equal(f.sync.snapshot().newCount, 2);
+    await f.sync.setUnreadMany(["marked-later"], false);
+    assert.equal(f.sync.snapshot().newCount, 1);
+    f.setRows([
+      row("read-on-phone", "2026-11-12T10:03:00Z", false),
+      row("marked-later", "2026-11-12T10:01:00Z", false),
+    ]);
+    await f.sync.refresh();
+    assert.equal(f.sync.snapshot().newCount, 0);
+    assert.ok(f.sync.snapshot().messages.every((message) => !message.unread));
+  } finally {
+    f.sync.stop();
+  }
+});
 test("sync failure keeps previous content and success time and backs off; recovery restores interval", async () => {
   const f = fixture();
   await f.sync.refresh();

@@ -23,29 +23,77 @@
   min-width: 0;
   flex-shrink: 0;
 }
+.settings-page .section-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.settings-page .workspace-panel {
+  margin-top: 0;
+  min-width: 0;
+}
+.settings-page .workspace-panel .workspace-panel-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 0;
+}
 .settings-page .workspace-panel .section-title h2 {
   margin: 0;
 }
-.settings-page .workspace-panel > .action-row {
-  margin-bottom: 0;
-}
-.settings-side > .workspace-panel {
-  min-width: 0;
-}
-.settings-side .workspace-panel .action-row {
+.settings-page .workspace-panel-actions {
   gap: 8px;
+  margin: 0;
 }
-.settings-side .workspace-panel .action-row > .button {
-  flex: 1 1 auto;
-  padding-inline: 10px;
+.settings-page .workspace-panel-actions > .button {
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 12px;
   white-space: nowrap;
 }
-.settings-side .workspace-panel .save-state {
+.settings-page .workspace-panel-feedback {
+  margin-top: 12px;
+}
+.settings-page .workspace-panel .workspace-import {
+  margin-top: 16px;
+  padding-top: 16px;
+}
+.settings-page .workspace-import-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.settings-page .workspace-import-meta {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.settings-page .workspace-import-meta > strong {
   display: block;
-  line-height: 1.7;
+  font-size: 13px;
+  color: #24334a;
+}
+.settings-page .workspace-import-meta .file-path {
+  margin: 4px 0;
+}
+.settings-page .workspace-import-actions {
+  gap: 8px;
+  margin: 0;
+  flex-shrink: 0;
+}
+.settings-page .workspace-import-actions > .button {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.settings-page .workspace-panel .save-state {
+  display: block;
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
-.settings-side .workspace-panel .mail-connection-row {
+.settings-page .workspace-panel .mail-connection-row {
   flex-wrap: wrap;
   overflow-wrap: anywhere;
 }
@@ -75,7 +123,8 @@
   box-shadow: none;
 }
 .settings-page .settings-layout {
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1fr) 316px;
+  align-items: start;
   gap: 20px;
 }
 .settings-page .settings-main,
@@ -146,31 +195,32 @@
 }
 .settings-page .mail-kind-tabs {
   display: grid;
-  grid-template-columns: repeat(5, minmax(112px, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
-  padding: 0 0 4px;
+  padding: 0;
   border: 0;
   border-radius: 10px;
   background: transparent;
   margin: 0;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  overflow: visible;
 }
 .settings-page .mail-kind-tabs button {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 8px;
+  gap: 8px;
+  padding: 12px 6px;
   min-width: 0;
-  min-height: 82px;
+  min-height: 78px;
   border: 1px solid #e3e8ef;
   border-radius: 10px;
   color: #657185;
   background: #fff;
   font-size: 11px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   line-height: 1.4;
 }
 .settings-page .mail-kind-tabs button:hover:not(:disabled) {
@@ -211,7 +261,7 @@
   flex-direction: row;
   justify-content: space-between;
   align-items: center;
-  padding: 16px 0;
+  padding: 13px 0;
   border-top: 1px solid #edf0f5;
 }
 .settings-page .settings-policy-grid label:last-child {
@@ -270,7 +320,7 @@
     padding-inline: 24px;
   }
   .settings-page .settings-layout {
-    grid-template-columns: minmax(0, 1fr) 270px;
+    grid-template-columns: minmax(0, 1fr) 288px;
     gap: 16px;
   }
   .settings-page .settings-section {
@@ -286,7 +336,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
   }
-  .settings-page .settings-side > .workspace-panel {
+  .settings-page .settings-side > .settings-policy {
     grid-column: 1 / -1;
   }
   .settings-page .google-account-card .gmail-card-head {
@@ -294,6 +344,11 @@
   }
   .settings-page .google-account-actions {
     flex-wrap: wrap;
+  }
+}
+@media (max-width: 680px) {
+  .settings-page .mail-kind-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 @media (max-width: 600px) {
@@ -366,4 +421,78 @@
   display: flex;
   align-items: center;
   flex-shrink: 0;
+}
+.settings-page .update-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.settings-page .update-panel .section-title {
+  margin: 0;
+  justify-content: space-between;
+}
+.settings-page .update-panel .section-title h2 {
+  margin: 0;
+}
+.update-version-badge {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #edf2f8;
+  color: #3d5475;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.settings-page .update-panel .action-row {
+  gap: 8px;
+  margin-bottom: 0;
+}
+.settings-page .update-panel .action-row > .button {
+  flex: 1 1 auto;
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+.settings-page .update-panel .save-state {
+  display: block;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.update-notes {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #425570;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.update-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: #e5ecf4;
+  overflow: hidden;
+}
+.update-progress-fill {
+  height: 100%;
+  background: #2b68c8;
+  transition: width 160ms ease;
+}
+.update-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #5b6d86;
+  font-variant-numeric: tabular-nums;
 }

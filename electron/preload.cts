@@ -25,6 +25,16 @@ const bridge: Bridge = {
   },
   illustrateWebsiteNews: (request) => ipcRenderer.invoke("website:illustrate-news", request),
   uploadWebsiteNewsImage: (dataUrl) => ipcRenderer.invoke("website:upload-news-image", dataUrl),
+  getAppUpdate: () => ipcRenderer.invoke("update:status"),
+  appUpdateAction: (action) => ipcRenderer.invoke("update:action", action),
+  onAppUpdate(callback) {
+    const listener = (
+      _event: unknown,
+      state: import("../shared/app-update.js").AppUpdateState,
+    ) => callback(state);
+    ipcRenderer.on("update:state", listener);
+    return () => ipcRenderer.removeListener("update:state", listener);
+  },
   setWindowCloseGuard: (enabled) =>
     ipcRenderer.invoke("window:close-guard", enabled),
   closeWindow: () => ipcRenderer.invoke("window:close"),
@@ -38,8 +48,15 @@ const bridge: Bridge = {
   workspace: (request) => ipcRenderer.invoke("workspace", request),
   getMailDrafts: () => ipcRenderer.invoke("mail:drafts"),
   mailDraftAction: (action) => ipcRenderer.invoke("mail:draft-action", action),
+  readCustomerReply: (request) => ipcRenderer.invoke("mail:customer-reply", request),
+  linkCustomerMail: (request) => ipcRenderer.invoke("mail:customer-link", request),
+  readTimelineSent: (request) => ipcRenderer.invoke("mail:timeline-sent", request),
   getGmail: () => ipcRenderer.invoke("gmail:status"),
-  googleCredential: (kind) => ipcRenderer.invoke("gmail:credential", { kind }),
+  googleCredential: (kind, text) =>
+    ipcRenderer.invoke("gmail:credential", {
+      kind,
+      ...(text !== undefined ? { text } : {}),
+    }),
   getMailbox: () => ipcRenderer.invoke("gmail:mailbox"),
   syncMailbox: () => ipcRenderer.invoke("gmail:sync"),
   loadMoreMail: () => ipcRenderer.invoke("gmail:more"),

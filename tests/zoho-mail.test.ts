@@ -31,6 +31,7 @@ for (const [responseText, expected] of [
           },
           logout: async () => {},
           close() {},
+          on() {},
         }) as any,
     );
     await assert.rejects(service.connect(), expected);

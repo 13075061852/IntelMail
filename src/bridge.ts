@@ -27,6 +27,24 @@ function load(): AppState {
   }
 }
 const browser: Bridge = {
+  getAppUpdate: async () => ({
+    currentVersion: "预览模式",
+    supported: false,
+    phase: "unsupported",
+    autoCheck: false,
+  }),
+  appUpdateAction: async (action) => {
+    if (action.type === "open-releases") {
+      window.open(
+        "https://github.com/13075061852/IntelMail/releases",
+        "_blank",
+        "noopener,noreferrer",
+      );
+      return browser.getAppUpdate();
+    }
+    throw new Error("请在已安装的 IntelMail 桌面端中使用自动更新");
+  },
+  onAppUpdate: () => () => {},
   writeWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端使用 AI 写新闻"); },
   translateWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端翻译新闻"); },
   translateWebsiteNewsBatch: async () => { throw new Error("请在 IntelMail 桌面端翻译新闻"); },
@@ -62,6 +80,11 @@ const browser: Bridge = {
   mailDraftAction: async () => {
     throw new Error("请在 IntelMail 桌面端编辑和发送邮件");
   },
+  readCustomerReply: async () => {
+    throw new Error("请在 IntelMail 桌面端读取客户回复");
+  },
+  linkCustomerMail: async () => { throw new Error("请在桌面端关联来信"); },
+  readTimelineSent: async () => { throw new Error("请在桌面端读取邮件"); },
   getGmail: async () => ({ configured: false, connected: false, flow: "idle" }),
   googleCredential: async () => {
     throw new Error("请在 IntelMail 桌面端导入 Google 授权文件");

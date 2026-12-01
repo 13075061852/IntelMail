@@ -14,7 +14,7 @@ import type { Store } from "./store.js";
 import { GmailFailure, type GmailMail } from "./mail-types.js";
 import type { SystemProxyResolver } from "./mail-network.js";
 import { parseSystemProxy } from "./mail-network.js";
-import type { GmailStatus, InboxMessage } from "../shared/gmail.js";
+import { recentMailboxLimit, type GmailStatus, type InboxMessage } from "../shared/gmail.js";
 import { log } from "../shared/domain.js";
 
 export const CODEX_GMAIL_ID = "connector_2128aebfecb84f64a069897515042a44";
@@ -386,7 +386,9 @@ export function codexMessage(raw: any, full = false): InboxMessage {
     throw new GmailFailure("邮件缺少有效的已读状态，请刷新收件箱");
   const message: InboxMessage = {
     id,
+    messageId: header("message-id") || undefined,
     from: String(raw.from_ || header("from")),
+    to: header("to") || (typeof raw.to === "string" ? raw.to : undefined),
     inReplyTo:
       String(raw.in_reply_to || header("in-reply-to") || "") || undefined,
     references: header("references").split(/\s+/).filter(Boolean),
@@ -400,8 +402,10 @@ export function codexMessage(raw: any, full = false): InboxMessage {
   if (full) {
     const plain: string[] = [],
       html: string[] = [];
+    const attachmentNames: string[] = [];
     const walk = (p: any, depth = 0) => {
-      if (!p || depth > 20 || p.filename) return;
+      if (!p || depth > 20) return;
+      if (typeof p.filename === "string" && p.filename) { attachmentNames.push(p.filename); return; }
       const mime = String(p.mime_type || "");
       let text = p.body?.content;
       if (
@@ -419,6 +423,7 @@ export function codexMessage(raw: any, full = false): InboxMessage {
         p.parts.forEach((part: any) => walk(part, depth + 1));
     };
     walk(raw.payload);
+    if (attachmentNames.length) message.attachmentNames = attachmentNames;
     const safeHtml = html.length ? sanitizeMailHtml(html.join("\n")) : "";
     const htmlText = safeHtml ? cleanHtmlMailText(safeHtml) : "";
     const plainText = plain.length ? cleanPlainMailText(plain.join("\n")) : "";
@@ -540,10 +545,10 @@ export class CodexGmailService {
       throw new GmailFailure("Codex 未创建受限邮箱会话");
     return result.thread.id as string;
   }
-  async connect() {
+  async connect(savedEmail?: string) {
     if (this.connecting || this.users)
       throw new GmailFailure("邮箱正在处理请求，请稍后再试");
-    this.pause();
+    if (!savedEmail) this.pause();
     this.stop();
     this.connecting = true;
     this.error = undefined;
@@ -571,7 +576,6 @@ export class CodexGmailService {
           this.connecting = false;
           this.error = "Codex 连接已关闭或账号发生变化，请重新连接";
           this.generation++;
-          this.pause();
           this.changed();
         },
       );
@@ -623,13 +627,18 @@ export class CodexGmailService {
         this.changed();
         return;
       }
-      this.store.setSecret(ACCOUNT, JSON.stringify(profile));
-      this.store.mutate((s) => {
-        s.queuePaused = true;
-        s.settings.mailTransport = "codex-gmail";
-        s.settings.inboxProvider = "codex-gmail";
-        log(s, "Codex Gmail 已连接", profile.email);
-      });
+      if (savedEmail && (profile.email.toLowerCase() !== savedEmail.toLowerCase() ||
+          this.status().email?.toLowerCase() !== savedEmail.toLowerCase()))
+        throw new GmailFailure("Codex Gmail 登录邮箱已变化，请重新连接");
+      if (!savedEmail) {
+        this.store.setSecret(ACCOUNT, JSON.stringify(profile));
+        this.store.mutate((s) => {
+          s.queuePaused = true;
+          s.settings.mailTransport = "codex-gmail";
+          s.settings.inboxProvider = "codex-gmail";
+          log(s, "Codex Gmail 已连接", profile.email);
+        });
+      }
       this.connected = true;
       this.connecting = false;
       this.error = undefined;
@@ -688,7 +697,6 @@ export class CodexGmailService {
       await this.invoke("get_profile", {}, session.read),
     );
     if (profile.email !== this.status().email) {
-      this.pause();
       this.stop();
       this.error = "Codex 中的 Gmail 账号已更换，请重新连接";
       this.changed();
@@ -743,13 +751,19 @@ export class CodexGmailService {
   async inbox(limit = 20) {
     return this.searchFolder("INBOX", limit);
   }
+  async checkSavedInbox(email: string) {
+    if (!this.status().connected) await this.connect(email);
+    return this.inbox(recentMailboxLimit);
+  }
   async sent(limit = 20) {
     return this.searchFolder("SENT", limit);
   }
-  async readMessage(id: string) {
+  async readMessage(id: string, expectedEmail?: string) {
     id = idSchema.parse(id);
     return this.use(async (session) => {
       await this.checkProfile(session);
+      if (expectedEmail && this.status().email?.toLowerCase() !== expectedEmail)
+        throw new GmailFailure("此 Codex Gmail 邮箱已切换");
       const message = codexMessage(
         await this.invoke(
           "read_email",
@@ -842,20 +856,18 @@ export class CodexGmailService {
   }
   async send(mail: GmailMail) {
     return this.use(async (session) => {
-      const profile = await this.checkProfile(session);
-      if (
-        profile.email !== mail.from ||
-        profile.email !== this.status().email
-      ) {
-        this.pause();
-        throw new GmailFailure(
-          "发件账号与 Codex Gmail 不一致，请重新连接",
-          401,
-        );
+      try {
+        const profile = await this.checkProfile(session);
+        if (profile.email !== mail.from || profile.email !== this.status().email)
+          throw new GmailFailure("发件账号与 Codex Gmail 不一致，请重新连接", 401);
+        if (!session.tools.some((t) => t.name === "send_email" && t.isEnabled))
+          throw new GmailFailure("Codex Gmail 未允许发信，请检查插件权限", 401);
+        if (!session.write) session.write = await this.thread("send");
+      } catch (error) {
+        if (error instanceof GmailFailure)
+          throw new GmailFailure(error.message, error.responseCode, true);
+        throw new GmailFailure("无法建立 Codex Gmail 发件会话，请重新连接", undefined, true);
       }
-      if (!session.tools.some((t) => t.name === "send_email" && t.isEnabled))
-        throw new GmailFailure("Codex Gmail 未允许发信，请检查插件权限", 401);
-      if (!session.write) session.write = await this.thread("send");
       // Only Mailer's approved-version queue can reach this method. Never expose a generic tool/send IPC.
       const result = await this.invoke(
         "send_email",

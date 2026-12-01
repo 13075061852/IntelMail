@@ -31,8 +31,8 @@ export class ModelAuthService {
     dispose(): void;
   };
   private urls = new Set<string>();
-  private using = false;
-  private newsTranslations = new Map<symbol, Settings>();
+  private mutatingAccount = false;
+  private activeJobs = new Map<symbol, Settings>();
   private proxyRoute?: string;
   constructor(
     private store: ModelAuthStorage,
@@ -159,8 +159,8 @@ export class ModelAuthService {
       flow: this.flow,
     };
   }
-  private assertIdle(allowNewsTranslations = false) {
-    if (this.using || (!allowNewsTranslations && this.newsTranslations.size))
+  private assertIdle(allowConcurrent = false) {
+    if (this.mutatingAccount || (!allowConcurrent && this.activeJobs.size))
       throw new Error("已有 AI 任务进行中，请等任务完成后重试");
     if (this.controller || flowActive(this.flow))
       throw new Error("请先完成或取消当前登录");
@@ -186,17 +186,20 @@ export class ModelAuthService {
   async withRuntime<T>(
     settings: Settings,
     work: (runtime: ModelRuntime) => Promise<T>,
-    mode?: "news-translation",
+    _mode?: "news-translation" | "concurrent",
   ): Promise<T> {
-    const concurrent = mode === "news-translation";
-    this.assertIdle(concurrent);
+    this.assertIdle(true);
+    if (
+      settings.provider === "custom" &&
+      [...this.activeJobs.values()].some(
+        (active) =>
+          active.provider === "custom" &&
+          (active.baseUrl !== settings.baseUrl || active.model !== settings.model),
+      )
+    )
+      throw new Error("已有任务使用另一套自定义模型配置，请稍后重试");
     const job = Symbol();
-    if (concurrent) {
-      if (settings.provider === "custom" && [...this.newsTranslations.values()].some((active) =>
-        active.provider === "custom" && (active.baseUrl !== settings.baseUrl || active.model !== settings.model)))
-        throw new Error("已有文章使用另一套自定义模型配置，请稍后重试");
-      this.newsTranslations.set(job, settings);
-    } else this.using = true;
+    this.activeJobs.set(job, settings);
     try {
       await this.validateSettings(settings);
       const runtime = await this.runtime();
@@ -206,8 +209,7 @@ export class ModelAuthService {
         this.configureCustom(runtime, settings);
       return await work(runtime);
     } finally {
-      if (concurrent) this.newsTranslations.delete(job);
-      else this.using = false;
+      this.activeJobs.delete(job);
     }
   }
   private prompt(prompt: AuthPrompt): Promise<string> {
@@ -407,7 +409,7 @@ export class ModelAuthService {
     }
     // Account mutations are forbidden while a request is using its refresh tokens.
     this.assertIdle();
-    this.using = true;
+    this.mutatingAccount = true;
     try {
       if (action.type === "logout") await runtime.logout(action.providerId);
       else if (action.type === "switch")
@@ -418,7 +420,7 @@ export class ModelAuthService {
         allowNetwork: false,
       });
     } finally {
-      this.using = false;
+      this.mutatingAccount = false;
     }
   }
   cancel() {
