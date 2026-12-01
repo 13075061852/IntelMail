@@ -1538,8 +1538,7 @@ function App() {
                             }
                             senderEmail={
                               historicalSend?.from ??
-                              (state.settings.mailTransport === "codex-gmail" ||
-                              state.settings.mailTransport === "google-api"
+                              (state.settings.mailTransport === "google-api"
                                 ? mailbox.account || ""
                                 : state.settings.smtpUser)
                             }

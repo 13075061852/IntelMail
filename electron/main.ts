@@ -26,7 +26,6 @@ import { fileURLToPath } from "node:url";
 import { prepareMailAccount } from "./mail-accounts.js";
 import { mailAccount, savedMailAccounts } from "../shared/mail-accounts.js";
 import { GOOGLE_ACCOUNTS_SECRET } from "../shared/google-mailbox.js";
-import { CodexGmailService } from "./codex-gmail.js";
 import { GoogleGmailService } from "./google-gmail.js";
 import { QQMailService } from "./qq-mail.js";
 import { MailboxSync } from "./mailbox-sync.js";
@@ -97,7 +96,6 @@ const hasSendingMail = () => {
     !!state.mailDrafts?.some((d) => d.status === "sending");
 };
 let modelAuth: ModelAuthService;
-let codexGmail: CodexGmailService;
 let googleGmail: GoogleGmailService;
 let qqMail: QQMailService;
 let mailbox: MailboxSync;
@@ -191,8 +189,6 @@ else {
           const settings = store.settings();
           if (settings.mailTransport === "google-api")
             return googleGmail?.status().email;
-          if (settings.mailTransport === "codex-gmail")
-            return codexGmail?.status().email;
           return settings.smtpUser;
         },
         onProgress: (progress) => {
@@ -224,15 +220,6 @@ else {
         savedMailboxMonitor?.refresh(email ? `google:${email}` : undefined);
         notifyChanged();
       });
-      codexGmail = new CodexGmailService(
-        store,
-        join(app.getPath("userData"), "codex-gmail-workspace"),
-        resolveSystemProxy,
-        () => {
-          mailbox?.connectionChanged();
-          notifyChanged();
-        },
-      );
       qqMail = new QQMailService(
         store,
         () => {
@@ -251,9 +238,7 @@ else {
         const provider = store.settings().inboxProvider;
         return provider === "qq-imap" || provider === "zoho-imap"
           ? qqMail
-          : provider === "google-api"
-            ? googleGmail
-            : codexGmail;
+          : googleGmail;
       };
       const imapAccounts = () => {
         const settings = store.settings();
@@ -281,7 +266,6 @@ else {
                 status.provider === provider &&
                 account.id === mailAccount(store.settings()).id,
             }));
-          const codex = codexGmail.status();
           const mailboxAccounts: MailboxAccountStatus[] = [
             ...savedInboxAccounts,
             ...googleAccounts.map((account) => ({
@@ -291,12 +275,6 @@ else {
               active: account.active,
             })),
           ];
-          if (codex.email) mailboxAccounts.push({
-            id: `codex:${codex.email.toLowerCase()}`,
-            email: codex.email,
-            provider: "codex",
-            active: status.provider === "codex" && status.email === codex.email,
-          });
           return {
             ...status,
             googleAccounts,
@@ -379,9 +357,7 @@ else {
             id, email,
             check: () => provider === "google"
               ? googleGmail.checkSavedInbox(email)
-              : provider === "codex"
-                ? codexGmail.checkSavedInbox(email)
-                : imapFor(id).checkSavedInbox(!(active && status.connected)),
+              : imapFor(id).checkSavedInbox(!(active && status.connected)),
           }));
         },
         (email, messages, id) => {
@@ -467,19 +443,11 @@ else {
             if (qqMail.hasSavedAccount()) await qqMail.connect();
             return;
           }
-          if (settings.inboxProvider === "google-api") {
-            // Saved mailboxes reconnect silently; never open a browser on startup.
-            if (
-              store.secret(GOOGLE_ACCOUNTS_SECRET) ||
-              store.secret("google-gmail-api:token")
-            )
-              await googleGmail.restore();
-            return;
-          }
-          const state = codexGmail.status();
-          if (state.connected || state.flow === "authorizing") return;
-          if (state.email) await codexGmail.connect(state.email);
-          else await codexGmail.detect();
+          if (
+            store.secret(GOOGLE_ACCOUNTS_SECRET) ||
+            store.secret("google-gmail-api:token")
+          )
+            await googleGmail.restore();
         } catch {
           if (attempt >= 5) return;
           const delay = [3000, 8000, 20000, 45000][attempt - 1] || 45000;
@@ -489,7 +457,6 @@ else {
       mailer = new Mailer(
         store,
         resolveSystemProxy,
-        codexGmail,
         googleGmail,
         () =>
           showDesktopNotification(
@@ -716,11 +683,6 @@ else {
           throw new Error("正在发送邮件，请稍后切换工作区");
         if (c.type === "settings") {
           if (
-            c.settings.mailTransport === "codex-gmail" &&
-            !codexGmail.status().connected
-          )
-            throw new Error("请先连接 Gmail");
-          if (
             c.settings.mailTransport === "google-api" &&
             !googleGmail.status().connected
           )
@@ -812,11 +774,9 @@ else {
           ) {
             qqMail.close();
             next.settings.inboxProvider =
-              next.settings.mailTransport === "codex-gmail"
-                ? "codex-gmail"
-                : next.settings.mailTransport === "google-api"
-                  ? "google-api"
-                  : undefined;
+              next.settings.mailTransport === "google-api"
+                ? "google-api"
+                : undefined;
             next.queuePaused = true;
           }
         }
@@ -1030,7 +990,7 @@ else {
           ? accounts.find((item) => item.id === reply.mailboxId)
           : accounts.find((item) => provider ? item.provider === provider :
             item.id === reply.senderAccountId) ??
-            accounts.find((item) => !provider && (item.provider === "google" || item.provider === "codex"));
+            accounts.find((item) => !provider && item.provider === "google");
         if (!account) throw new Error("收件邮箱已断开，请重新连接此邮箱");
         const saved = store.mailBody(account.email, id);
         if (saved) {
@@ -1042,9 +1002,7 @@ else {
         }
         const message = account.provider === "google"
           ? await googleGmail.readMessage(id, address)
-          : account.provider === "codex"
-            ? await codexGmail.readMessage(id, address)
-            : await imapFor(account.id).readMessage(id);
+          : await imapFor(account.id).readMessage(id);
         store.saveMailBody(account.email, id, JSON.stringify(message));
         store.mutate((state) => {
           const stored = state.customerReplies?.find((row) => row.customerId === reply.customerId &&
@@ -1085,11 +1043,10 @@ else {
         const address = emailAddress(record.from);
         const available = mailboxSource.status().mailboxAccounts.filter(account => emailAddress(account.email) === address);
         const provider = /^(qq|zoho|fastmail)-/.exec(record.providerMessageId)?.[1];
-        const account = available.find(item => provider ? item.provider === provider : item.provider === "google" || item.provider === "codex");
+        const account = available.find(item => provider ? item.provider === provider : item.provider === "google");
         if (!account) throw new Error("原发件邮箱已断开，请重新连接后读取正文");
         const message = account.provider === "google" ? await googleGmail.readMessage(record.providerMessageId, address)
-          : account.provider === "codex" ? await codexGmail.readMessage(record.providerMessageId, address)
-            : await imapFor(account.id).readMessage(record.providerMessageId);
+          : await imapFor(account.id).readMessage(record.providerMessageId);
         const body = message.body || "";
         if (body || message.attachmentNames?.length) store.mutate(state => {
           const saved = state.sendRecords?.find(row => row.id === record.id && row.customerId === customerId);
@@ -1204,7 +1161,6 @@ else {
         if (
           hasSendingMail() &&
           [
-            "connect-codex",
             "connect-qq",
             "connect-zoho",
             "connect-google",
@@ -1216,17 +1172,6 @@ else {
           ].includes(action.type)
         )
           throw new Error("正在发送邮件，请稍后再切换邮箱连接");
-        if (action.type === "connect-codex") {
-          if (
-            store.settings().inboxProvider === "qq-imap" ||
-            store.settings().inboxProvider === "zoho-imap"
-          )
-            qqMail.close();
-          store.mutate((s) => {
-            s.settings.inboxProvider = "codex-gmail";
-          });
-          return codexGmail.connect();
-        }
         if (action.type === "connect-google") {
           qqMail.close();
           store.mutate((s) => {
@@ -1272,23 +1217,6 @@ else {
         };
         if (action.type === "switch-mailbox") {
           if (!action.accountId) throw new Error("请选择要切换的邮箱");
-          if (action.accountId.startsWith("codex:")) {
-            const saved = codexGmail.status();
-            if (!saved.email || action.accountId !== `codex:${saved.email.toLowerCase()}`)
-              throw new Error("此 Codex Gmail 邮箱已断开");
-            parkActiveImap();
-            store.mutate((s) => {
-              s.settings.inboxProvider = "codex-gmail";
-              s.settings.mailTransport = "codex-gmail";
-              s.queuePaused = true;
-            });
-            mailbox.connectionChanged();
-            notifyChanged();
-            if (!saved.connected) {
-              void codexGmail.connect(saved.email).catch(() => {});
-            }
-            return;
-          }
           if (action.accountId.startsWith("google:")) {
             const email = action.accountId.slice("google:".length);
             if (!email) throw new Error("请选择要使用的 Google 账号");
@@ -1377,7 +1305,6 @@ else {
           return;
         }
         if (action.type === "cancel") {
-          codexGmail.cancel();
           googleGmail.cancel();
           return;
         }
@@ -1387,9 +1314,7 @@ else {
             store.settings().inboxProvider === "zoho-imap"
           )
             qqMail.disconnect();
-          else if (store.settings().inboxProvider === "google-api")
-            await googleGmail.disconnect();
-          else codexGmail.disconnect();
+          else await googleGmail.disconnect();
           // Leaving the account drops cached bodies so mail content does not linger.
           store.clearMailBodies();
           mailbox?.connectionChanged();
@@ -1451,7 +1376,9 @@ else {
             try { store.saveMailboxSnapshot(identity.key, messages); } catch {}
             if (identity.account) collectMailboxSent(identity.account, messages);
           }
-          return version === sentVersion ? messages : store.mailboxSnapshot(identity.key!) ?? [];
+          return version === sentVersion
+            ? messages
+            : ((store.mailboxSnapshot(identity.key!) as InboxMessage[] | undefined) ?? []);
         }).finally(() => {
           if (sentFlight?.result === result) sentFlight = undefined;
         });
@@ -1543,7 +1470,6 @@ else {
     qqMail?.close();
     void googleGmail?.close();
     mailNotification?.close();
-    codexGmail?.close();
     mailer?.stop();
     customerImport?.stop();
   });

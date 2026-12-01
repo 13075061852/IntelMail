@@ -2901,8 +2901,12 @@ label.checkbox-label {
   .sidebar-nav-label,
   .nav-item > span,
   .nav-item b,
-  .compose > span,
-  .profile > span {
+  .compose > span {
+    display: none;
+  }
+  /* The sidebar width is locked below 1001px, so the account row and the
+     collapse toggle would be clipped or dead controls; drop them entirely. */
+  .profile {
     display: none;
   }
   .sidebar-nav-group + .sidebar-nav-group {
@@ -2917,9 +2921,6 @@ label.checkbox-label {
   .nav-item {
     justify-content: center;
     padding: 0;
-  }
-  .profile {
-    justify-content: center;
   }
   .detail-pane {
     min-width: 370px;

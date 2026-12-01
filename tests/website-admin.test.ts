@@ -4,7 +4,7 @@ import { WebsiteInquiries } from "../electron/website-inquiries";
 import { catalogEntryFor, websiteCatalog } from "../shared/website-admin";
 import { websiteInquiriesRequest } from "../shared/website-inquiries";
 import { readWebsiteProductGallery, serializeWebsiteProductGallery } from "../shared/website-product-gallery";
-import { parseWebsiteProductTranslation, productTranslationTargets, websiteProductText, withWebsiteProductText } from "../shared/website-product-languages";
+import { parseWebsiteProductTranslation, productTranslationTargets, websiteProductLanguage, websiteProductText, withWebsiteProductText } from "../shared/website-product-languages";
 
 const loginToken = "YWJjZA==.fixture";
 const timestamp = "2026-11-21 03:20:00";
@@ -86,22 +86,23 @@ test("product galleries deduplicate legacy scenes and preserve cover and scene r
   });
 });
 
-test("product translation preserves the primary text, gallery and other locales", () => {
+test("product translation preserves the primary English text, gallery and other locales", () => {
   const profile = {
     slug: "dome", code: "DRC-09", subtitle_zh: "", subtitle_en: "",
-    highlights_zh: '["便携"]', highlights_en: "[]", feature_title_zh: "", feature_title_en: "",
-    feature_body_zh: "", feature_body_en: "", specs_zh: '[{"label":"材料","value":"棉"}]', specs_en: "[]",
+    highlights_zh: "[]", highlights_en: '["Portable"]', feature_title_zh: "", feature_title_en: "",
+    feature_body_zh: "", feature_body_en: "", specs_zh: "[]", specs_en: '[{"label":"Material","value":"Cotton"}]',
     gallery_json: '{"studio":"/media/cms/cover.webp"}',
   };
-  const entry = { product: { ...row("dome", "tents"), name_zh: "圆顶帐篷" }, profile };
-  const source = websiteProductText(entry, "zh");
+  const entry = { product: { ...row("dome", "tents"), name_en: "Dome tent" }, profile };
+  const source = websiteProductText(entry, "en");
   const french = { ...source, name: "Tente dôme", highlights: ["Portable"], specs: [{ label: "Matériau", value: "Coton" }] };
   const updated = withWebsiteProductText(entry, profile, "fr", parseWebsiteProductTranslation(source, JSON.stringify(french)));
-  const english = withWebsiteProductText(updated, updated.profile!, "en", { name: "Dome tent" });
-  assert.deepEqual(productTranslationTargets, ["en", "fr", "es", "de", "pt", "ja", "ko"]);
-  assert.deepEqual(websiteProductText(english, "zh"), source);
-  assert.deepEqual(websiteProductText(english, "fr"), french);
-  assert.equal(english.profile?.gallery_json, profile.gallery_json);
-  assert.equal(english.product.name_en, "Dome tent");
+  const spanish = withWebsiteProductText(updated, updated.profile!, "es", { name: "Tienda domo" });
+  assert.deepEqual(websiteProductLanguage.options, ["en", "fr", "es", "de", "pt", "ja", "ko"]);
+  assert.deepEqual(productTranslationTargets, ["fr", "es", "de", "pt", "ja", "ko"]);
+  assert.deepEqual(websiteProductText(spanish, "en"), source);
+  assert.deepEqual(websiteProductText(spanish, "fr"), french);
+  assert.equal(spanish.profile?.gallery_json, profile.gallery_json);
+  assert.equal(websiteProductText(spanish, "es").name, "Tienda domo");
   assert.throws(() => parseWebsiteProductTranslation(source, JSON.stringify({ ...french, specs: [] })), /译文不完整/);
 });

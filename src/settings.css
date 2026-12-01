@@ -195,7 +195,7 @@
 }
 .settings-page .mail-kind-tabs {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   padding: 0;
   border: 0;
@@ -348,7 +348,7 @@
 }
 @media (max-width: 680px) {
   .settings-page .mail-kind-tabs {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 600px) {
@@ -495,4 +495,15 @@
   font-size: 11px;
   color: #5b6d86;
   font-variant-numeric: tabular-nums;
+}
+
+/* The app sidebar is already collapsed below 860px, so settings cards should
+   use the full content width instead of leaving half-empty columns. */
+@media (max-width: 860px) {
+  .settings-page .settings-side {
+    grid-template-columns: 1fr;
+  }
+  .settings-page .settings-side > .settings-policy {
+    grid-column: auto;
+  }
 }

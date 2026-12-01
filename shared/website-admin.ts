@@ -101,7 +101,7 @@ export function updateWebsiteCatalog(
       visited.add(parent);
       parent = parents.get(parent) ?? null;
     }
-    if (!entry.product.name_zh.trim() && !entry.product.name_en.trim()) throw new Error("请填写中文或英文名称。");
+    if (!entry.product.name_en.trim() && !entry.product.name_zh.trim()) throw new Error("请填写英文名称。");
   }
 
   return {

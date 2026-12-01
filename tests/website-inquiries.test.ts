@@ -173,9 +173,9 @@ test("AI news uses the configured model and returns only complete English draft 
   assert.equal(selectionCalls, 2);
 });
 
-test("category translation sends all seven languages in one request and rejects an incomplete batch", async () => {
+test("category translation sends all six target languages in one request and rejects an incomplete batch", async () => {
   const snapshot = { ...demoState(), demo: false };
-  const names = { en: "Canopies", fr: "Auvents", es: "Toldos", de: "Vordächer", pt: " toldos ", ja: "タープ", ko: "타프" };
+  const names = { fr: "Auvents", es: "Toldos", de: "Vordächer", pt: " toldos ", ja: "タープ", ko: "타프" };
   let answer: Partial<typeof names> = names;
   let requests = 0;
   const auth = {
@@ -184,27 +184,27 @@ test("category translation sends all seven languages in one request and rejects 
       completeSimple: async (_model: unknown, context: { messages: { content: string }[] }) => {
         requests++;
         const input = JSON.parse(context.messages[0].content);
-        assert.equal(input.name, "天幕");
-        assert.deepEqual(Object.keys(input.targetLanguages), ["en", "fr", "es", "de", "pt", "ja", "ko"]);
+        assert.equal(input.name, "Canopies");
+        assert.deepEqual(Object.keys(input.targetLanguages), ["fr", "es", "de", "pt", "ja", "ko"]);
         return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify(answer) }] };
       },
     }),
   } as unknown as ModelAuthService;
   const composer = new Composer({ snapshot: () => snapshot } as unknown as Store, "", auth);
-  assert.deepEqual(await composer.translateWebsiteCategory({ name: "天幕" }), { ...names, pt: "toldos" });
+  assert.deepEqual(await composer.translateWebsiteCategory({ name: "Canopies" }), { ...names, pt: "toldos" });
   assert.equal(requests, 1);
-  answer = { en: "Canopies" };
-  await assert.rejects(composer.translateWebsiteCategory({ name: "天幕" }), /分类译名不完整/);
+  answer = { fr: "Auvents" };
+  await assert.rejects(composer.translateWebsiteCategory({ name: "Canopies" }), /分类译名不完整/);
   assert.equal(requests, 2);
 });
 
-test("product translation uses one model call for seven complete translations", async () => {
+test("product translation uses one model call for six complete translations from English", async () => {
   const snapshot = { ...demoState(), demo: false };
   const source = {
-    name: "露营帐篷", subtitle: "", highlights: ["防水"], featureTitle: "", featureBody: "适合户外露营。",
-    specs: [{ label: "材质", value: "尼龙" }],
+    name: "Camping Tent", subtitle: "", highlights: ["Waterproof"], featureTitle: "", featureBody: "Built for outdoor camping.",
+    specs: [{ label: "Material", value: "Nylon" }],
   };
-  const languages = ["en", "fr", "es", "de", "pt", "ja", "ko"];
+  const languages = ["fr", "es", "de", "pt", "ja", "ko"];
   const batch = Object.fromEntries(languages.map((code) => [code, { ...source, name: `Tent (${code})` }]));
   let answer = batch;
   let requests = 0;
@@ -224,9 +224,9 @@ test("product translation uses one model call for seven complete translations", 
   assert.deepEqual(await composer.translateWebsiteProduct({ source }), batch);
   assert.equal(requests, 1);
   answer = { ...batch, fr: { ...batch.fr, specs: [] } };
-  await assert.rejects(composer.translateWebsiteProduct({ source }), /7 种商品译文不完整/);
-  answer = { en: batch.en };
-  await assert.rejects(composer.translateWebsiteProduct({ source }), /7 种商品译文不完整/);
+  await assert.rejects(composer.translateWebsiteProduct({ source }), /6 种商品译文不完整/);
+  answer = { fr: batch.fr };
+  await assert.rejects(composer.translateWebsiteProduct({ source }), /6 种商品译文不完整/);
   assert.equal(requests, 3);
 });
 

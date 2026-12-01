@@ -125,7 +125,7 @@ export type SenderAccount = {
   /** Opaque local ID; never contains a password or OAuth token. */
   id: string;
   email: string;
-  transport: "smtp" | "codex-gmail" | "google-api";
+  transport: "smtp" | "google-api";
   label: string;
   /** Accent used to distinguish this sender in account-aware lists. */
   color?: string;
@@ -144,8 +144,8 @@ export type MailAccount = {
 };
 export type Settings = {
   mailAccounts?: MailAccount[];
-  mailTransport?: "smtp" | "codex-gmail" | "google-api";
-  inboxProvider?: "codex-gmail" | "qq-imap" | "zoho-imap" | "google-api";
+  mailTransport?: "smtp" | "google-api";
+  inboxProvider?: "qq-imap" | "zoho-imap" | "google-api";
   provider: string;
   model: string;
   baseUrl: string;
@@ -416,7 +416,7 @@ export const emptyState = (): AppState => ({
   company: { ...defaultCompany },
   settings: {
     mailTransport: "smtp",
-    inboxProvider: "codex-gmail",
+    inboxProvider: "google-api",
     provider: "openai",
     model: "gpt-4.1-mini",
     baseUrl: "",
@@ -476,7 +476,6 @@ export function queueable(state: AppState, c: Customer, d?: Draft) {
   if (!z.string().email().safeParse(c.email).success) return false;
   const s = state.settings;
   return (
-    s.mailTransport === "codex-gmail" ||
     s.mailTransport === "google-api" ||
     (!!s.smtpHost && !!s.smtpUser && !!s.smtpPasswordSet)
   );
@@ -872,7 +871,6 @@ export function applyCommand(original: AppState, command: Command): AppState {
       )
         throw new Error(`${c.name} 尚未批准`);
       if (
-        s.settings.mailTransport !== "codex-gmail" &&
         s.settings.mailTransport !== "google-api" &&
         (!s.settings.smtpHost ||
           !s.settings.smtpUser ||

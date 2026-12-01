@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cleanMailTemplateMarkers } from "../shared/mail-template";
-import { sanitizeMailHtml, cleanHtmlMailText } from "../electron/codex-gmail";
+import { sanitizeMailHtml, cleanHtmlMailText } from "../electron/mail-html";
 
 test("removes revealed conditional markers, retaining body", () => {
   const input = "<!--[if !mso]><!--><p>正文</p><!--<![endif]-->";

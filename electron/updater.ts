@@ -199,7 +199,9 @@ export class AppUpdaterService {
       const driver = this.options.loadDriver
         ? await this.options.loadDriver()
         : await this.loadElectronUpdater();
-      driver.autoDownload = false;
+      // Download updates as soon as a packaged app discovers them. Installation
+      // remains explicit so the user can finish active work before restarting.
+      driver.autoDownload = true;
       driver.autoInstallOnAppQuit = false;
       driver.allowPrerelease = false;
       driver.logger = {

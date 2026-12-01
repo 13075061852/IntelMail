@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowUpCircle, Download, ExternalLink, Loader2, RefreshCw, RotateCw } from "lucide-react";
+import { ArrowUpCircle, ExternalLink, Loader2, RefreshCw, RotateCw } from "lucide-react";
 import type { AppUpdateAction, AppUpdateState } from "../shared/app-update";
 import { displayError } from "../shared/error-text";
 import { api, isDesktop } from "./bridge";
@@ -35,23 +35,21 @@ function formatBytes(bytes: number) {
 function phaseSummary(state: AppUpdateState): string {
   switch (state.phase) {
     case "unsupported":
-      return isDesktop
-        ? "开发运行模式，打包安装后可应用内自动更新"
-        : "浏览器预览不支持自动更新";
+      return isDesktop ? "" : "浏览器预览不支持自动更新";
     case "checking":
       return "正在检查新版本…";
     case "available":
-      return `发现新版本 v${state.availableVersion ?? ""}`;
+      return `发现新版本 v${state.availableVersion ?? ""}，正在自动下载…`;
     case "not-available":
       return "当前已是最新版本";
     case "downloading":
-      return `正在下载 v${state.availableVersion ?? ""}…`;
+      return `正在自动下载 v${state.availableVersion ?? ""}…`;
     case "downloaded":
-      return `v${state.availableVersion ?? ""} 已下载，重启后完成安装`;
+      return `v${state.availableVersion ?? ""} 已下载，请重启安装`;
     case "error":
       return "检查或下载更新失败";
     default:
-      return "就绪，启动后会自动在后台检查更新";
+      return "就绪，启动后会自动检查更新";
   }
 }
 
@@ -86,6 +84,8 @@ export function UpdatePanel() {
   const available = state?.phase === "available";
   const downloaded = state?.phase === "downloaded";
   const errorText = actionError || state?.error || "";
+  const summary = state ? phaseSummary(state) : "正在读取版本信息…";
+  const autoDownloading = available || downloading;
 
   return (
     <section className="settings-section update-panel">
@@ -96,14 +96,16 @@ export function UpdatePanel() {
         </span>
         <span className="update-version-badge">{versionText}</span>
       </div>
-      <div className="save-state">
-        {state ? phaseSummary(state) : "正在读取版本信息…"}
-        {state?.checkedAt && !checking && !downloading && (
-          <span> · 上次检查 {new Date(state.checkedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</span>
-        )}
-      </div>
+      {(summary || state?.checkedAt) && (
+        <div className="save-state">
+          {summary}
+          {state?.checkedAt && !checking && !downloading && (
+            <span> · 上次检查 {new Date(state.checkedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</span>
+          )}
+        </div>
+      )}
 
-      {state?.releaseNotes && (available || downloaded) && (
+      {state?.releaseNotes && (available || downloading || downloaded) && (
         <p className="update-notes">{state.releaseNotes}</p>
       )}
 
@@ -137,29 +139,19 @@ export function UpdatePanel() {
             <RotateCw size={14} aria-hidden="true" />
             立即重启并安装
           </button>
-        ) : available ? (
-          <button
-            type="button"
-            className="button primary"
-            disabled={busy || downloading}
-            onClick={() => void run({ type: "download" })}
-          >
-            <Download size={14} aria-hidden="true" />
-            下载 v{state.availableVersion}
-          </button>
         ) : (
           <button
             type="button"
             className="button"
-            disabled={busy || !state?.supported || checking || downloading}
+            disabled={busy || !state?.supported || checking || autoDownloading}
             onClick={() => void run({ type: "check" })}
           >
-            {checking ? (
+            {checking || autoDownloading ? (
               <Loader2 size={14} className="spin" aria-hidden="true" />
             ) : (
               <RefreshCw size={14} aria-hidden="true" />
             )}
-            检查更新
+            {autoDownloading ? "自动下载中…" : "检查更新"}
           </button>
         )}
         <button

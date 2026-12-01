@@ -11,7 +11,7 @@ import {
   retireGoogleApi,
   retiredGoogleSecrets,
 } from "../electron/mail-migration";
-import type { CodexGmailService } from "../electron/codex-gmail";
+import type { GoogleGmailService } from "../electron/google-gmail";
 import type { Store } from "../electron/store";
 import { Mailer } from "../electron/mailer";
 import { classifySendFailure } from "../electron/send-failure";
@@ -20,7 +20,7 @@ function queueFixture(failure = false) {
   const state = emptyState();
   state.demo = false;
   state.queuePaused = false;
-  state.settings.mailTransport = "codex-gmail";
+  state.settings.mailTransport = "google-api";
   state.settings.intervalSeconds = 0;
   state.customers = [
     {
@@ -48,23 +48,26 @@ function queueFixture(failure = false) {
   const sent: GmailMail[] = [];
   const gmail = {
     status: () => ({ connected: true, email: "test@example.com" }),
+    senderAccounts: () => ["test@example.com"],
     verify: async () => true,
+    verifyAccount: async () => true,
     send: async (mail: GmailMail) => {
       sent.push(mail);
       if (failure) throw new GmailFailure("upstream unavailable", 503);
       return { id: "fake-id" };
     },
-  } as unknown as CodexGmailService;
+    sendFrom: async (_account: string, mail: GmailMail) => gmail.send(mail),
+  } as unknown as GoogleGmailService;
   const store = {
     get: () => structuredClone(state),
     secret: () => {
-      throw new Error("Codex must not read SMTP credentials");
+      throw new Error("Google Gmail must not read SMTP credentials");
     },
     mutate: (fn: (s: typeof state) => void) => fn(state),
   } as unknown as Store;
   return { state, sent, gmail, store };
 }
-test("Codex queue uses connected identity, not SMTP credentials, and requires approval", async () => {
+test("Google Gmail queue uses connected identity, not SMTP credentials, and requires approval", async () => {
   const f = queueFixture();
   f.state.customers[0].status = "approved";
   assert.equal(
@@ -97,7 +100,7 @@ test("an uncertain send is never automatically resubmitted and another mail can 
   f.gmail.send = async (mail) => {
     if (mail.to === "next@example.com") {
       f.sent.push(mail);
-      return { id: "next-id" };
+      return { id: "next-id", threadId: undefined };
     }
     return send(mail);
   };
@@ -202,7 +205,7 @@ test("a confirmed temporary rejection is retried after fresh mail, with persiste
     f.sent.push(mail);
     if (mail.to === "recipient@example.com" && ++attempts < 3)
       throw new GmailFailure("temporarily rate limited", 429);
-    return { id: "accepted" };
+    return { id: "accepted", threadId: undefined };
   };
   const openQueue = () => new Mailer(f.store, async () => "DIRECT", f.gmail);
   await openQueue().tick();
@@ -235,40 +238,46 @@ test("queue rechecks approval after asynchronous route resolution", async () => 
   await pending;
   assert.equal(f.sent.length, 0);
 });
-test("retired Google API actions and transport are rejected by IPC schemas", () => {
-  for (const type of ["connect", "import-client", "send"])
+test("retired mail actions and transports are rejected by IPC schemas", () => {
+  for (const type of ["connect", "connect-codex", "import-client", "send"])
     assert.equal(gmailActionSchema.safeParse({ type }).success, false);
   assert.equal(
-    gmailActionSchema.safeParse({ type: "connect-codex" }).success,
+    gmailActionSchema.safeParse({ type: "connect-google-account" }).success,
     true,
   );
-  assert.equal(
-    settingsSchema.safeParse({
-      ...emptyState().settings,
-      mailTransport: "gmail",
-    }).success,
-    false,
-  );
+  for (const transport of ["gmail", "codex-gmail"])
+    assert.equal(
+      settingsSchema.safeParse({
+        ...emptyState().settings,
+        mailTransport: transport,
+      }).success,
+      false,
+    );
   assert.equal(gmailMessageIdSchema.safeParse("../tokens").success, false);
 });
-test("legacy Google API selection migrates paused without rewriting drafts or model settings", () => {
-  const f = queueFixture();
-  (f.state.settings as any).mailTransport = "gmail";
-  const before = structuredClone(f.state);
-  retireGoogleApi(f.state);
-  assert.equal(f.state.settings.mailTransport, "codex-gmail");
-  assert.equal(f.state.queuePaused, true);
-  assert.deepEqual(f.state.customers, before.customers);
-  assert.equal(f.state.settings.provider, before.settings.provider);
-  assert.equal(f.state.settings.model, before.settings.model);
+test("legacy mail transport selections migrate paused without rewriting drafts or model settings", () => {
+  for (const legacy of ["gmail", "codex-gmail"]) {
+    const f = queueFixture();
+    (f.state.settings as any).mailTransport = legacy;
+    (f.state.settings as any).inboxProvider = "codex-gmail";
+    const before = structuredClone(f.state);
+    retireGoogleApi(f.state);
+    assert.equal(f.state.settings.mailTransport, "google-api");
+    assert.equal(f.state.settings.inboxProvider, "google-api");
+    assert.equal(f.state.queuePaused, true);
+    assert.deepEqual(f.state.customers, before.customers);
+    assert.equal(f.state.settings.provider, before.settings.provider);
+    assert.equal(f.state.settings.model, before.settings.model);
+  }
   assert.deepEqual(retiredGoogleSecrets, [
     "gmail:client",
     "gmail:tokens",
     "gmail:account",
+    "codex-gmail:account",
   ]);
 });
-test("retiring Google API leaves existing Codex and SMTP selections intact", () => {
-  for (const transport of ["smtp", "codex-gmail"] as const) {
+test("retiring legacy transports leaves existing Google API and SMTP selections intact", () => {
+  for (const transport of ["smtp", "google-api"] as const) {
     const s = emptyState();
     s.settings.mailTransport = transport;
     const before = structuredClone(s);

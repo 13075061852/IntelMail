@@ -8,12 +8,10 @@ import { suppressed } from "../shared/workspace.js";
 import { companyForSender, latest, log } from "../shared/domain.js";
 import type { Store } from "./store.js";
 import { GmailFailure, type GmailMail } from "./mail-types.js";
-import type { CodexGmailService } from "./codex-gmail.js";
 import type { GoogleGmailService } from "./google-gmail.js";
 import { validateReadyDraft } from "./mail-drafts.js";
 import {
   BUSINESS_CARD_CID,
-  businessCardDataUrl,
   outreachAttachment,
   outreachHtml,
   personalCardAttachment,
@@ -21,7 +19,6 @@ import {
 import { includeBusinessCard } from "../shared/business-card.js";
 import {
   PERSONAL_CARD_CID,
-  personalCardImage,
   personalCardText,
 } from "../shared/personal-card.js";
 import type { MailDraft } from "../shared/outgoing.js";
@@ -39,7 +36,6 @@ export class Mailer {
   constructor(
     private store: Store,
     private resolveProxy: SystemProxyResolver,
-    private codexGmail?: CodexGmailService,
     private googleGmail?: GoogleGmailService,
     private onQueueComplete?: () => void,
   ) {
@@ -88,16 +84,6 @@ export class Mailer {
         color: defaultMailAccountColor(`google:${email.toLowerCase()}`),
         active: email.toLowerCase() === active?.toLowerCase(),
       });
-    const codex = this.codexGmail?.status();
-    if (codex?.connected && codex.email)
-      senders.push({
-        id: `codex:${codex.email.toLowerCase()}`,
-        email: codex.email,
-        transport: "codex-gmail",
-        label: `${codex.email} · Codex Gmail`,
-        color: defaultMailAccountColor(`codex:${codex.email.toLowerCase()}`),
-        active: codex.email.toLowerCase() === active?.toLowerCase(),
-      });
     return senders;
   }
   private settings() {
@@ -106,8 +92,6 @@ export class Mailer {
   private activeSenderEmail(settings = this.settings()) {
     if (settings.mailTransport === "google-api")
       return this.googleGmail?.status().email;
-    if (settings.mailTransport === "codex-gmail")
-      return this.codexGmail?.status().email;
     return settings.smtpUser;
   }
   private sender(id?: string, email?: string, senders = this.senderAccounts()) {
@@ -117,9 +101,7 @@ export class Mailer {
       const activeEmail =
         settings.mailTransport === "google-api"
           ? this.googleGmail?.status().email
-          : settings.mailTransport === "codex-gmail"
-            ? this.codexGmail?.status().email
-            : settings.smtpUser;
+          : settings.smtpUser;
       return (
         senders.find(
           (sender) => sender.email.toLowerCase() === activeEmail?.toLowerCase(),
@@ -241,28 +223,6 @@ export class Mailer {
         route: { kind: "direct" as const, label: "Google Gmail API" },
       };
     }
-    if (s.mailTransport === "codex-gmail") {
-      const gmail = this.codexGmail;
-      const email = gmail?.status().email;
-      if (!gmail || !email || !gmail.status().connected)
-        throw new Error("请先连接 Gmail");
-      const route = await resolveMailRoute(
-        {
-          smtpHost: "chatgpt.com",
-          smtpPort: 443,
-        },
-        this.resolveProxy,
-      );
-      return {
-        transport: {
-          verify: () => gmail.verify(),
-          sendMail: (mail: GmailMail) => gmail.send(mail),
-          close: () => {},
-        },
-        from: email,
-        route,
-      };
-    }
     const pass = smtpPassword ?? this.store.secret("smtp");
     if (!s.smtpHost || !s.smtpUser || !pass)
       throw new Error("请先配置发件邮箱");
@@ -332,21 +292,6 @@ export class Mailer {
         route: { kind: "direct" as const, label: "Google Gmail API" },
       };
     }
-    if (sender.transport === "codex-gmail") {
-      const gmail = this.codexGmail;
-      const status = gmail?.status();
-      if (!gmail || !status?.connected || status.email?.toLowerCase() !== sender.email.toLowerCase())
-        throw new Error("请先重新连接此 Codex Gmail 邮箱");
-      return {
-        transport: {
-          verify: () => gmail.verify(),
-          sendMail: (mail: GmailMail) => gmail.send(mail),
-          close: () => {},
-        },
-        from: sender.email,
-        route: { kind: "direct" as const, label: "Codex Gmail" },
-      };
-    }
     return this.transport(
       { ...state.settings, mailTransport: sender.transport },
       mode,
@@ -364,8 +309,8 @@ export class Mailer {
         return { route: route.label, elapsedMs: Date.now() - started };
       } catch (error) {
         const detail =
-          settings.mailTransport === "codex-gmail"
-            ? `Codex Gmail · ${route.label} · ${error instanceof GmailFailure ? error.message : "连接未完成，请重新连接 Gmail"}`
+          settings.mailTransport === "google-api"
+            ? `Google Gmail API · ${error instanceof GmailFailure ? error.message : "连接未完成，请重新连接 Google 邮箱"}`
             : `${settings.smtpHost}:${settings.smtpPort} · ${describeMailError(error, route)}`;
         throw new Error(
           `${detail} · ${((Date.now() - started) / 1000).toFixed(1)} 秒`,
@@ -396,7 +341,6 @@ export class Mailer {
     const paused = initial.pausedMailSenders?.[sender.id];
     if (paused && (!paused.retryAt || paused.retryAt > Date.now()))
       throw new Error(`发件账号暂不可用：${paused.reason}`);
-    const useCodex = sender.transport === "codex-gmail";
     if (!draft || draft.account.toLowerCase() !== sender.email.toLowerCase())
       throw new Error("草稿的发件账号无效，请重新选择账号后保存");
     if (
@@ -423,15 +367,7 @@ export class Mailer {
     let transport:
       Awaited<ReturnType<Mailer["transport"]>>["transport"] | undefined;
     try {
-      const resolved = useCodex
-        ? {
-            transport: {
-              verify: () => this.codexGmail!.verify(),
-              sendMail: (mail: GmailMail) => this.codexGmail!.send(mail),
-              close: () => {},
-            },
-          }
-        : await this.transportFor(sender, "send");
+      const resolved = await this.transportFor(sender, "send");
       transport = resolved.transport;
       await transport.verify();
       connected = true;
@@ -478,13 +414,9 @@ export class Mailer {
                 draft.body,
                 personalCompany,
                 undefined,
-                useCodex
-                  ? personalCardImage(personalCompany)
-                  : `cid:${PERSONAL_CARD_CID}`,
+                `cid:${PERSONAL_CARD_CID}`,
               ),
-              attachments: useCodex
-                ? undefined
-                : [personalCardAttachment(personalCompany)],
+              attachments: [personalCardAttachment(personalCompany)],
             }
           : {}),
         messageId: manualSendId,
@@ -575,7 +507,6 @@ export class Mailer {
         !first || entry.nextAt < first.nextAt ? entry : first, undefined);
     if (!next) return;
     const { row: c, sender } = next;
-    const useCodex = sender.transport === "codex-gmail";
     const draft = latest(c);
     const approvedCompany = draft?.approvedCompany ?? state.company;
     if (
@@ -625,17 +556,13 @@ export class Mailer {
       }
       try {
         const card = includeBusinessCard(approvedCompany)
-          ? useCodex
-            ? businessCardDataUrl(approvedCompany, from)
-            : `cid:${BUSINESS_CARD_CID}`
+          ? `cid:${BUSINESS_CARD_CID}`
           : undefined;
         const html = outreachHtml(
           draft.body,
           approvedCompany,
           card,
-          useCodex
-            ? personalCardImage(approvedCompany)
-            : `cid:${PERSONAL_CARD_CID}`,
+          `cid:${PERSONAL_CARD_CID}`,
         );
         const message = {
           from,
@@ -648,16 +575,14 @@ export class Mailer {
               ? `\n\n${personalCardText(approvedCompany)}`
               : ""),
           html,
-          attachments: useCodex
-            ? undefined
-            : [
-                ...(includeBusinessCard(approvedCompany)
-                  ? [outreachAttachment(approvedCompany, from)]
-                  : []),
-                ...(approvedCompany.attachPersonalCard
-                  ? [personalCardAttachment(approvedCompany)]
-                  : []),
-              ],
+          attachments: [
+            ...(includeBusinessCard(approvedCompany)
+              ? [outreachAttachment(approvedCompany, from)]
+              : []),
+            ...(approvedCompany.attachPersonalCard
+              ? [personalCardAttachment(approvedCompany)]
+              : []),
+          ],
           messageId,
         };
         this.store.mutate((s) => {

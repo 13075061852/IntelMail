@@ -13,12 +13,11 @@ import { MailAccountRow } from "./MailAccountRow";
 import { api } from "./bridge";
 import "./mail-accounts.css";
 
-type Kind = "qq" | "zoho" | "codex" | "google" | "smtp" | "fastmail";
+type Kind = "qq" | "zoho" | "google" | "smtp" | "fastmail";
 const providerIcons = {
   qq: new URL("./assets/mail-providers/qq-mail.png", import.meta.url).href,
   fastmail: new URL("./assets/mail-providers/fastmail.svg", import.meta.url)
     .href,
-  codex: new URL("./assets/mail-providers/openai.svg", import.meta.url).href,
   google: new URL("./assets/mail-providers/gmail.png", import.meta.url).href,
 };
 export function MailAccounts({
@@ -33,14 +32,12 @@ export function MailAccounts({
   const [kind, setKind] = useState<Kind>(
     settings.mailTransport === "google-api"
       ? "google"
-      : settings.mailTransport === "codex-gmail"
-        ? "codex"
-        : settings.smtpHost === "smtp.zoho.com" ||
-            settings.smtpHost === "smtppro.zoho.com"
-          ? "zoho"
-          : settings.smtpHost === "smtp.fastmail.com"
-            ? "fastmail"
-            : "qq",
+      : settings.smtpHost === "smtp.zoho.com" ||
+          settings.smtpHost === "smtppro.zoho.com"
+        ? "zoho"
+        : settings.smtpHost === "smtp.fastmail.com"
+          ? "fastmail"
+          : "qq",
   );
   const [editor, setEditor] = useState<MailAccount>();
   const [password, setPassword] = useState("");
@@ -61,11 +58,9 @@ export function MailAccounts({
   );
   const locked = busy || pending;
   const activeId =
-    settings.mailTransport === "codex-gmail"
-      ? "codex"
-      : settings.mailTransport === "google-api"
-        ? "google"
-        : mailAccount(settings).id;
+    settings.mailTransport === "google-api"
+      ? "google"
+      : mailAccount(settings).id;
   const inboxAction = kind === "zoho" ? "connect-zoho" : "connect-qq";
   const inboxConnected =
     kind === "zoho"
@@ -201,7 +196,6 @@ export function MailAccounts({
             ["qq", "QQ 邮箱"],
             ["fastmail", "Fastmail"],
             ["zoho", "Zoho Mail"],
-            ["codex", "Codex Gmail"],
             ["google", "Google Gmail API"],
           ] as const
         ).map(([id, label]) => (
@@ -243,15 +237,6 @@ export function MailAccounts({
           <GmailConnect
             key="google"
             provider="google"
-            embedded
-            headerActionsTarget={accountActionsTarget}
-          />
-        </div>
-      ) : kind === "codex" ? (
-        <div className="mail-type-content">
-          <GmailConnect
-            key="codex"
-            provider="codex"
             embedded
             headerActionsTarget={accountActionsTarget}
           />

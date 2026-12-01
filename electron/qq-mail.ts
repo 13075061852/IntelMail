@@ -11,7 +11,7 @@ import {
   cleanHtmlMailText,
   cleanPlainMailText,
   sanitizeMailHtml,
-} from "./codex-gmail.js";
+} from "./mail-html.js";
 
 const ACCOUNT = "qq-mail:account";
 const QQ_HOST = "imap.qq.com";

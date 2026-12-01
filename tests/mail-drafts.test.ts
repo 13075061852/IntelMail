@@ -6,10 +6,11 @@ import { GmailFailure, type GmailMail } from "../electron/mail-types";
 import { emptyState, applyCommand, type AppState } from "../shared/domain";
 import { mailDraftActionSchema } from "../shared/validation";
 import type { Store } from "../electron/store";
-import type { CodexGmailService } from "../electron/codex-gmail";
+import type { GoogleGmailService } from "../electron/google-gmail";
 function fixture() {
   const state = emptyState(),
     sent: GmailMail[] = [];
+  state.settings.mailTransport = "google-api";
   let email = "fixture@example.com",
     generation = 1;
   let verify = async () => true,
@@ -46,10 +47,13 @@ function fixture() {
       connectionRevision: generation,
       flow: "idle",
     }),
+    senderAccounts: () => [email],
     verify: () => verify(),
+    verifyAccount: () => verify(),
     send: (mail: GmailMail) => deliver(mail),
+    sendFrom: (_account: string, mail: GmailMail) => deliver(mail),
     readMessage: () => parent(),
-  } as unknown as CodexGmailService;
+  } as unknown as GoogleGmailService;
   const drafts = new MailDrafts(store, gmail),
     mailer = new Mailer(store, async () => "DIRECT", gmail);
   const save = (body = "Approved body") =>
@@ -100,7 +104,11 @@ test("manual signature selection survives saving and sends its approved artwork 
   f.drafts.approve(draft.id, draft.version);
   f.state.company.personalCardImage = "data:image/png;base64,bmV3";
   await f.mailer.sendDraft(draft.id, draft.version);
-  assert.ok(f.sent[0].html?.includes(original));
+  assert.ok(f.sent[0].html?.includes("cid:"));
+  assert.equal(
+    Buffer.from(f.sent[0].attachments?.[0]?.content as Uint8Array).toString("base64"),
+    "aGVsbG8=",
+  );
   assert.ok(f.sent[0].text.includes("TOM ZHANG"));
 });
 test("manual drafts persist and every edit invalidates approval with optimistic version checks", () => {
@@ -215,7 +223,7 @@ test("a customer reply sends from the original saved account while another inbox
     date: "2026-01-01",
     snippet: "Can you send samples?",
     unread: true,
-  }, "customer1", `codex:${original}`);
+  }, "customer1", `google:${original}`);
   const saved = drafts.save({
     type: "save", account: original, id: draft.id, version: draft.version,
     to: draft.to, subject: draft.subject, body: "Yes, we can.",
@@ -227,7 +235,7 @@ test("a customer reply sends from the original saved account while another inbox
   assert.equal(f.sent[0].replyMessageId, "reply1");
   assert.equal(f.sent[0].replyInternetMessageId, "<reply1@example.com>");
   assert.equal(f.state.sendRecords?.[0].customerId, "customer1");
-  assert.equal(f.state.sendRecords?.[0].senderAccountId, `codex:${original}`);
+  assert.equal(f.state.sendRecords?.[0].senderAccountId, `google:${original}`);
 });
 test("reply parser rejects multiple recipients, malformed addresses and header injection", () => {
   assert.equal(
@@ -306,13 +314,19 @@ test("editing while identity verification waits cancels the old submission witho
     d = f.save();
   f.drafts.approve(d.id, d.version);
   let release!: () => void;
+  let verifyEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    verifyEntered = resolve;
+  });
   f.setVerify(
     () =>
       new Promise<boolean>((resolve) => {
         release = () => resolve(true);
+        verifyEntered();
       }),
   );
   const send = f.mailer.sendDraft(d.id, d.version);
+  await entered;
   const newer = f.drafts.save({
     type: "save",
     account: d.account,

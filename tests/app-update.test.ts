@@ -87,7 +87,7 @@ test("updater configures public GitHub feed, tracks progress, and enforces busy 
     });
   });
   const checked = await service.run({ type: "check" });
-  assert.equal(mock.driver.autoDownload, false);
+  assert.equal(mock.driver.autoDownload, true);
   assert.equal(mock.lastFeed?.private, false);
   assert.equal(checked.phase, "available");
   assert.equal(checked.availableVersion, "0.1.16");

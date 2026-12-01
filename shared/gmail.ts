@@ -7,12 +7,11 @@ export type MailboxAccountStatus = {
   /** Stable, provider-scoped ID used for mailbox switching. */
   id: string;
   email: string;
-  provider: "qq" | "zoho" | "fastmail" | "google" | "codex";
+  provider: "qq" | "zoho" | "fastmail" | "google";
   active: boolean;
 };
 export type GmailStatus = {
-  provider?: "codex" | "qq" | "zoho" | "google" | "fastmail";
-  codexAvailable?: boolean;
+  provider?: "qq" | "zoho" | "google" | "fastmail";
   readStateSupported?: boolean;
   connectionRevision?: number;
   configured: boolean;
@@ -34,7 +33,6 @@ export type GmailAction = {
     | "cancel"
     | "disconnect"
     | "verify"
-    | "connect-codex"
     | "connect-qq"
     | "connect-zoho"
     | "connect-google"

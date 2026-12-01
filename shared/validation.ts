@@ -14,9 +14,9 @@ export const generateRequestSchema = z.object({
   targetLanguage: contentLanguage.optional(),
 });
 export const settingsSchema = z.object({
-  mailTransport: z.enum(["smtp", "codex-gmail", "google-api"]).optional(),
+  mailTransport: z.enum(["smtp", "google-api"]).optional(),
   inboxProvider: z
-    .enum(["codex-gmail", "qq-imap", "zoho-imap", "google-api"])
+    .enum(["qq-imap", "zoho-imap", "google-api"])
     .optional(),
   provider: z
     .string()
@@ -164,7 +164,6 @@ export const gmailActionSchema = z.object({
     "cancel",
     "disconnect",
     "verify",
-    "connect-codex",
     "connect-qq",
     "connect-zoho",
     "connect-google",

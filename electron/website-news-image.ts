@@ -5,7 +5,7 @@ import { isAbsolute, join, delimiter } from "node:path";
 import { promisify } from "node:util";
 import { nativeImage } from "electron";
 import type { WebsiteNewsIllustrate, WebsiteNewsProgressStep } from "../shared/website-news.js";
-import { codexEnvironment, findCodexExecutable } from "./codex-gmail.js";
+import { codexEnvironment, findCodexExecutable } from "./codex-cli.js";
 import { parseSystemProxy, type SystemProxyResolver } from "./mail-network.js";
 import type { CatalogProduct } from "./product-catalog.js";
 import { prepareNewsProductPhoto, websiteNewsMaxImageBytes } from "./website-news-photo.js";

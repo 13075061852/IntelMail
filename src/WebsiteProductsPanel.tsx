@@ -1,18 +1,18 @@
 import { ImagePlus, Loader2, Package, Pencil, Plus, Save, Search, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
-import { contentLanguage, contentLanguageOptions, type ContentLanguage } from "../shared/content-languages";
+import { contentLanguageOptions } from "../shared/content-languages";
 import type { ModelSelection } from "../shared/auth";
 import { catalogEntryFor, type CatalogEntry, type ProductProfile, type WebsiteAdminAction, type WebsiteCatalog } from "../shared/website-admin";
 import { websiteNewsImageUrl } from "../shared/website-news";
 import { readWebsiteProductGallery, serializeWebsiteProductGallery } from "../shared/website-product-gallery";
-import { productExtraLanguage, productTranslationTargets, websiteProductText, withWebsiteProductText, type ProductLanguageText } from "../shared/website-product-languages";
+import { productExtraLanguage, productTranslationTargets, websiteProductLanguage, websiteProductText, withWebsiteProductText, type ProductLanguageText, type WebsiteProductLanguage } from "../shared/website-product-languages";
 import { api } from "./bridge";
 import { Select } from "./Select";
 import { websiteAdminError } from "./WebsiteAdminError";
 import "./website-admin.css";
 import "./website-products.css";
 
-const nameOf = (row: CatalogEntry["product"]) => row.name_zh || row.name_en || row.slug;
+const nameOf = (row: CatalogEntry["product"]) => row.name_en || row.name_zh || row.slug;
 const emptyProfile = (slug: string): ProductProfile => ({
   slug, code: "", subtitle_zh: "", subtitle_en: "", highlights_zh: "[]", highlights_en: "[]",
   feature_title_zh: "", feature_title_en: "", feature_body_zh: "", feature_body_en: "",
@@ -27,12 +27,13 @@ type ProductFeedback = { error?: string; status?: string };
 function isSameProduct(current: ProductSelection | undefined, target: ProductSelection) {
   return current === target || (!!target.previous && current?.previous?.product.slug === target.previous.product.slug);
 }
-const editorLanguages = contentLanguageOptions.map((option) =>
-  option.value === "zh" ? { ...option, label: "简体中文（主稿）" } : option);
+const editorLanguages = contentLanguageOptions.flatMap((option) =>
+  option.value === "zh" ? [] : [option.value === "en" ? { ...option, label: "英语（主稿）" } : option],
+);
 const materialLabels = {
-  zh: "材料", en: "Material", fr: "Matériau", es: "Material", de: "Material",
+  en: "Material", fr: "Matériau", es: "Material", de: "Material",
   pt: "Material", ja: "素材", ko: "소재",
-} satisfies Record<ContentLanguage, string>;
+} satisfies Record<WebsiteProductLanguage, string>;
 const materialPattern = /^(?:材料|材质|面料|素材|材質|生地|소재|재질|materials?|matériaux?|matériau|werkstoff|materiales|materiais)$/i;
 
 function CategoryColumn({ title, rows, selected, count, busy, onSelect, onCompactSelect, onAdd, onEdit, onDelete, children }: {
@@ -60,7 +61,7 @@ function CategoryColumn({ title, rows, selected, count, busy, onSelect, onCompac
     <div className="website-admin-list">
       {rows.map((row) => <button key={row.slug} type="button" className="website-product-category-row"
         aria-pressed={selected === row.slug} disabled={busy} onClick={() => onSelect(row.slug)}>
-        <span><strong>{nameOf(row)}</strong>{row.name_zh && <small>{row.name_en}</small>}</span>
+        <span><strong>{nameOf(row)}</strong></span>
         <span className="website-product-count">{count(row.slug)}</span>
       </button>)}
       {!rows.length && <p className="website-admin-empty">暂无分类</p>}
@@ -79,7 +80,7 @@ export function WebsiteProductsPanel({ refresh, disconnected, defaultModel, sess
   const [secondChoice, setSecondChoice] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<ProductFeedback>({});
-  const [language, setLanguage] = useState<ContentLanguage>("zh");
+  const [language, setLanguage] = useState<WebsiteProductLanguage>("en");
   const [translation, setTranslation] = useState<{ target: ProductSelection; message: string }>();
   const [translationFeedback, setTranslationFeedback] = useState<{ target: ProductSelection; feedback: ProductFeedback }>();
   const inFlight = useRef(false);
@@ -185,7 +186,7 @@ export function WebsiteProductsPanel({ refresh, disconnected, defaultModel, sess
     const pending = translationJob.current;
     setSelection(pending?.previous?.product.slug === slug ? pending :
       stagedTranslations.current.get(slug) ?? { previous: next, entry: next });
-    setLanguage("zh");
+    setLanguage("en");
     setFeedback({});
   }
 
@@ -196,7 +197,7 @@ export function WebsiteProductsPanel({ refresh, disconnected, defaultModel, sess
         .filter((row) => row.parent_slug === parent).map((row) => row.sort_order)) + 1, name_zh: "", name_en: "", is_listed: 1 },
       profile: asCategory ? undefined : emptyProfile(""),
     } });
-    setLanguage("zh");
+    setLanguage("en");
     setFeedback({});
   }
 
@@ -209,7 +210,7 @@ export function WebsiteProductsPanel({ refresh, disconnected, defaultModel, sess
 
   async function generateTranslations() {
     if (!selection || !draft || inFlight.current || translationJob.current) return;
-    const name = draft.product.name_zh.trim();
+    const name = draft.product.name_en.trim();
     if (!name) return;
     const target = selection;
     translationJob.current = target;
@@ -233,7 +234,6 @@ export function WebsiteProductsPanel({ refresh, disconnected, defaultModel, sess
         if (session.aborted) return;
         updated = {
           ...draft,
-          product: { ...draft.product, name_en: names.en },
           // The website stores additional names in profiles, including for categories with no children.
           profile: { ...profile, gallery_json: JSON.stringify({ ...gallery.fields, category: true }) },
         };
@@ -243,7 +243,7 @@ export function WebsiteProductsPanel({ refresh, disconnected, defaultModel, sess
         return;
       }
       const translations = await api.translateWebsiteProduct({
-        source: websiteProductText(draft, "zh"), modelSelection: defaultModel,
+        source: websiteProductText(draft, "en"), modelSelection: defaultModel,
       });
       if (session.aborted) return;
       for (const language of productTranslationTargets)
@@ -375,7 +375,7 @@ export function WebsiteProductsPanel({ refresh, disconnected, defaultModel, sess
   </div>;
 
   const translationButton = draft && <button className="button primary website-product-translate" type="button"
-    disabled={busy || !!translation || !draft.product.name_zh.trim()} aria-busy={!!translationProgress}
+    disabled={busy || !!translation || !draft.product.name_en.trim()} aria-busy={!!translationProgress}
     aria-label={isCategory && !translationProgress ? "生成其他语言" : undefined}
     title={isCategory && !translationProgress ? "生成其他语言" : undefined}
     onClick={() => void generateTranslations()}>
@@ -393,7 +393,6 @@ export function WebsiteProductsPanel({ refresh, disconnected, defaultModel, sess
       event.preventDefault();
       if (!dirty || editorLocked) return;
       const product = { ...draft.product, slug: draft.product.slug.trim() };
-      if (isCategory && !product.name_en.trim()) product.name_en = product.name_zh.trim();
       const entry = { product, profile: draft.profile && { ...draft.profile, slug: product.slug } };
       void request({ type: "product-save", entry, previous: selection.previous });
     }}>
@@ -410,7 +409,7 @@ export function WebsiteProductsPanel({ refresh, disconnected, defaultModel, sess
         </span>}
         {!isCategory && <div className="website-product-language-select">
           <Select ariaLabel="编辑语言" value={language} options={editorLanguages} disabled={busy}
-            onChange={(value) => setLanguage(contentLanguage.parse(value))} />
+            onChange={(value) => setLanguage(websiteProductLanguage.parse(value))} />
         </div>}
       </header>
       <div className="website-product-editor-scroll">
@@ -418,8 +417,8 @@ export function WebsiteProductsPanel({ refresh, disconnected, defaultModel, sess
           {!isCategory && <label>型号<input value={profile.code} onChange={(event) => patchProfile({ code: event.target.value })} /></label>}
           {creationFields}
           {isCategory ?
-            <label>中文名称<input required={!selection.previous} value={draft.product.name_zh}
-              onChange={(event) => patchProduct({ name_zh: event.target.value })} /></label>
+            <label>英文名称<input required={!selection.previous} value={draft.product.name_en}
+              onChange={(event) => patchProduct({ name_en: event.target.value })} /></label>
           : localizedText && <section className="website-product-language" aria-label="商品文案">
             <label>商品名称<input value={localizedText.name}
               onChange={(event) => patchText({ name: event.target.value })} /></label>

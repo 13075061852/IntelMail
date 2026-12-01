@@ -107,7 +107,7 @@ export function GmailConnect({
   embedded = false,
   headerActionsTarget,
 }: {
-  provider?: "qq" | "zoho" | "codex" | "google";
+  provider?: "qq" | "zoho" | "google";
   embedded?: boolean;
   headerActionsTarget?: HTMLElement | null;
 } = {}) {
@@ -147,7 +147,11 @@ export function GmailConnect({
         setMessage(
           status.provider === "qq"
             ? "QQ 邮箱连接正常，未发送邮件"
-            : "Codex Gmail 连接正常，未发送邮件",
+            : status.provider === "zoho"
+              ? "Zoho Mail 连接正常，未发送邮件"
+              : status.provider === "fastmail"
+                ? "Fastmail 连接正常，未发送邮件"
+                : "Google Gmail 连接正常，未发送邮件",
         );
     } catch (e) {
       setMessage(friendly(e));
@@ -202,19 +206,14 @@ export function GmailConnect({
   const isZoho =
     provider === "zoho" || (!provider && status.provider === "zoho");
   const isGoogle =
-    provider === "google" || (!provider && status.provider === "google");
+    provider === "google" || (!provider && !isQQ && !isZoho);
   const connected =
     status.connected &&
     (isGoogle
       ? status.provider === "google"
-      : isQQ || isZoho
-        ? status.provider === "qq" ||
-          status.provider === "fastmail" ||
-          status.provider === "zoho"
-        : status.provider !== "qq" &&
-          status.provider !== "fastmail" &&
-          status.provider !== "zoho" &&
-          status.provider !== "google");
+      : status.provider === "qq" ||
+        status.provider === "fastmail" ||
+        status.provider === "zoho");
   const providerName =
     status.provider === "fastmail" && isQQ
       ? "Fastmail"
@@ -222,9 +221,7 @@ export function GmailConnect({
         ? "Google Gmail API"
         : isZoho
           ? "Zoho Mail"
-          : isQQ
-            ? "QQ 邮箱"
-            : "Codex Gmail";
+          : "QQ 邮箱";
   const googleAccounts = isGoogle ? (status.googleAccounts ?? []) : [];
   const noticeText = message || status.error || loadError;
   const notice = noticeText && (
@@ -404,23 +401,13 @@ export function GmailConnect({
           type="button"
           className={`button ${connected ? "" : "primary"}`}
           disabled={busy || !isDesktop}
-          onClick={() =>
-            action(
-              isZoho ? "connect-zoho" : isQQ ? "connect-qq" : "connect-codex",
-            )
-          }
+          onClick={() => action(isZoho ? "connect-zoho" : "connect-qq")}
         >
-          {embedded
-            ? connected
-              ? "重新连接"
-              : "连接账户"
-            : connected
-              ? `重新连接 ${isZoho ? "Zoho Mail" : isQQ ? "QQ 邮箱" : "Codex Gmail"}`
-              : isQQ
-                ? "连接 QQ 邮箱"
-                : isZoho
-                  ? "连接 Zoho Mail"
-                  : "使用 Codex Gmail 插件连接"}
+          {connected
+            ? `重新连接 ${isZoho ? "Zoho Mail" : "QQ 邮箱"}`
+            : isZoho
+              ? "连接 Zoho Mail"
+              : "连接 QQ 邮箱"}
         </button>
       )}
       {!status.connected && !provider && !pending && (
@@ -429,10 +416,10 @@ export function GmailConnect({
           className="button"
           disabled={busy || !isDesktop || pending}
           onClick={() =>
-            action(isQQ || isZoho ? "connect-codex" : "connect-qq")
+            action(isQQ || isZoho ? "connect-google-account" : "connect-qq")
           }
         >
-          {isQQ || isZoho ? "切换到 Codex Gmail" : "连接 QQ 邮箱"}
+          {isQQ || isZoho ? "连接 Google 账号" : "连接 QQ 邮箱"}
         </button>
       )}
       {pending && (
@@ -612,7 +599,11 @@ export function GmailConnect({
                 void importCredential("bundle");
               else
                 void action(
-                  isGoogle ? "connect-google-account" : "connect-codex",
+                  isGoogle
+                    ? "connect-google-account"
+                    : isZoho
+                      ? "connect-zoho"
+                      : "connect-qq",
                 );
             }}
           >
@@ -712,11 +703,6 @@ export function GmailConnect({
       {isDesktop && isQQ && status.provider !== "fastmail" && (
         <p className="gmail-hint">
           QQ 邮箱使用下方保存的账号和授权码；请先在 QQ 邮箱网页开启 IMAP 服务。
-        </p>
-      )}
-      {isDesktop && !isQQ && status.codexAvailable === false && (
-        <p className="gmail-hint">
-          未检测到本机 Codex，请先安装并在其中完成 Gmail 授权。
         </p>
       )}
       <details
@@ -1120,7 +1106,7 @@ export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnap
   }
   async function deleteSelected(ids = selected ? [selected.id] : []) {
     const key = viewKey;
-    if (!ids.length || status.provider === "codex") return;
+    if (!ids.length) return;
     const isSent = folder === "sent",
       gone = new Set(ids);
     setDeleting(true);
@@ -1228,7 +1214,7 @@ export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnap
   const showingTranslation = !!selected && !!translation && !showOriginal;
   const mailboxAccounts = status.mailboxAccounts ?? [];
   const providerNames = {
-    qq: "QQ", zoho: "Zoho", fastmail: "Fastmail", google: "Google", codex: "Codex Gmail",
+    qq: "QQ", zoho: "Zoho", fastmail: "Fastmail", google: "Google",
   };
   const mailboxSwitcher = mailboxAccounts.length > 0 ? (
     <div className="mail-search-account" title={`角标统计该邮箱最近 ${recentMailboxLimit} 封收件中的未读邮件`}>
@@ -1429,12 +1415,7 @@ export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnap
                   </button>
                   <button
                     className="text-button gmail-bulk-delete"
-                    disabled={
-                      !selectedIds.length ||
-                      bulkBusy ||
-                      deleting ||
-                      status.provider === "codex"
-                    }
+                    disabled={!selectedIds.length || bulkBusy || deleting}
                     onClick={() => setConfirmDelete({ ids: [...selectedIds] })}
                   >
                     <Trash2 size={13} />
@@ -1568,13 +1549,15 @@ export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnap
                   <ReadBadge unread={selectedUnread} />
                   <button
                     className="text-button gmail-delete-button"
-                    disabled={!!loadingId || status.provider === "codex"}
+                    disabled={!!loadingId}
                     title={
-                      status.provider === "codex"
-                        ? "当前 Codex Gmail 通道不支持删除"
-                        : status.provider === "qq"
-                          ? "从 QQ 邮箱删除这封邮件"
-                          : "移入 Gmail 回收站"
+                      status.provider === "qq"
+                        ? "从 QQ 邮箱删除这封邮件"
+                        : status.provider === "zoho"
+                          ? "从 Zoho Mail 删除这封邮件"
+                          : status.provider === "fastmail"
+                            ? "从 Fastmail 删除这封邮件"
+                            : "移入 Gmail 回收站"
                     }
                     onClick={() =>
                       setConfirmDelete({

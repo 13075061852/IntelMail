@@ -37,13 +37,12 @@ npm run build
 
 ## 邮箱
 
-支持 QQ 邮箱、Fastmail、Zoho Mail、Codex 官方 Gmail 插件、Google Gmail API。各通道保留自己的授权方式，设置页使用统一账号行与操作样式。
+支持 QQ 邮箱、Fastmail、Zoho Mail、Google Gmail API。各通道保留自己的授权方式，设置页使用统一账号行与操作样式。
 
 - QQ、Fastmail 和 Zoho Mail 使用 IMAP 收件和 SMTP 发件；凭据经系统安全存储加密。
 - Google Gmail API 使用 OAuth，多账号可切换，可配置 Pub/Sub；没有推送配置时使用同步轮询。
-- Codex Gmail 使用本机已安装、已登录并授权官方 Gmail 插件的 Codex App Server。接口能力取决于插件版本及授权，不复制 Codex 登录令牌。
 - 收件箱按需扩大最近邮件窗口；历史邮件搜索直接查询服务端，支持关键词、发件人、收件人和日期范围。
-- Google 搜索使用服务端分页；IMAP 使用 UID 游标。Codex 搜索每次最多 200 封，达到上限时需要缩小日期范围，界面会明确提示。
+- Google 搜索使用服务端分页；IMAP 使用 UID 游标。
 - 回复按账号、收件人、时间及回复引用关联；没有引用时，仅对匹配原主题的回复进行关联。已关联记录持久化，不随收件窗口改变；新回复会清除跟进日期并将排队跟进退回审批。
 - 已读/删除等变更以服务端确认结果为准；账号切换后旧请求不能回填新账号。
 - 邮件正文使用隔离 iframe 与受限 CSP 渲染，不执行邮件脚本，草稿预览不加载远程图片，收件箱邮件允许直接显示 HTTPS 图片（不携带 Referrer）。
@@ -73,7 +72,7 @@ npm run build
 
 ## 发布与仓库
 
-支持通过 `electron-updater` 从 GitHub Releases 检查、下载并安装更新：启动后在后台静默检查，也可在“设置 → 软件更新”手动检查更新、查看下载进度并重启安装（存在发送中邮件、客户导入或 AI 任务时会拦截安装，避免中断业务）。使用 `npm run release` 或标签发布工作流打包并上传安装包、`.blockmap` 及 `latest.yml`；修改源码不会自动发布。
+支持通过 `electron-updater` 从 GitHub Releases 自动检查并下载更新：发现新版本后在后台自动下载，下载完成后在“设置 → 软件更新”提示重启安装（存在发送中邮件、客户导入或 AI 任务时会拦截安装，避免中断业务）。使用 `npm run release` 或标签发布工作流打包并上传安装包、`.blockmap` 及 `latest.yml`；修改源码不会自动发布。
 
 `.gitignore` 排除依赖、构建/安装包、数据库、日志、环境变量、临时文件、覆盖率和设计生成产物。不要提交用户数据目录、导出的业务备份、OAuth 客户端/服务账号 JSON 或代码签名私钥。
 
