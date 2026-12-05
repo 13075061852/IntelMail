@@ -137,8 +137,8 @@ const bridge: Bridge = {
     ipcRenderer.invoke("generate", { ids, templateIds, targetLanguage }),
   translateDraft: (customerId, version) =>
     ipcRenderer.invoke("draft:translate", { customerId, version }),
-  translateReply: (subject, body, targetLanguage) =>
-    ipcRenderer.invoke("reply:translate", { subject, body, targetLanguage }),
+  translateReply: (subject, body, targetLanguage, htmlBody) =>
+    ipcRenderer.invoke("reply:translate", { subject, body, targetLanguage, htmlBody }),
   getGenerationProgress: () => ipcRenderer.invoke("generation:progress"),
   onGenerationProgress(callback) {
     const listener = (

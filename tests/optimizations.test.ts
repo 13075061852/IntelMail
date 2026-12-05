@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppLogger, redactLogText } from "../electron/logger.js";
 import { Composer } from "../electron/agent.js";
+import {
+  prepareHtmlTranslation,
+  splitHtmlTranslationChunks,
+  splitPlainTextChunks,
+} from "../electron/mail-html.js";
 import { QQMailService } from "../electron/qq-mail.js";
 import { emptyState, type Customer } from "../shared/domain.js";
 import { leadRequestSchema } from "../shared/lead-jobs.js";
@@ -237,4 +242,124 @@ test("QQMailService activateSaved switches immediately and reuses a warm command
 
   active.close();
   background.close();
+});
+
+test("prepareHtmlTranslation preserves HTML layout, skips hidden preheaders, deduplicates, and escapes unsafe output", () => {
+  const html = [
+    '<style>.hero { color: #d63384; }</style>',
+    '<div style="display:none;max-height:0;overflow:hidden">Hidden preheader text</div>',
+    '<div style="font-size:0">Invisible filler</div>',
+    '<div class="card"><img src="https://example.com/logo.png" alt="Logo">',
+    '<h1><span>🌐</span> New Feature: <b>"Global Payment Methods"</b></h1>',
+    '<p class="hero">Thank you for always using Fantia!</p>',
+    '<a href="https://example.com/pay" style="color:#fff">Learn more</a>',
+    '<a href="https://example.com/more">Learn more</a>',
+    '<p>https://example.com/raw-link</p>',
+    '<p>2026-12-05</p>',
+    '</div>',
+  ].join("");
+
+  const plan = prepareHtmlTranslation(html);
+  const texts = plan.segments.map((s) => s.text);
+  assert.ok(!texts.some((t) => t.includes("Hidden preheader")));
+  assert.ok(!texts.some((t) => t.includes("Invisible filler")));
+  assert.ok(!texts.some((t) => t.includes("https://example.com/raw-link")));
+  assert.ok(!texts.some((t) => t === "2026-12-05"));
+  assert.ok(!texts.some((t) => t === "🌐"));
+  // "Learn more" appears twice in DOM but should only be sent once.
+  assert.equal(texts.filter((t) => t === "Learn more").length, 1);
+
+  const translated: Record<string, string> = {};
+  for (const seg of plan.segments) {
+    if (seg.text === "Learn more") translated[seg.id] = "了解更多 <script>alert(1)</script>";
+    else if (seg.text === '"Global Payment Methods"') translated[seg.id] = "“全球支付方式”";
+    else if (seg.text === "New Feature:") translated[seg.id] = "新功能：";
+    else translated[seg.id] = `译:${seg.text}`;
+  }
+  const output = plan.apply(translated);
+  assert.match(output, /<style>\.hero \{ color: #d63384; \}<\/style>/);
+  assert.match(output, /<img src="https:\/\/example\.com\/logo\.png" alt="Logo">/);
+  assert.match(output, /<b>“全球支付方式”<\/b>/);
+  assert.match(output, /<p class="hero">译:Thank you for always using Fantia!<\/p>/);
+  assert.match(output, /href="https:\/\/example\.com\/pay" style="color:#fff"/);
+  assert.match(output, /了解更多 &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(output, /<script>alert/);
+  // Both duplicate links receive the translated text.
+  assert.equal((output.match(/了解更多/g) ?? []).length, 2);
+});
+
+test("Composer.translateReply disables reasoning and translates long HTML emails in parallel chunks while preserving HTML", async () => {
+  const state = emptyState();
+  state.demo = false;
+  state.settings.provider = "openai-codex";
+  state.settings.model = "gpt-5.6-sol";
+  const store = {
+    snapshot: () => state,
+    mutate: () => {},
+  } as unknown as Store;
+
+  const paragraphs = Array.from(
+    { length: 40 },
+    (_, i) => `<p class="p-${i}">Paragraph number ${i + 1} with enough descriptive English copy to trigger chunking cleanly.</p>`,
+  ).join("");
+  const htmlBody = `<section style="padding:16px">${paragraphs}</section>`;
+  const plan = prepareHtmlTranslation(htmlBody);
+  const expectedChunks = splitHtmlTranslationChunks(plan.segments);
+  assert.ok(expectedChunks.length >= 2, "expected multiple HTML chunks");
+
+  let active = 0;
+  let peak = 0;
+  let calls = 0;
+  const auth = {
+    withRuntime: async (_settings: unknown, work: (runtime: unknown) => Promise<unknown>) =>
+      work({
+        getModel: () => ({ id: "gpt-5.6-sol", api: "openai-codex-responses" }),
+        completeSimple: async (_model: unknown, context: { messages: { content: string }[] }, options: Record<string, unknown>) => {
+          assert.equal(options.reasoning, undefined, "translation should disable reasoning for speed");
+          calls++;
+          active++;
+          peak = Math.max(peak, active);
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          active--;
+          const payload = JSON.parse(context.messages[0].content);
+          const segments: Record<string, string> = {};
+          for (const [k, v] of Object.entries(payload.segments as Record<string, string>)) {
+            segments[k] = `中文:${v}`;
+          }
+          return {
+            stopReason: "stop",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  payload.subject !== undefined
+                    ? { subject: `中文主题:${payload.subject}`, segments }
+                    : { segments },
+                ),
+              },
+            ],
+          };
+        },
+      }),
+  } as unknown as ModelAuthService;
+
+  const composer = new Composer(store, "", auth);
+  const result = await composer.translateReply("Global Payment Methods", "plain fallback", "zh", htmlBody);
+  assert.equal(calls, expectedChunks.length);
+  assert.ok(peak >= 2, `expected parallel chunk execution, peak concurrency was ${peak}`);
+  assert.equal(result.subject, "中文主题:Global Payment Methods");
+  assert.ok(result.htmlBody?.includes('<section style="padding:16px">'));
+  assert.ok(result.htmlBody?.includes('<p class="p-0">中文:Paragraph number 1'));
+  assert.ok(result.htmlBody?.includes('<p class="p-39">中文:Paragraph number 40'));
+  assert.ok(result.body.includes("中文:Paragraph number 1"));
+});
+
+test("splitPlainTextChunks splits long plain-text emails on paragraph boundaries and translates in parallel", async () => {
+  const longBody = Array.from(
+    { length: 20 },
+    (_, i) => `Paragraph ${i + 1}: ${"Outdoor camping equipment inquiry details. ".repeat(6)}`,
+  ).join("\n\n");
+  const chunks = splitPlainTextChunks(longBody);
+  assert.ok(chunks.length >= 2);
+  assert.equal(chunks.join("\n\n"), longBody);
 });

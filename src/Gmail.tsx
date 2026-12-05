@@ -793,6 +793,26 @@ function ReadBadge({ unread }: { unread: boolean }) {
     </span>
   );
 }
+type CachedMailTranslation = {
+  subject: string;
+  body: string;
+  htmlBody?: string;
+  sourceSubject: string;
+  sourceBody: string;
+  sourceHtmlBody: string;
+};
+const MAX_TRANSLATION_CACHE = 100;
+const cachedMailTranslations = new Map<string, CachedMailTranslation>();
+function rememberMailTranslation(key: string, entry: CachedMailTranslation) {
+  cachedMailTranslations.delete(key);
+  cachedMailTranslations.set(key, entry);
+  while (cachedMailTranslations.size > MAX_TRANSLATION_CACHE) {
+    const oldest = cachedMailTranslations.keys().next().value;
+    if (oldest !== undefined) cachedMailTranslations.delete(oldest);
+    else break;
+  }
+}
+
 export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnapshot; customers?: { id: string; name: string; email: string }[] }) {
   const { status } = useGmail();
   const [composer, setComposer] = useState<{
@@ -809,18 +829,10 @@ export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnap
     mail: InboxMessage;
   }>();
   const [loadingId, setLoadingId] = useState(""),
-    [translations, setTranslations] = useState<
-      Record<
-        string,
-        {
-          subject: string;
-          body: string;
-          sourceSubject: string;
-          sourceBody: string;
-        }
-      >
-    >({}),
-    [translationBusy, setTranslationBusy] = useState(false),
+    [translations, setTranslations] = useState<Record<string, CachedMailTranslation>>(() =>
+      Object.fromEntries(cachedMailTranslations),
+    ),
+    [translatingKeys, setTranslatingKeys] = useState<Record<string, boolean>>({}),
     [showOriginal, setShowOriginal] = useState(false),
     [confirmDelete, setConfirmDelete] = useState<{
       ids: string[];
@@ -885,9 +897,13 @@ export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnap
     savedTranslation &&
     selectedSource &&
     savedTranslation.sourceSubject === selectedSource.subject &&
-    savedTranslation.sourceBody === (selectedSource.body || selectedSource.snippet)
+    savedTranslation.sourceBody === (selectedSource.body || selectedSource.snippet) &&
+    savedTranslation.sourceHtmlBody === (selectedSource.htmlBody || "")
       ? savedTranslation
       : undefined;
+  const translationBusy = !!(translationKey && translatingKeys[translationKey]);
+  const selectedKeyRef = useRef(translationKey);
+  selectedKeyRef.current = translationKey;
   const marking = !!selected && snapshot.updatingIds.includes(selected.id);
   const unreadCount = messages.filter((row) => row.unread).length;
   const rows = messages.filter(
@@ -1163,29 +1179,44 @@ export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnap
     });
   }
   async function translateSelected() {
-    if (!selected || translationBusy) return;
-    setTranslationBusy(true);
+    if (!selected || !translationKey || translatingKeys[translationKey]) return;
+    const key = translationKey;
+    const full = bodyCache.current.get(selected.id) || selected;
+    const sourceSubject = full.subject;
+    const sourceBody = full.body || full.snippet;
+    const sourceHtmlBody = full.htmlBody || "";
+    setTranslatingKeys((previous) => ({ ...previous, [key]: true }));
     try {
-      const full = bodyCache.current.get(selected.id) || selected;
       const result = await api.translateReply(
-        full.subject,
-        full.body || full.snippet,
+        sourceSubject,
+        sourceBody,
+        "zh",
+        full.htmlBody,
       );
-      const source = bodyCache.current.get(selected.id) || selected;
-      const key = `${status.provider || "mail"}:${(status.email || "").toLowerCase()}:${folder}:${selected.id}`;
-      setTranslations((previous) => ({
-        ...previous,
-        [key]: {
-          ...result,
-          sourceSubject: source.subject,
-          sourceBody: source.body || source.snippet,
-        },
-      }));
-      setShowOriginal(false);
+      const entry: CachedMailTranslation = {
+        ...result,
+        sourceSubject,
+        sourceBody,
+        sourceHtmlBody,
+      };
+      rememberMailTranslation(key, entry);
+      if (mounted.current) {
+        setTranslations((previous) => ({
+          ...previous,
+          [key]: entry,
+        }));
+        if (selectedKeyRef.current === key) setShowOriginal(false);
+      }
     } catch {
       // Keep UI clean without top error banner.
     } finally {
-      setTranslationBusy(false);
+      if (mounted.current) {
+        setTranslatingKeys((previous) => {
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
+      }
     }
   }
   async function reply(type: "reply" | "forward" = "reply") {
@@ -1574,7 +1605,9 @@ export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnap
                       <button
                         className="text-button gmail-reader-translate"
                         disabled={
-                          !!loadingId || translationBusy || !selected.body
+                          !!loadingId ||
+                          translationBusy ||
+                          (!selected.body && !selected.htmlBody)
                         }
                         onClick={() => void translateSelected()}
                       >
@@ -1672,11 +1705,15 @@ export function GmailInbox({ snapshot, customers = [] }: { snapshot: MailboxSnap
                         正在读取正文…
                       </div>
                     ) : showingTranslation ? (
-                      <div className="gmail-message-text gmail-translation-text">
-                        <LinkifiedText
-                          text={cleanMailTemplateMarkers(translation!.body)}
-                        />
-                      </div>
+                      translation!.htmlBody ? (
+                        <MailHtml html={translation!.htmlBody} loadRemoteImages />
+                      ) : (
+                        <div className="gmail-message-text gmail-translation-text">
+                          <LinkifiedText
+                            text={cleanMailTemplateMarkers(translation!.body)}
+                          />
+                        </div>
+                      )
                     ) : selected.htmlBody ? (
                       <MailHtml html={selected.htmlBody} loadRemoteImages />
                     ) : (

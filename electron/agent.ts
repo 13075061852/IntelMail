@@ -25,9 +25,19 @@ import {
 } from "../shared/draft-translation.js";
 import type { GenerationProgress } from "../shared/generation-progress.js";
 import {
+  htmlSegmentsChunkPrompt,
+  htmlSegmentsTranslationPrompt,
+  parseHtmlSegmentsTranslation,
   parseReplyTranslation,
   replyTranslationPrompt,
+  type ReplyTranslation,
 } from "../shared/reply-translation.js";
+import {
+  cleanHtmlMailText,
+  prepareHtmlTranslation,
+  splitHtmlTranslationChunks,
+  splitPlainTextChunks,
+} from "./mail-html.js";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -175,6 +185,7 @@ export class Composer {
     payload: unknown,
     operation = "翻译",
     timeoutMs = 90_000,
+    disableReasoning = false,
   ) {
     const request = JSON.stringify(payload);
     const createSession = this.dependencies.createSession;
@@ -184,13 +195,13 @@ export class Composer {
         messages: [{ role: "user" as const, content: request, timestamp: Date.now() }],
       };
       const options = {
-        toolChoice: "none",
-        reasoning: "minimal",
+        toolChoice: "none" as const,
+        ...(disableReasoning ? {} : { reasoning: "minimal" as const }),
         // The Codex subscription endpoint rejects the sampling parameter.
         ...(model.api === "openai-codex-responses" ? {} : { temperature: 0 }),
         maxRetries: 0,
         timeoutMs,
-      } as const;
+      };
       const response = await runtime.completeSimple(model, context, options);
       if (response.stopReason !== "stop")
         throw new Error(response.errorMessage || `${operation}未完成，请稍后重试`);
@@ -373,11 +384,19 @@ export class Composer {
         );
         if (!model) throw new Error("未找到翻译模型，请检查模型配置");
         const translated = parseDraftTranslation(
-          await this.structuredText(runtime, model, draftTranslationPrompt, {
-            subject: draft.subject,
-            body: draft.body,
-            targetLanguage: "简体中文",
-          }),
+          await this.structuredText(
+            runtime,
+            model,
+            draftTranslationPrompt,
+            {
+              subject: draft.subject,
+              body: draft.body,
+              targetLanguage: "简体中文",
+            },
+            "翻译",
+            90_000,
+            true,
+          ),
         );
         const translation = {
           language: "zh-CN" as const,
@@ -401,7 +420,30 @@ export class Composer {
       }),
     );
   }
-  async translateReply(subject: string, body: string, targetLanguage: ContentLanguage = "zh") {
+  private async mapWithConcurrency<T, R>(
+    items: T[],
+    limit: number,
+    worker: (item: T, index: number) => Promise<R>,
+  ): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let cursor = 0;
+    const run = async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await worker(items[index], index);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(limit, items.length) }, () => run()),
+    );
+    return results;
+  }
+  async translateReply(
+    subject: string,
+    body: string,
+    targetLanguage: ContentLanguage = "zh",
+    htmlBody?: string,
+  ): Promise<ReplyTranslation> {
     const state = this.readState();
     if (state.demo)
       throw new Error("示例空间不调用在线模型，请在真实工作区翻译回复");
@@ -412,13 +454,115 @@ export class Composer {
           state.settings.model,
         );
         if (!model) throw new Error("未找到翻译模型，请检查模型配置");
-        return parseReplyTranslation(
-          await this.structuredText(runtime, model, replyTranslationPrompt, {
-            subject,
-            body,
-            targetLanguage: contentLanguageName(targetLanguage),
-          }),
+        const targetName = contentLanguageName(targetLanguage);
+        if (htmlBody && htmlBody.trim()) {
+          const plan = prepareHtmlTranslation(htmlBody);
+          if (plan.segments.length === 0) {
+            if (!subject.trim()) {
+              return {
+                subject,
+                body: cleanHtmlMailText(htmlBody) || body,
+                htmlBody,
+              };
+            }
+            const parsed = parseHtmlSegmentsTranslation(
+              await this.structuredText(
+                runtime,
+                model,
+                htmlSegmentsTranslationPrompt,
+                { subject, segments: {}, targetLanguage: targetName },
+                "翻译",
+                90_000,
+                true,
+              ),
+              [],
+              true,
+            );
+            return {
+              subject: parsed.subject ?? subject,
+              body: cleanHtmlMailText(htmlBody) || body,
+              htmlBody,
+            };
+          }
+          const chunks = splitHtmlTranslationChunks(plan.segments);
+          const translatedChunks = await this.mapWithConcurrency(
+            chunks,
+            4,
+            async (chunk, index) => {
+              const keys = chunk.map((segment) => segment.id);
+              const segmentsMap = Object.fromEntries(
+                chunk.map((segment) => [segment.id, segment.text]),
+              );
+              const includeSubject = index === 0;
+              const raw = await this.structuredText(
+                runtime,
+                model,
+                includeSubject
+                  ? htmlSegmentsTranslationPrompt
+                  : htmlSegmentsChunkPrompt,
+                includeSubject
+                  ? { subject, segments: segmentsMap, targetLanguage: targetName }
+                  : { segments: segmentsMap, targetLanguage: targetName },
+                "翻译",
+                90_000,
+                true,
+              );
+              return parseHtmlSegmentsTranslation(raw, keys, includeSubject);
+            },
+          );
+          const merged: Record<string, string> = {};
+          for (const chunk of translatedChunks) {
+            Object.assign(merged, chunk.segments);
+          }
+          const translatedHtml = plan.apply(merged);
+          return {
+            subject: translatedChunks[0]?.subject ?? subject,
+            body: cleanHtmlMailText(translatedHtml) || body,
+            htmlBody: translatedHtml,
+          };
+        }
+        const chunks = splitPlainTextChunks(body);
+        if (chunks.length === 1) {
+          return parseReplyTranslation(
+            await this.structuredText(
+              runtime,
+              model,
+              replyTranslationPrompt,
+              {
+                subject,
+                body,
+                targetLanguage: targetName,
+              },
+              "翻译",
+              90_000,
+              true,
+            ),
+          );
+        }
+        const translatedChunks = await this.mapWithConcurrency(
+          chunks,
+          4,
+          async (chunk, index) =>
+            parseReplyTranslation(
+              await this.structuredText(
+                runtime,
+                model,
+                replyTranslationPrompt,
+                {
+                  subject: index === 0 ? subject : "",
+                  body: chunk,
+                  targetLanguage: targetName,
+                },
+                "翻译",
+                90_000,
+                true,
+              ),
+            ),
         );
+        return {
+          subject: translatedChunks[0]?.subject ?? subject,
+          body: translatedChunks.map((chunk) => chunk.body).join("\n\n"),
+        };
       }),
     );
   }

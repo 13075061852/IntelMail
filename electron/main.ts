@@ -901,11 +901,18 @@ else {
         const request = z
           .object({
             subject: z.string().max(2000),
-            body: z.string().min(1).max(50000),
+            body: z.string().max(50000),
             targetLanguage: contentLanguage.optional(),
+            htmlBody: z.string().max(400_000).optional(),
           })
+          .refine((r) => r.body.length > 0 || (r.htmlBody?.length ?? 0) > 0, "邮件正文为空")
           .parse(data);
-        return composer.translateReply(request.subject, request.body, request.targetLanguage);
+        return composer.translateReply(
+          request.subject,
+          request.body,
+          request.targetLanguage,
+          request.htmlBody,
+        );
       });
       handle("import:analyze", (data) =>
         composer.analyzeImport(importRowsSchema.parse(data)),

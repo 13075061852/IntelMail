@@ -376,7 +376,8 @@ export interface Bridge {
     subject: string,
     body: string,
     targetLanguage?: import("./content-languages.js").ContentLanguage,
-  ): Promise<{ subject: string; body: string }>;
+    htmlBody?: string,
+  ): Promise<{ subject: string; body: string; htmlBody?: string }>;
   getGenerationProgress(): Promise<
     import("./generation-progress.js").GenerationProgress | undefined
   >;
