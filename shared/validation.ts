@@ -5,9 +5,8 @@ import { contentLanguage } from "./content-languages.js";
 const text = z.string().max(30000);
 export const importRowsSchema = z
   .array(z.record(z.string().max(300), z.string().max(30000)))
-  .min(1)
-  .max(10000);
-const ids = z.array(z.string().max(100)).min(1).max(1000);
+  .min(1);
+const ids = z.array(z.string().max(100)).min(1);
 export const generateRequestSchema = z.object({
   ids,
   templateIds: z.array(z.string().uuid()).min(1).max(100),
@@ -82,7 +81,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("import"),
-    customers: z.array(customerInput).min(1).max(10000),
+    customers: z.array(customerInput).min(1),
     overwrite: z
       .array(z.enum(["name", "website", "country", "contact", "industry"]))
       .optional(),

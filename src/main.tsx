@@ -2199,8 +2199,9 @@ function App() {
                 ).then((ok) => {
                   if (!ok) return;
                   setDraftDelete(undefined);
-                  setSelected((list) => new Set([...list].filter((id) => !ids.includes(id))));
-                  if (active && ids.includes(active.id)) setActiveId(undefined);
+                  const idSet = new Set(ids);
+                  setSelected((list) => new Set([...list].filter((id) => !idSet.has(id))));
+                  if (active && idSet.has(active.id)) setActiveId(undefined);
                 });
               }}
             >
@@ -2256,8 +2257,9 @@ function App() {
                 ).then((ok) => {
                   if (!ok) return;
                   setCustomerDelete(undefined);
-                  setSelected((list) => new Set([...list].filter((id) => !ids.includes(id))));
-                  if (active && ids.includes(active.id)) setActiveId(undefined);
+                  const idSet = new Set(ids);
+                  setSelected((list) => new Set([...list].filter((id) => !idSet.has(id))));
+                  if (active && idSet.has(active.id)) setActiveId(undefined);
                 });
               }}
             >

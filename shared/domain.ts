@@ -809,8 +809,9 @@ export function applyCommand(original: AppState, command: Command): AppState {
     return s;
   }
   if (command.type === "draft-delete") {
+    const byId = new Map(s.customers.map((customer) => [customer.id, customer]));
     for (const id of command.ids) {
-      const c = s.customers.find((customer) => customer.id === id);
+      const c = byId.get(id);
       if (!c) throw new Error("客户不存在");
       if (!['review', 'approved'].includes(c.status) || !c.drafts.length)
         throw new Error(`${c.name} 当前没有可删除的开发信`);
@@ -840,8 +841,9 @@ export function applyCommand(original: AppState, command: Command): AppState {
     log(s, "编辑", `版本 ${latest(c)!.version}`, c.id);
     return s;
   }
+  const byId = new Map(s.customers.map((customer) => [customer.id, customer]));
   for (const id of command.ids) {
-    const c = s.customers.find((c) => c.id === id);
+    const c = byId.get(id);
     if (!c) throw new Error("客户不存在");
     const d = latest(c);
     if (command.type === "approve") {

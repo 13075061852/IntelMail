@@ -268,12 +268,14 @@ export class Store {
         nextLists[kind] = sameOrder && previous?.[kind] !== undefined ? previousList : retained;
       delete meta[kind];
     }
+    let removeEntity: ReturnType<DatabaseSync["prepare"]> | undefined;
     for (const key of this.serialized.keys())
       if (!keep.has(key)) {
         const colon = key.indexOf(":");
-        this.db
-          .prepare("DELETE FROM entities WHERE kind=? AND id=?")
-          .run(key.slice(0, colon), key.slice(colon + 1));
+        removeEntity ??= this.db.prepare(
+          "DELETE FROM entities WHERE kind=? AND id=?",
+        );
+        removeEntity.run(key.slice(0, colon), key.slice(colon + 1));
       }
     this.db
       .prepare(

@@ -11,10 +11,15 @@ import {
   splitPlainTextChunks,
 } from "../electron/mail-html.js";
 import { QQMailService } from "../electron/qq-mail.js";
-import { emptyState, type Customer } from "../shared/domain.js";
+import { Store } from "../electron/store.js";
+import { applyCommand, emptyState, type Customer } from "../shared/domain.js";
 import { leadRequestSchema } from "../shared/lead-jobs.js";
 import { DEFAULT_PERSONAL_CARD_IMAGE } from "../shared/personal-card-default.js";
-import type { Store } from "../electron/store.js";
+import {
+  commandSchema,
+  generateRequestSchema,
+  importRowsSchema,
+} from "../shared/validation.js";
 import type { ModelAuthService } from "../electron/model-auth.js";
 
 test("AppLogger writes redacted JSONL logs and prunes files older than 14 days", async () => {
@@ -362,4 +367,90 @@ test("splitPlainTextChunks splits long plain-text emails on paragraph boundaries
   const chunks = splitPlainTextChunks(longBody);
   assert.ok(chunks.length >= 2);
   assert.equal(chunks.join("\n\n"), longBody);
+});
+
+test("batch schemas and Store deletion handle >1000 customers without upper limit errors", async () => {
+  const manyIds = Array.from({ length: 2500 }, (_, i) => `cust-${i}`);
+  assert.equal(
+    commandSchema.safeParse({ type: "customer-delete", ids: manyIds }).success,
+    true,
+  );
+  assert.equal(
+    commandSchema.safeParse({ type: "draft-delete", ids: manyIds }).success,
+    true,
+  );
+  assert.equal(
+    commandSchema.safeParse({ type: "approve", ids: manyIds }).success,
+    true,
+  );
+  assert.equal(
+    generateRequestSchema.safeParse({
+      ids: manyIds,
+      templateIds: ["00000000-0000-4000-8000-000000000001"],
+    }).success,
+    true,
+  );
+
+  const importInputs = manyIds.map((_, i) => ({
+    name: `Customer ${i}`,
+    email: `c${i}@example.com`,
+    website: "",
+    country: "",
+    contact: "",
+    industry: "",
+  }));
+  assert.equal(
+    commandSchema.safeParse({ type: "import", customers: importInputs }).success,
+    true,
+  );
+  const rawRows = Array.from({ length: 12000 }, (_, i) => ({ name: `Row ${i}` }));
+  assert.equal(importRowsSchema.safeParse(rawRows).success, true);
+
+  const dir = await mkdtemp(join(tmpdir(), "intelmail-batch-delete-"));
+  let store: Store | undefined;
+  try {
+    store = new Store(dir, () => {});
+    const total = 2550;
+    store.mutate((s) => {
+      Object.assign(
+        s,
+        applyCommand(s, {
+          type: "import",
+          customers: Array.from({ length: total }, (_, i) => ({
+            name: `Customer ${i}`,
+            email: `cust${i}@example.com`,
+            website: "",
+            country: "",
+            contact: "",
+            industry: "",
+          })),
+        }),
+      );
+    });
+    assert.equal(store.get().customers.length, total);
+
+    const deleteIds = store
+      .get()
+      .customers.slice(0, 2500)
+      .map((c) => c.id);
+    const keepIds = new Set(
+      store
+        .get()
+        .customers.slice(2500)
+        .map((c) => c.id),
+    );
+    store.mutate((s) => {
+      Object.assign(s, applyCommand(s, { type: "customer-delete", ids: deleteIds }));
+    });
+    assert.equal(store.get().customers.length, 50);
+
+    store.close();
+    store = new Store(dir, () => {});
+    const persisted = store.get().customers;
+    assert.equal(persisted.length, 50);
+    assert.ok(persisted.every((c) => keepIds.has(c.id)));
+  } finally {
+    store?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

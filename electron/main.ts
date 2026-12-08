@@ -539,14 +539,26 @@ else {
         return { action: "deny" };
       });
       const handle = (channel: string, fn: (data: unknown, event: IpcMainInvokeEvent) => unknown) =>
-        ipcMain.handle(channel, (event, data) => {
+        ipcMain.handle(channel, async (event, data) => {
           if (
             event.sender !== window?.webContents ||
             event.senderFrame !== window.webContents.mainFrame ||
             !trusted(event.senderFrame.url)
           )
             throw new Error("非法请求来源");
-          return fn(data, event);
+          try {
+            return await fn(data, event);
+          } catch (error) {
+            if (error instanceof z.ZodError) {
+              const firstMessage = error.issues[0]?.message ?? "";
+              throw new Error(
+                /[\u4e00-\u9fff]/.test(firstMessage)
+                  ? firstMessage
+                  : "请求参数无效，请检查后重试",
+              );
+            }
+            throw error;
+          }
         });
       const stateFeed = new StateFeed();
       const websiteInquiries = new WebsiteInquiries((input, init) => net.fetch(input, init), store);
