@@ -32,9 +32,9 @@ const editorLanguages = contentLanguageOptions.flatMap((option) =>
 );
 const materialLabels = {
   en: "Material", fr: "Matériau", es: "Material", de: "Material",
-  pt: "Material", ja: "素材", ko: "소재",
+  pt: "Material", it: "Materiale", ja: "素材", ko: "소재",
 } satisfies Record<WebsiteProductLanguage, string>;
-const materialPattern = /^(?:材料|材质|面料|素材|材質|生地|소재|재질|materials?|matériaux?|matériau|werkstoff|materiales|materiais)$/i;
+const materialPattern = /^(?:材料|材质|面料|素材|材質|生地|소재|재질|materials?|matériaux?|matériau|werkstoff|materiales|materiais|material[ei])$/i;
 
 function CategoryColumn({ title, rows, selected, count, busy, onSelect, onCompactSelect, onAdd, onEdit, onDelete, children }: {
   title: string; rows: ProductRow[]; selected: string; count: (slug: string) => number; busy: boolean;

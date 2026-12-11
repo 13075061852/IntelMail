@@ -98,8 +98,8 @@ test("product translation preserves the primary English text, gallery and other 
   const french = { ...source, name: "Tente dôme", highlights: ["Portable"], specs: [{ label: "Matériau", value: "Coton" }] };
   const updated = withWebsiteProductText(entry, profile, "fr", parseWebsiteProductTranslation(source, JSON.stringify(french)));
   const spanish = withWebsiteProductText(updated, updated.profile!, "es", { name: "Tienda domo" });
-  assert.deepEqual(websiteProductLanguage.options, ["en", "fr", "es", "de", "pt", "ja", "ko"]);
-  assert.deepEqual(productTranslationTargets, ["fr", "es", "de", "pt", "ja", "ko"]);
+  assert.deepEqual(websiteProductLanguage.options, ["en", "fr", "es", "de", "pt", "it", "ja", "ko"]);
+  assert.deepEqual(productTranslationTargets, ["fr", "es", "de", "pt", "it", "ja", "ko"]);
   assert.deepEqual(websiteProductText(spanish, "en"), source);
   assert.deepEqual(websiteProductText(spanish, "fr"), french);
   assert.equal(spanish.profile?.gallery_json, profile.gallery_json);

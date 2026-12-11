@@ -173,9 +173,9 @@ test("AI news uses the configured model and returns only complete English draft 
   assert.equal(selectionCalls, 2);
 });
 
-test("category translation sends all six target languages in one request and rejects an incomplete batch", async () => {
+test("category translation sends all seven target languages in one request and rejects an incomplete batch", async () => {
   const snapshot = { ...demoState(), demo: false };
-  const names = { fr: "Auvents", es: "Toldos", de: "Vordächer", pt: " toldos ", ja: "タープ", ko: "타프" };
+  const names = { fr: "Auvents", es: "Toldos", de: "Vordächer", pt: " toldos ", it: "Tende", ja: "タープ", ko: "타프" };
   let answer: Partial<typeof names> = names;
   let requests = 0;
   const auth = {
@@ -185,7 +185,7 @@ test("category translation sends all six target languages in one request and rej
         requests++;
         const input = JSON.parse(context.messages[0].content);
         assert.equal(input.name, "Canopies");
-        assert.deepEqual(Object.keys(input.targetLanguages), ["fr", "es", "de", "pt", "ja", "ko"]);
+        assert.deepEqual(Object.keys(input.targetLanguages), ["fr", "es", "de", "pt", "it", "ja", "ko"]);
         return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify(answer) }] };
       },
     }),
@@ -198,13 +198,13 @@ test("category translation sends all six target languages in one request and rej
   assert.equal(requests, 2);
 });
 
-test("product translation uses one model call for six complete translations from English", async () => {
+test("product translation uses one model call for seven complete translations from English", async () => {
   const snapshot = { ...demoState(), demo: false };
   const source = {
     name: "Camping Tent", subtitle: "", highlights: ["Waterproof"], featureTitle: "", featureBody: "Built for outdoor camping.",
     specs: [{ label: "Material", value: "Nylon" }],
   };
-  const languages = ["fr", "es", "de", "pt", "ja", "ko"];
+  const languages = ["fr", "es", "de", "pt", "it", "ja", "ko"];
   const batch = Object.fromEntries(languages.map((code) => [code, { ...source, name: `Tent (${code})` }]));
   let answer = batch;
   let requests = 0;
@@ -224,9 +224,9 @@ test("product translation uses one model call for six complete translations from
   assert.deepEqual(await composer.translateWebsiteProduct({ source }), batch);
   assert.equal(requests, 1);
   answer = { ...batch, fr: { ...batch.fr, specs: [] } };
-  await assert.rejects(composer.translateWebsiteProduct({ source }), /6 种商品译文不完整/);
+  await assert.rejects(composer.translateWebsiteProduct({ source }), /7 种商品译文不完整/);
   answer = { fr: batch.fr };
-  await assert.rejects(composer.translateWebsiteProduct({ source }), /6 种商品译文不完整/);
+  await assert.rejects(composer.translateWebsiteProduct({ source }), /7 种商品译文不完整/);
   assert.equal(requests, 3);
 });
 
@@ -281,12 +281,12 @@ test("editor news translation starts every language in parallel and reports vali
   assert.equal(completed[0], "es");
   assert.deepEqual([...completed].sort(), [...codes].sort());
   assert.equal(peak, codes.length);
-  assert.equal(calls, 6);
+  assert.equal(calls, 7);
   translations.fr.markdown = "无配图";
   completed.length = 0;
   await assert.rejects(composer.translateWebsiteNewsBatch({ source }, ready), /法语.*配图/);
   assert.deepEqual([...completed].sort(), codes.filter((code) => code !== "fr").sort());
-  assert.equal(calls, 12);
+  assert.equal(calls, 14);
 });
 
 test("news and mail translations send the selected language while inbox translation defaults to Chinese", async () => {
@@ -412,7 +412,7 @@ test("news requires an English master, retains legacy Chinese and sends only cha
   });
   assert.ok(websiteNewsSave.safeParse({ ...draft, status: "published", titleZh: "", excerptZh: "", markdownZh: "" }).success);
   assert.ok(!websiteNewsSave.safeParse({ ...draft, titleEn: "" }).success);
-  assert.deepEqual(websiteNewsTargetLanguages, ["fr", "es", "de", "pt", "ja", "ko"]);
+  assert.deepEqual(websiteNewsTargetLanguages, ["fr", "es", "de", "pt", "it", "ja", "ko"]);
   assert.deepEqual(websiteNewsText(draft, "zh"), chinese);
   const french = { title: "Table de camping", excerpt: "Guide", markdown: "## Choisir\n\n![Exemple](/media/cms/table.webp)\n\n[Détails](/products/table)" };
   assert.equal(validateWebsiteNewsTranslation(chinese, french), french);

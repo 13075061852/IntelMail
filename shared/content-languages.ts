@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const contentLanguage = z.enum(["zh", "en", "fr", "es", "de", "pt", "ja", "ko"]);
+export const contentLanguage = z.enum(["zh", "en", "fr", "es", "de", "pt", "it", "ja", "ko"]);
 export type ContentLanguage = z.infer<typeof contentLanguage>;
 
 const languages = {
@@ -10,6 +10,7 @@ const languages = {
   es: { label: "西班牙语", name: "Español" },
   de: { label: "德语", name: "Deutsch" },
   pt: { label: "葡萄牙语", name: "Português" },
+  it: { label: "意大利语", name: "Italiano" },
   ja: { label: "日语", name: "日本語" },
   ko: { label: "韩语", name: "한국어" },
 } satisfies Record<ContentLanguage, { label: string; name: string }>;
