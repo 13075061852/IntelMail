@@ -10,11 +10,11 @@ import {
   parseOAuthClient,
   parsePubsubKey,
   showGoogleAccountList,
-} from "../shared/google-mailbox.js";
+} from "../shared/mail/google-mailbox.js";
 import {
   BUILTIN_OAUTH_CLIENT,
   BUILTIN_PUBSUB_KEY,
-} from "../shared/google-builtin-credentials.js";
+} from "../shared/mail/google-builtin-credentials.js";
 
 test("each mailbox gets its own secret row", () => {
   assert.equal(
@@ -161,7 +161,8 @@ test("built-in credentials contain no hardcoded secrets for public repositories"
         type: "service_account",
         project_id: "my-project-intelmail",
         client_email: "reader@project.iam.gserviceaccount.com",
-        private_key: "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n",
+        private_key:
+          "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n",
       },
     }),
   );
@@ -170,4 +171,26 @@ test("built-in credentials contain no hardcoded secrets for public repositories"
     client_secret: "demo-secret",
   });
   assert.ok(bundle?.pubsubRaw && parsePubsubKey(bundle.pubsubRaw));
+});
+
+test("malformed OAuth and push credential fields never get coerced into a configured account", () => {
+  for (const bad of [1, [], {}, null, true, "  "]) {
+    assert.equal(
+      parseOAuthClient(
+        JSON.stringify({
+          installed: { client_id: bad, client_secret: "dummy" },
+        }),
+      ),
+      undefined,
+    );
+    assert.equal(
+      parsePubsubKey(
+        JSON.stringify({
+          client_email: "sample@example.com",
+          private_key: bad,
+        }),
+      ),
+      undefined,
+    );
+  }
 });

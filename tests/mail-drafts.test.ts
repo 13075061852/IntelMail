@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MailDrafts, singleReplyAddress } from "../electron/mail-drafts";
+import { MailDrafts, singleReplyAddress } from "../electron/mail/drafts";
 import { Mailer } from "../electron/mailer";
-import { GmailFailure, type GmailMail } from "../electron/mail-types";
+import { GmailFailure, type GmailMail } from "../electron/mail/types";
 import { emptyState, applyCommand, type AppState } from "../shared/domain";
 import { mailDraftActionSchema } from "../shared/validation";
 import type { Store } from "../electron/store";
-import type { GoogleGmailService } from "../electron/google-gmail";
+import type { GoogleGmailService } from "../electron/mailbox/google-gmail";
 function fixture() {
   const state = emptyState(),
     sent: GmailMail[] = [];
@@ -106,7 +106,9 @@ test("manual signature selection survives saving and sends its approved artwork 
   await f.mailer.sendDraft(draft.id, draft.version);
   assert.ok(f.sent[0].html?.includes("cid:"));
   assert.equal(
-    Buffer.from(f.sent[0].attachments?.[0]?.content as Uint8Array).toString("base64"),
+    Buffer.from(f.sent[0].attachments?.[0]?.content as Uint8Array).toString(
+      "base64",
+    ),
     "aGVsbG8=",
   );
   assert.ok(f.sent[0].text.includes("TOM ZHANG"));
@@ -158,10 +160,15 @@ test("incomplete drafts can be saved but cannot be approved", () => {
 test("a saved sender can approve new mail without an active inbox", () => {
   const { store, gmail } = fixture();
   const account = "saved-sender@example.com";
-  const drafts = new MailDrafts(store, {
-    status: () => ({ configured: true, connected: false, flow: "idle" }),
-    readMessage: (id) => gmail.readMessage(id),
-  }, undefined, (sender) => sender === account);
+  const drafts = new MailDrafts(
+    store,
+    {
+      status: () => ({ configured: true, connected: false, flow: "idle" }),
+      readMessage: (id) => gmail.readMessage(id),
+    },
+    undefined,
+    (sender) => sender === account,
+  );
   const action = {
     type: "save" as const,
     account,
@@ -171,7 +178,10 @@ test("a saved sender can approve new mail without an active inbox", () => {
   };
   const draft = drafts.save(action);
   assert.equal(drafts.approve(draft.id, draft.version).status, "approved");
-  assert.throws(() => drafts.save({ ...action, account: "unknown@example.com" }), /请先连接邮箱/);
+  assert.throws(
+    () => drafts.save({ ...action, account: "unknown@example.com" }),
+    /请先连接邮箱/,
+  );
 });
 test("reply uses a single validated Reply-To and locks original recipient, subject and parent ID", async () => {
   const f = fixture(),
@@ -210,23 +220,45 @@ test("reply uses a single validated Reply-To and locks original recipient, subje
 test("a customer reply sends from the original saved account while another inbox is selected", async () => {
   const f = fixture();
   const original = "fixture@example.com";
-  const drafts = new MailDrafts(f.store, {
-    status: () => ({ configured: true, connected: true, email: "other@example.com", flow: "idle" }),
-    readMessage: async () => { throw new Error("wrong inbox"); },
-  }, undefined, (address) => address === original);
-  const draft = drafts.createReply(original, {
-    id: "reply1",
-    messageId: "<reply1@example.com>",
-    threadId: "thread1",
-    from: "customer@example.com",
-    subject: "Re: Samples",
-    date: "2026-01-01",
-    snippet: "Can you send samples?",
-    unread: true,
-  }, "customer1", `google:${original}`);
+  const drafts = new MailDrafts(
+    f.store,
+    {
+      status: () => ({
+        configured: true,
+        connected: true,
+        email: "other@example.com",
+        flow: "idle",
+      }),
+      readMessage: async () => {
+        throw new Error("wrong inbox");
+      },
+    },
+    undefined,
+    (address) => address === original,
+  );
+  const draft = drafts.createReply(
+    original,
+    {
+      id: "reply1",
+      messageId: "<reply1@example.com>",
+      threadId: "thread1",
+      from: "customer@example.com",
+      subject: "Re: Samples",
+      date: "2026-01-01",
+      snippet: "Can you send samples?",
+      unread: true,
+    },
+    "customer1",
+    `google:${original}`,
+  );
   const saved = drafts.save({
-    type: "save", account: original, id: draft.id, version: draft.version,
-    to: draft.to, subject: draft.subject, body: "Yes, we can.",
+    type: "save",
+    account: original,
+    id: draft.id,
+    version: draft.version,
+    to: draft.to,
+    subject: draft.subject,
+    body: "Yes, we can.",
   });
   drafts.approve(saved.id, saved.version);
   const sent = await f.mailer.sendDraft(saved.id, saved.version);
@@ -480,4 +512,93 @@ test("draft IPC exposes no arbitrary send arguments, forged reply linkage, cc/bc
     },
   ])
     assert.equal(mailDraftActionSchema.safeParse(invalid).success, false);
+});
+
+test("ordinary draft reassignment tracks the new owner without moving old revisions", () => {
+  const f = fixture();
+  f.state.customers = ["a", "b"].map((id) => ({
+    id,
+    name: id,
+    email: id + "@example.com",
+    country: "",
+    website: "",
+    contact: "",
+    industry: "",
+    status: "new",
+    drafts: [],
+    sources: [],
+    blocked: false,
+  }));
+  const first = f.drafts.save({
+    type: "save",
+    account: "fixture@example.com",
+    to: "a@example.com",
+    subject: "A",
+    body: "One",
+  });
+  const second = f.drafts.save({
+    ...first,
+    type: "save",
+    to: "b@example.com",
+    subject: "B",
+  });
+  assert.equal(second.customerId, "b");
+  assert.equal(second.priorVersions?.[0].customerId, "a");
+  assert.equal(
+    f.drafts.save({ ...second, type: "save", to: "not-in-list@example.com" })
+      .customerId,
+    undefined,
+  );
+});
+test("send-now validates before saving and returns the recoverable version on a later submission failure", async () => {
+  const f = fixture(),
+    draft = f.save();
+  const action = { ...draft, type: "send-now" as const };
+  await assert.rejects(
+    f.drafts.sendNow({ ...action, to: "bad address" }, async () => draft),
+    /有效/,
+  );
+  assert.equal(f.state.mailDrafts?.[0].version, 1);
+  const failed = await f.drafts.sendNow(action, async () => {
+    throw new Error("Wait for the sending interval");
+  });
+  assert.equal(failed.status, "draft");
+  assert.equal(failed.version, 2);
+  assert.equal(failed.approvedVersion, undefined);
+  assert.match(failed.error!, /interval/);
+  const retry = await f.drafts.sendNow(
+    { ...failed, type: "send-now" },
+    (id, v) => f.mailer.sendDraft(id, v),
+  );
+  assert.equal(retry.status, "sent");
+  assert.equal(f.state.mailDrafts?.length, 1);
+  assert.equal(f.sent.length, 1);
+});
+test("sent and archived messages do not consume active manual draft slots", () => {
+  const f = fixture(),
+    saved = f.save();
+  f.state.mailDrafts = Array.from({ length: 1000 }, (_, i) => ({
+    ...saved,
+    id: String(i),
+    status: "sent",
+  }));
+  const created = f.save();
+  assert.equal(created.status, "draft");
+  const archive = f.drafts.archive({
+    type: "archive",
+    id: created.id,
+    version: 1,
+    archive: true,
+  });
+  assert.ok(archive.archivedAt);
+  assert.throws(() => f.drafts.approve(archive.id, 1));
+  assert.equal(
+    f.drafts.archive({
+      type: "archive",
+      id: created.id,
+      version: 1,
+      archive: false,
+    }).archivedAt,
+    undefined,
+  );
 });

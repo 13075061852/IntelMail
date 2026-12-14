@@ -1,3 +1,7 @@
+import {
+  customerRevision,
+  deletionRequest,
+} from "../shared/customers/review.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { applyCommand, emptyState } from "../shared/domain.js";
@@ -29,6 +33,7 @@ test("editing a customer updates only the profile fields", () => {
   state.customers[0].status = "sent";
   const next = applyCommand(state, {
     type: "customer-edit",
+    expected: customerRevision(state.customers[0]),
     id,
     customer: customer({
       name: "Acme Updated",
@@ -56,6 +61,7 @@ test("editing rejects a duplicate email and missing customers", () => {
     () =>
       applyCommand(state, {
         type: "customer-edit",
+        expected: customerRevision(state.customers[0]),
         id: state.customers[0].id,
         customer: customer({ email: "hi@other.example" }),
       }),
@@ -64,6 +70,7 @@ test("editing rejects a duplicate email and missing customers", () => {
   // Same customer keeping its own address is fine.
   applyCommand(state, {
     type: "customer-edit",
+    expected: customerRevision(state.customers[0]),
     id: state.customers[0].id,
     customer: customer({ email: "BUYER@acme.example" }),
   });
@@ -71,6 +78,7 @@ test("editing rejects a duplicate email and missing customers", () => {
     () =>
       applyCommand(state, {
         type: "customer-edit",
+        expected: customerRevision(state.customers[0]),
         id: "missing",
         customer: customer(),
       }),
@@ -85,6 +93,7 @@ test("editing is blocked while the mail is queued or sending", () => {
     () =>
       applyCommand(state, {
         type: "customer-edit",
+        expected: customerRevision(state.customers[0]),
         id: state.customers[0].id,
         customer: customer({ name: "Blocked" }),
       }),
@@ -95,17 +104,22 @@ test("editing is blocked while the mail is queued or sending", () => {
 test("deleting removes only the requested customers", () => {
   const state = seeded();
   const keep = state.customers[1].id;
-  const next = applyCommand(state, {
-    type: "customer-delete",
-    ids: [state.customers[0].id],
-  });
+  const next = applyCommand(
+    state,
+    deletionRequest("customer-delete", [state.customers[0]]),
+  );
   assert.deepEqual(
     next.customers.map((c) => c.id),
     [keep],
   );
   assert.ok(next.audit.some((entry) => entry.action === "删除客户"));
   assert.throws(
-    () => applyCommand(next, { type: "customer-delete", ids: ["missing"] }),
+    () =>
+      applyCommand(next, {
+        type: "customer-delete",
+        ids: ["missing"],
+        expected: ["missing"],
+      }),
     /这些客户已不存在/,
   );
 });
@@ -115,10 +129,7 @@ test("deleting is blocked while a selected mail is in flight", () => {
   state.customers[0].status = "sending";
   assert.throws(
     () =>
-      applyCommand(state, {
-        type: "customer-delete",
-        ids: state.customers.map((c) => c.id),
-      }),
+      applyCommand(state, deletionRequest("customer-delete", state.customers)),
     /排队或发送中/,
   );
   assert.equal(state.customers.length, 2);
@@ -134,10 +145,13 @@ test("bulk deleting removes every selected customer at once", () => {
     ],
   });
   const keep = state.customers[1].id;
-  const next = applyCommand(state, {
-    type: "customer-delete",
-    ids: [state.customers[0].id, state.customers[2].id],
-  });
+  const next = applyCommand(
+    state,
+    deletionRequest("customer-delete", [
+      state.customers[0],
+      state.customers[2],
+    ]),
+  );
   assert.deepEqual(
     next.customers.map((c) => c.id),
     [keep],
@@ -147,11 +161,75 @@ test("bulk deleting removes every selected customer at once", () => {
   blocked.customers[2].status = "queued";
   assert.throws(
     () =>
-      applyCommand(blocked, {
-        type: "customer-delete",
-        ids: blocked.customers.map((c) => c.id),
-      }),
+      applyCommand(
+        blocked,
+        deletionRequest("customer-delete", blocked.customers),
+      ),
     /排队或发送中/,
   );
   assert.equal(blocked.customers.length, 3);
+});
+
+test("bulk removal checks every target before deleting, including stale and unresolved records", () => {
+  const state = seeded();
+  const request = deletionRequest("customer-delete", state.customers);
+  const changed = structuredClone(state);
+  changed.customers[1].contact = "New name";
+  assert.throws(() => applyCommand(changed, request), /已变化/);
+  assert.equal(changed.customers.length, 2);
+  assert.throws(
+    () => applyCommand(state, { ...request, ids: [request.ids[0], "gone"] }),
+    /不存在/,
+  );
+  assert.throws(
+    () =>
+      applyCommand(state, {
+        ...request,
+        ids: [request.ids[0], request.ids[0]],
+      }),
+    /重复/,
+  );
+  changed.customers[1].status = "uncertain";
+  assert.throws(
+    () =>
+      applyCommand(
+        changed,
+        deletionRequest("customer-delete", changed.customers),
+      ),
+    /先核查/,
+  );
+  changed.customers[1].status = "sent";
+  assert.equal(
+    applyCommand(changed, deletionRequest("customer-delete", changed.customers))
+      .customers.length,
+    0,
+  );
+});
+test("a stale profile edit and a stale draft removal cannot replace newer work", () => {
+  const state = seeded(),
+    c = state.customers[0];
+  const expected = customerRevision(c);
+  c.contact = "New name";
+  assert.throws(
+    () =>
+      applyCommand(state, {
+        type: "customer-edit",
+        id: c.id,
+        expected,
+        customer: customer(),
+      }),
+    /已经变化/,
+  );
+  c.status = "review";
+  c.drafts = [{ version: 1, subject: "Mail", body: "Body", createdAt: "now" }];
+  const remove = deletionRequest("draft-delete", [c]);
+  const next = applyCommand(state, {
+    type: "edit",
+    id: c.id,
+    expectedVersion: 1,
+    subject: "New",
+    body: "New body",
+  });
+  assert.throws(() => applyCommand(next, remove), /已变化/);
+  assert.equal(next.customers[0].drafts.length, 2);
 });

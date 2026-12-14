@@ -8,7 +8,7 @@ import {
   remainingSeconds,
   submittedToday,
   type MailQueueStatus,
-} from "../shared/mail-queue.js";
+} from "../shared/mail/queue.js";
 
 function stateWithAudit(entries: [string, Date][]): AppState {
   const state = emptyState();

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { publicAddress } from "../electron/research";
+import { publicAddress } from "../electron/customers/research";
 test("research refuses local IPv4 and IPv6", async () => {
   await assert.rejects(() => publicAddress("127.0.0.1"), /公网/);
   await assert.rejects(() => publicAddress("::1"), /公网/);

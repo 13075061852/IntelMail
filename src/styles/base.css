@@ -1,0 +1,164 @@
+:root {
+  font-family:
+    Inter, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei",
+    sans-serif;
+  font-synthesis: none;
+  font-size: 13px;
+  color: #24313f;
+  background: #f5f7fb;
+  --accent: #1f6feb;
+  --accent-hover: #1761d4;
+  --accent-soft: #eaf2fe;
+  --accent-line: #cfe0fb;
+  --text: #24313f;
+  --secondary: #5b6b80;
+  --muted: #7e8c9e;
+  --line: #e6ecf3;
+  --hair: #eff3f8;
+  --surface: #fff;
+  --canvas: #f5f7fb;
+  --field: #fff;
+  --danger: #c04439;
+  --danger-soft: #fdeeec;
+  --success: #1f7a5c;
+  --success-soft: #e9f7f1;
+  --warn: #9a6a1e;
+  --warn-soft: #fdf4e3;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --shadow-card: 0 1px 2px #16233a0a, 0 8px 24px #16233a08;
+  --shadow-pop: 0 18px 48px #16233a1f, 0 2px 6px #16233a0f;
+  --sidebar: 214px;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+}
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+button,
+a,
+input,
+textarea,
+select {
+  -webkit-tap-highlight-color: transparent;
+}
+button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 0;
+  background: none;
+  color: inherit;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+button,
+input,
+select,
+textarea {
+  outline: none;
+}
+:where(
+  button,
+  a[href],
+  input[type="checkbox"],
+  input[type="radio"],
+  summary,
+  [tabindex]
+):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  input[type="checkbox"] {
+    appearance: auto;
+  }
+  :focus-visible {
+    outline-color: Highlight;
+  }
+}
+svg {
+  flex-shrink: 0;
+}
+input[type="checkbox"] {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border: 1.5px solid #c3cfdd;
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+  position: relative;
+  margin: 0;
+  vertical-align: middle;
+  flex-shrink: 0;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+input[type="checkbox"]:hover {
+  border-color: #9dc4f8;
+}
+input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type="checkbox"]:checked:after {
+  content: "";
+  position: absolute;
+  left: 3.6px;
+  top: 0.8px;
+  width: 4px;
+  height: 8px;
+  border: solid #fff;
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
+}
+.app {
+  display: flex;
+  height: 100dvh;
+  min-height: 500px;
+  overflow: clip;
+}
+.desktop-shell {
+  position: relative;
+}
+.desktop-shell main {
+  padding-top: 12px;
+  box-sizing: border-box;
+}
+.desktop-shell::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: var(--sidebar);
+  right: 140px;
+  height: 32px;
+  z-index: 20;
+  -webkit-app-region: drag;
+  transition: left 0.18s cubic-bezier(0.2, 0, 0, 1);
+}

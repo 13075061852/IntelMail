@@ -1,10 +1,18 @@
+import {
+  customerRevision,
+  deletionRequest,
+} from "../shared/customers/review.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { applyCommand, emptyState, latest } from "../shared/domain.js";
-import { collectReplies, collectSentMail, suppressed } from "../shared/workspace.js";
+import {
+  collectReplies,
+  collectSentMail,
+  suppressed,
+} from "../shared/workspace.js";
 import { exportBusiness, restoreBusiness } from "../shared/backup.js";
-import { gmailQuery, mailSearchSchema } from "../shared/mail-search.js";
-import { GenerationTracker } from "../electron/generation-progress.js";
+import { gmailQuery, mailSearchSchema } from "../shared/mail/search.js";
+import { GenerationTracker } from "../electron/composer/generation-progress.js";
 
 function seeded() {
   const state = applyCommand(emptyState(), {
@@ -40,6 +48,7 @@ test("changing recipient invalidates an existing approval even after canceling q
   s = applyCommand(s, { type: "cancel", ids: [c.id] });
   s = applyCommand(s, {
     type: "customer-edit",
+    expected: customerRevision(s.customers[0]),
     id: c.id,
     customer: { ...c, email: "other@example.com" },
   });
@@ -56,7 +65,7 @@ test("suppression survives deleting and importing the same customer", () => {
     reason: "unsubscribe",
     note: "Requested by email",
   });
-  s = applyCommand(s, { type: "customer-delete", ids: [c.id] });
+  s = applyCommand(s, deletionRequest("customer-delete", s.customers));
   s = applyCommand(s, { type: "import", customers: [c] });
   assert.ok(suppressed(s, c.email.toUpperCase()));
   assert.equal(s.customers[0].blocked, true);
@@ -80,6 +89,7 @@ test("send snapshots remain unchanged when profile changes and resolution requir
   ];
   s = applyCommand(s, {
     type: "customer-edit",
+    expected: customerRevision(s.customers[0]),
     id: c.id,
     customer: { ...c, email: "new@example.com" },
   });
@@ -132,7 +142,12 @@ test("reply references persist independently of inbox windows and stop queued fo
   assert.equal(collectReplies(s, "other@example.com", [message]), false);
   assert.equal(
     collectReplies(s, "sales@example.com", [
-      { ...message, from: "Someone <other@example.com>", subject: "Unrelated", inReplyTo: undefined },
+      {
+        ...message,
+        from: "Someone <other@example.com>",
+        subject: "Unrelated",
+        inReplyTo: undefined,
+      },
     ]),
     false,
   );
@@ -159,40 +174,79 @@ test("identical message IDs in separate inboxes retain the corresponding origina
     status: "sent",
   }));
   for (const [index, record] of s.sendRecords.entries()) {
-    assert.equal(collectReplies(s, record.from, [{
-      id: "zoho-inbox-51",
-      from: customer.email,
-      subject: "Re: Product samples",
-      date: String(Date.parse("2026-11-02T10:00:00Z")),
-      snippet: `Reply for ${record.from}`,
-      inReplyTo: record.id,
-      unread: true,
-    }], `inbox:${index}`), true);
+    assert.equal(
+      collectReplies(
+        s,
+        record.from,
+        [
+          {
+            id: "zoho-inbox-51",
+            from: customer.email,
+            subject: "Re: Product samples",
+            date: String(Date.parse("2026-11-02T10:00:00Z")),
+            snippet: `Reply for ${record.from}`,
+            inReplyTo: record.id,
+            unread: true,
+          },
+        ],
+        `inbox:${index}`,
+      ),
+      true,
+    );
   }
-  assert.deepEqual(s.customerReplies?.map(({ account, senderAccountId, mailboxId }) =>
-    [account, senderAccountId, mailboxId]), [
-    ["tom@example.com", "smtp:tom", "inbox:0"],
-    ["connie@example.com", "smtp:connie", "inbox:1"],
-  ]);
+  assert.deepEqual(
+    s.customerReplies?.map(({ account, senderAccountId, mailboxId }) => [
+      account,
+      senderAccountId,
+      mailboxId,
+    ]),
+    [
+      ["tom@example.com", "smtp:tom", "inbox:0"],
+      ["connie@example.com", "smtp:connie", "inbox:1"],
+    ],
+  );
   const [first] = s.customerReplies!;
   collectReplies(s, first.account, [{ ...first.message, unread: false }]);
-  assert.deepEqual(s.customerReplies?.map(({ message }) => message.unread), [false, true]);
+  assert.deepEqual(
+    s.customerReplies?.map(({ message }) => message.unread),
+    [false, true],
+  );
 });
 
 test("customer timeline archives standalone inbound mail and deduplicates a synced sent message", () => {
   const s = seeded();
   const customer = s.customers[0];
   const account = "sales@example.com";
-  const outgoing = { id: "provider-42", messageId: "<sent-42@example.com>", from: account,
-    to: `Buyer <${customer.email}>`, subject: "Pricing", date: "2026-11-01T10:00:00Z", snippet: "", unread: false };
+  const outgoing = {
+    id: "provider-42",
+    messageId: "<sent-42@example.com>",
+    from: account,
+    to: `Buyer <${customer.email}>`,
+    subject: "Pricing",
+    date: "2026-11-01T10:00:00Z",
+    snippet: "",
+    unread: false,
+  };
   assert.equal(collectSentMail(s, account, [outgoing]), true);
   assert.equal(collectSentMail(s, account, [outgoing]), false);
   assert.equal(s.sendRecords?.length, 1);
   assert.equal(s.sendRecords?.[0].customerId, customer.id);
-  const inbound = { id: "inbound", from: customer.email, date: "2026-11-02T10:00:00Z", subject: "Can you send a catalog?", snippet: "Catalog", unread: true };
+  const inbound = {
+    id: "inbound",
+    from: customer.email,
+    date: "2026-11-02T10:00:00Z",
+    subject: "Can you send a catalog?",
+    snippet: "Catalog",
+    unread: true,
+  };
   assert.equal(collectReplies(s, account, [inbound]), true);
   assert.equal(s.customerReplies?.[0].sendRecordId, undefined);
-  const reply = { ...inbound, id: "reply", subject: "Re: Pricing", inReplyTo: outgoing.messageId };
+  const reply = {
+    ...inbound,
+    id: "reply",
+    subject: "Re: Pricing",
+    inReplyTo: outgoing.messageId,
+  };
   assert.equal(collectReplies(s, account, [reply]), true);
   assert.equal(s.customerReplies?.[1].sendRecordId, s.sendRecords?.[0].id);
 });

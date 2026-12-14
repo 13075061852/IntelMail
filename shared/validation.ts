@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { emailTemplateSchema } from "./email-templates.js";
+import { emailTemplateSchema } from "./composer/email-templates.js";
+import {
+  canShareColumn,
+  extraColumnLimit,
+} from "./customers/research-fields.js";
+import { reviewSchema } from "./mail/approval.js";
 import { customerInput } from "./domain.js";
 import { contentLanguage } from "./content-languages.js";
 const text = z.string().max(30000);
@@ -7,16 +12,20 @@ export const importRowsSchema = z
   .array(z.record(z.string().max(300), z.string().max(30000)))
   .min(1);
 const ids = z.array(z.string().max(100)).min(1);
-export const generateRequestSchema = z.object({
-  ids,
-  templateIds: z.array(z.string().uuid()).min(1).max(100),
-  targetLanguage: contentLanguage.optional(),
-});
+export const generateRequestSchema = z
+  .object({
+    ids,
+    templateIds: z.array(z.string().uuid()).min(1).max(100),
+    targetLanguage: contentLanguage.optional(),
+    extraFields: z
+      .array(z.string().refine(canShareColumn))
+      .max(extraColumnLimit)
+      .optional(),
+  })
+  .strict();
 export const settingsSchema = z.object({
   mailTransport: z.enum(["smtp", "google-api"]).optional(),
-  inboxProvider: z
-    .enum(["qq-imap", "zoho-imap", "google-api"])
-    .optional(),
+  inboxProvider: z.enum(["qq-imap", "zoho-imap", "google-api"]).optional(),
   provider: z
     .string()
     .min(1)
@@ -37,7 +46,10 @@ export const settingsSchema = z.object({
   intervalSeconds: z.number().int().min(10).max(86400),
   dailyLimit: z.number().int().min(1).max(100000),
   sendScheduleEnabled: z.boolean().optional(),
-  sendScheduleTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+  sendScheduleTime: z
+    .string()
+    .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
+    .optional(),
   sendBatchMin: z.number().int().min(1).max(1000).optional(),
   sendBatchMax: z.number().int().min(1).max(1000).optional(),
   customerImportPaused: z.boolean().optional(),
@@ -67,6 +79,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("resolve-send"),
+    attemptId: z.string().min(1).max(2000).nullable().optional(),
     id: z.string().min(1),
     outcome: z.enum(["sent", "not-sent"]),
     note: z.string().trim().min(1).max(2000),
@@ -88,11 +101,20 @@ export const commandSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("customer-edit"),
+    expected: z.string().min(1),
     id: z.string().min(1).max(100),
     customer: customerInput,
   }),
-  z.object({ type: z.literal("customer-delete"), ids }),
-  z.object({ type: z.literal("draft-delete"), ids }),
+  z.object({
+    type: z.literal("customer-delete"),
+    ids,
+    expected: z.array(z.string().min(1)).min(1),
+  }),
+  z.object({
+    type: z.literal("draft-delete"),
+    ids,
+    expected: z.array(z.string().min(1)).min(1),
+  }),
   z.object({
     type: z.literal("mail-account-delete"),
     id: z.string().min(1).max(1000),
@@ -100,17 +122,20 @@ export const commandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("edit"),
     id: z.string(),
+    expectedVersion: z.number().int().nonnegative(),
     subject: z.string().trim().min(1).max(300),
     body: text.min(1),
   }),
   z.object({
     type: z.literal("approve"),
     ids,
+    review: reviewSchema.optional(),
     senderAccountId: z.string().min(1).max(1000).optional(),
   }),
   z.object({
     type: z.literal("queue"),
     ids,
+    review: reviewSchema.optional(),
     senderAccountId: z.string().min(1).max(1000).optional(),
   }),
   z.object({ type: z.literal("cancel"), ids }),
@@ -154,7 +179,13 @@ export const commandSchema = z.discriminatedUnion("type", [
     smtpPassword: z.string().max(10000).optional(),
   }),
   z.object({ type: z.literal("pause"), paused: z.boolean() }),
-  z.object({ type: z.literal("resume-mail-sender"), id: z.string().min(1).max(512) }),
+  z
+    .object({ type: z.literal("pause-automatic"), paused: z.boolean() })
+    .strict(),
+  z.object({
+    type: z.literal("resume-mail-sender"),
+    id: z.string().min(1).max(512),
+  }),
   z.object({ type: z.literal("demo") }),
   z.object({ type: z.literal("clearDemo") }),
 ]);
@@ -193,7 +224,21 @@ export const gmailReadStateBatchSchema = z
   })
   .strict();
 export const mailDraftActionSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("follow-up"), customerId: z.string().min(1).max(100), sendRecordId: z.string().min(1).max(500) }).strict(),
+  z
+    .object({
+      type: z.literal("archive"),
+      id: z.string().uuid(),
+      version: z.number().int().positive(),
+      archive: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("follow-up"),
+      customerId: z.string().min(1).max(100),
+      sendRecordId: z.string().min(1).max(500),
+    })
+    .strict(),
   z
     .object({
       type: z.literal("resolve"),
@@ -266,11 +311,13 @@ export const mailDraftActionSchema = z.discriminatedUnion("type", [
     })
     .strict(),
 ]);
-export const customerReplyRequestSchema = z.object({
-  customerId: z.string().min(1).max(100),
-  account: z.string().email(),
-  messageId: gmailMessageIdSchema,
-}).strict();
+export const customerReplyRequestSchema = z
+  .object({
+    customerId: z.string().min(1).max(100),
+    account: z.string().email(),
+    messageId: gmailMessageIdSchema,
+  })
+  .strict();
 export const idsSchema = ids;
 export const translationRequestSchema = z.object({
   customerId: z.string().min(1).max(100),

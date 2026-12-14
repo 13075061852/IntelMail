@@ -1,3 +1,4 @@
+import { deletionRequest } from "../shared/customers/review.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -25,6 +26,7 @@ function draft(): AppState {
   });
   return applyCommand(s, {
     type: "edit",
+    expectedVersion: 0,
     id: s.customers[0].id,
     subject: "Hello",
     body: "A factual introduction.",
@@ -84,6 +86,7 @@ test("editing invalidates approval and preserves history", () => {
   s = applyCommand(s, { type: "cancel", ids: [id] });
   s = applyCommand(s, {
     type: "edit",
+    expectedVersion: 1,
     id,
     subject: "New",
     body: "Updated body",
@@ -100,7 +103,13 @@ test("approved queue can be cancelled without losing approval", () => {
   // Approving queues directly when a sender is configured.
   assert.equal(s.customers[0].status, "queued");
   assert.throws(() =>
-    applyCommand(s, { type: "edit", id, subject: "No", body: "No" }),
+    applyCommand(s, {
+      type: "edit",
+      id,
+      expectedVersion: 1,
+      subject: "No",
+      body: "No",
+    }),
   );
   s = applyCommand(s, { type: "cancel", ids: [id] });
   assert.equal(s.customers[0].status, "approved");
@@ -138,12 +147,18 @@ test("sender profiles are seeded and saved as independent company identities", (
   state = applyCommand(state, {
     type: "company",
     account: "one@example.com",
-    company: { ...state.companyProfiles!["one@example.com"], personalName: "One" },
+    company: {
+      ...state.companyProfiles!["one@example.com"],
+      personalName: "One",
+    },
   });
   state = applyCommand(state, {
     type: "company",
     account: "two@example.com",
-    company: { ...state.companyProfiles!["two@example.com"], personalName: "Two" },
+    company: {
+      ...state.companyProfiles!["two@example.com"],
+      personalName: "Two",
+    },
   });
   assert.equal(state.companyProfiles!["one@example.com"].personalName, "One");
   assert.equal(state.companyProfiles!["two@example.com"].personalName, "Two");
@@ -155,7 +170,7 @@ test("sender profiles are seeded and saved as independent company identities", (
 test("deleting outreach retains the customer record", () => {
   const s = draft();
   const id = s.customers[0].id;
-  const next = applyCommand(s, { type: "draft-delete", ids: [id] });
+  const next = applyCommand(s, deletionRequest("draft-delete", s.customers));
   assert.equal(next.customers.length, 1);
   assert.equal(next.customers[0].id, id);
   assert.equal(next.customers[0].status, "new");
@@ -172,7 +187,13 @@ test("sent or uncertain mail cannot be rewritten or requeued", () => {
     s.customers[0].status = status;
     const id = s.customers[0].id;
     assert.throws(() =>
-      applyCommand(s, { type: "edit", id, subject: "Again", body: "Again" }),
+      applyCommand(s, {
+        type: "edit",
+        id,
+        expectedVersion: 1,
+        subject: "Again",
+        body: "Again",
+      }),
     );
     assert.throws(() => applyCommand(s, { type: "queue", ids: [id] }));
   }

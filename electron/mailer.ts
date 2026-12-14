@@ -3,29 +3,38 @@ import {
   describeMailError,
   resolveMailRoute,
   type SystemProxyResolver,
-} from "./mail-network.js";
+} from "./mail/network.js";
+import { readyForSubmission, sameProfile } from "../shared/mail/approval.js";
 import { suppressed } from "../shared/workspace.js";
 import { companyForSender, latest, log } from "../shared/domain.js";
 import type { Store } from "./store.js";
-import { GmailFailure, type GmailMail } from "./mail-types.js";
-import type { GoogleGmailService } from "./google-gmail.js";
-import { validateReadyDraft } from "./mail-drafts.js";
+import { GmailFailure, type GmailMail } from "./mail/types.js";
+import type { GoogleGmailService } from "./mailbox/google-gmail.js";
+import { validateReadyDraft } from "./mail/drafts.js";
 import {
   BUSINESS_CARD_CID,
   outreachAttachment,
   outreachHtml,
   personalCardAttachment,
-} from "./mail-signature.js";
-import { includeBusinessCard } from "../shared/business-card.js";
+} from "./mail/signature.js";
+import { includeBusinessCard } from "../shared/mail/business-card.js";
 import {
   PERSONAL_CARD_CID,
   personalCardText,
-} from "../shared/personal-card.js";
-import type { MailDraft } from "../shared/outgoing.js";
-import { isMailQueuePaused, submittedToday, type MailQueueStatus } from "../shared/mail-queue.js";
-import { mailAccountColor, savedMailAccounts, defaultMailAccountColor } from "../shared/mail-accounts.js";
+} from "../shared/mail/personal-card.js";
+import type { MailDraft } from "../shared/mail/outgoing.js";
+import {
+  isMailQueuePaused,
+  submittedToday,
+  type MailQueueStatus,
+} from "../shared/mail/queue.js";
+import {
+  mailAccountColor,
+  savedMailAccounts,
+  defaultMailAccountColor,
+} from "../shared/mail/accounts.js";
 import type { AppState, SenderAccount, Settings } from "../shared/domain.js";
-import { classifySendFailure } from "./send-failure.js";
+import { classifySendFailure } from "./mail/send-failure.js";
 export class Mailer {
   private running = false;
   private nextAt = 0;
@@ -45,6 +54,9 @@ export class Mailer {
       this.nextAt =
         new Date(last.at).getTime() +
         (store.settings?.() ?? initialState.settings).intervalSeconds * 1000;
+  }
+  isBusy() {
+    return this.running || this.testing;
   }
   private readState(): AppState {
     return this.store.snapshot?.() ?? this.store.get();
@@ -114,31 +126,53 @@ export class Mailer {
         (!id && normalized && sender.email.toLowerCase() === normalized),
     );
   }
-  private pauseSender(state: AppState, sender: SenderAccount, reason: string, temporary = false) {
-    const senders = state.pausedMailSenders ??= {};
+  private pauseSender(
+    state: AppState,
+    sender: SenderAccount,
+    reason: string,
+    temporary = false,
+  ) {
+    const senders = (state.pausedMailSenders ??= {});
     const attempts = (senders[sender.id]?.attempts ?? 0) + 1;
     senders[sender.id] = {
-      email: sender.email, reason,
+      email: sender.email,
+      reason,
       ...(temporary ? { attempts, retryAt: this.retryTime(attempts) } : {}),
     };
   }
   private retryTime(attempts: number) {
-    return Date.now() + Math.min(15 * 60_000, 30_000 * 2 ** Math.min(attempts - 1, 5));
+    return (
+      Date.now() +
+      Math.min(15 * 60_000, 30_000 * 2 ** Math.min(attempts - 1, 5))
+    );
   }
   private scheduledRows(state: AppState) {
     const senders = this.senderAccounts();
     const { firstSendAt, retryAt } = this.sendWindows(state);
-    return state.customers.filter((row) => row.status === "queued").flatMap((row) => {
-      const sender = this.sender(row.senderAccountId, row.senderAccount, senders);
-      if (!sender) return [];
-      const pause = state.pausedMailSenders?.[sender.id];
-      if (pause && !pause.retryAt) return [];
-      return [{
-        row, sender,
-        nextAt: Math.max(this.nextAt, pause?.retryAt ?? 0, row.sendRetry?.nextAt ?? 0,
-          row.sendRetry ? retryAt : firstSendAt),
-      }];
-    });
+    return state.customers
+      .filter((row) => row.status === "queued")
+      .flatMap((row) => {
+        const sender = this.sender(
+          row.senderAccountId,
+          row.senderAccount,
+          senders,
+        );
+        if (!sender) return [];
+        const pause = state.pausedMailSenders?.[sender.id];
+        if (pause && !pause.retryAt) return [];
+        return [
+          {
+            row,
+            sender,
+            nextAt: Math.max(
+              this.nextAt,
+              pause?.retryAt ?? 0,
+              row.sendRetry?.nextAt ?? 0,
+              row.sendRetry ? retryAt : firstSendAt,
+            ),
+          },
+        ];
+      });
   }
   /** Live counters for 发送中心; read-only, never changes queue behaviour. */
   status(): MailQueueStatus {
@@ -149,8 +183,13 @@ export class Mailer {
       (customer) => customer.status === "queued",
     );
     const scheduled = this.scheduledRows(state);
-    const nextAt = this.running || !scheduled.length
-      ? 0 : scheduled.reduce((earliest, row) => Math.min(earliest, row.nextAt), Infinity);
+    const nextAt =
+      isMailQueuePaused(state) || this.running || !scheduled.length
+        ? 0
+        : scheduled.reduce(
+            (earliest, row) => Math.min(earliest, row.nextAt),
+            Infinity,
+          );
     return {
       nextAt,
       intervalSeconds: state.settings.intervalSeconds,
@@ -167,7 +206,8 @@ export class Mailer {
     const now = new Date();
     const enabled = state.settings.sendScheduleEnabled;
     const [hours, minutes] = enabled
-      ? (state.settings.sendScheduleTime || "20:00").split(":").map(Number) : [0, 0];
+      ? (state.settings.sendScheduleTime || "20:00").split(":").map(Number)
+      : [0, 0];
     const start = new Date(now);
     start.setHours(hours, minutes, 0, 0);
     const tomorrow = new Date(start);
@@ -176,14 +216,17 @@ export class Mailer {
       return { firstSendAt: tomorrow.getTime(), retryAt: tomorrow.getTime() };
     }
     if (!enabled) return { firstSendAt: 0, retryAt: 0 };
-    if (now < start) return { firstSendAt: start.getTime(), retryAt: start.getTime() };
+    if (now < start)
+      return { firstSendAt: start.getTime(), retryAt: start.getTime() };
     const today = start.toDateString();
     if (this.scheduleDay !== today) {
       this.scheduleDay = today;
       this.scheduleBatchTarget = 0;
     }
-    const firstSendAt = this.scheduledSentToday(state, start) >= this.batchTarget(state)
-      ? tomorrow.getTime() : 0;
+    const firstSendAt =
+      this.scheduledSentToday(state, start) >= this.batchTarget(state)
+        ? tomorrow.getTime()
+        : 0;
     return { firstSendAt, retryAt: 0 };
   }
   private scheduledSentToday(state: ReturnType<Store["get"]>, start: Date) {
@@ -240,7 +283,12 @@ export class Mailer {
           kind: "direct" as const,
           label: `${route.label}（SMTP TLS 不可用，已改用直连）`,
         };
-        const directProbe = createMailTransport(s, directRoute, undefined, "test");
+        const directProbe = createMailTransport(
+          s,
+          directRoute,
+          undefined,
+          "test",
+        );
         try {
           await directProbe.verify();
           route = directRoute;
@@ -262,15 +310,20 @@ export class Mailer {
       from: s.smtpUser,
     };
   }
-  private async transportFor(sender: SenderAccount, mode: "send" | "test" = "send") {
-    const state = this.store.get();
+  private async transportFor(
+    sender: SenderAccount,
+    mode: "send" | "test" = "send",
+  ) {
+    const state = this.readState();
     if (sender.transport === "smtp") {
       const accountId = sender.id.slice("smtp:".length);
       const account = savedMailAccounts(state.settings).find(
         (item) => item.id === accountId,
       );
-      const password = account && this.store.secret(`mail-account:${account.id}`);
-      if (!account || !password) throw new Error("该发件账号已被删除或缺少授权码");
+      const password =
+        account && this.store.secret(`mail-account:${account.id}`);
+      if (!account || !password)
+        throw new Error("该发件账号已被删除或缺少授权码");
       const settings: Settings = {
         ...state.settings,
         ...account,
@@ -280,7 +333,12 @@ export class Mailer {
     }
     if (sender.transport === "google-api") {
       const google = this.googleGmail;
-      if (!google || !google.senderAccounts().some((email) => email.toLowerCase() === sender.email.toLowerCase()))
+      if (
+        !google ||
+        !google
+          .senderAccounts()
+          .some((email) => email.toLowerCase() === sender.email.toLowerCase())
+      )
         throw new Error("请先重新连接此 Google 邮箱");
       return {
         transport: {
@@ -325,19 +383,32 @@ export class Mailer {
   canSendAutomaticDraft() {
     if (this.running || Date.now() < this.nextAt) return false;
     const state = this.store.snapshot?.() ?? this.store.get();
-    return !state.demo && submittedToday(state) < state.settings.dailyLimit;
+    return (
+      !state.demo &&
+      !state.automaticMailPaused &&
+      submittedToday(state) < state.settings.dailyLimit
+    );
   }
-  async sendDraft(id: string, version: number, automatic?: { senderId: string; canSubmit: () => boolean }): Promise<MailDraft> {
+  async sendDraft(
+    id: string,
+    version: number,
+    automatic?: { senderId: string; canSubmit: () => boolean },
+  ): Promise<MailDraft> {
     if (this.running) throw new Error("正在发送另一封邮件，请稍候");
     if (Date.now() < this.nextAt)
       throw new Error(
         `请遵守发信间隔，${Math.ceil((this.nextAt - Date.now()) / 1000)} 秒后再确认发送`,
       );
-    const initial = this.store.get();
+    const initial = this.readState();
+    if (automatic && (initial.automaticMailPaused || !automatic.canSubmit()))
+      throw new Error("自动发送已暂停");
     if (initial.demo) throw new Error("请退出示例工作区后再发送真实邮件");
     const draft = initial.mailDrafts?.find((d) => d.id === id);
-    const sender = draft && this.sender(draft.senderAccountId ?? automatic?.senderId, draft.account);
-    if (!sender) throw new Error("此草稿的发件账号未保存或已断开，请重新选择账号后保存");
+    const sender =
+      draft &&
+      this.sender(draft.senderAccountId ?? automatic?.senderId, draft.account);
+    if (!sender)
+      throw new Error("此草稿的发件账号未保存或已断开，请重新选择账号后保存");
     const paused = initial.pausedMailSenders?.[sender.id];
     if (paused && (!paused.retryAt || paused.retryAt > Date.now()))
       throw new Error(`发件账号暂不可用：${paused.reason}`);
@@ -371,16 +442,29 @@ export class Mailer {
       transport = resolved.transport;
       await transport.verify();
       connected = true;
-      const current = this.store.get(),
+      const current = this.readState(),
         row = current.mailDrafts?.find((d) => d.id === id),
         currentSender = this.sender(sender.id);
       if (
         current.demo ||
-        (automatic && !automatic.canSubmit()) ||
+        (automatic &&
+          (current.automaticMailPaused || !automatic.canSubmit())) ||
+        submittedToday(current) >= current.settings.dailyLimit ||
         suppressed(current, draft.to) ||
         !currentSender ||
         currentSender.email.toLowerCase() !== draft.account.toLowerCase() ||
+        resolved.from.toLowerCase() !== draft.account.toLowerCase() ||
         !row ||
+        row.archivedAt ||
+        row.account !== draft.account ||
+        row.to !== draft.to ||
+        row.subject !== draft.subject ||
+        row.body !== draft.body ||
+        row.senderAccountId !== draft.senderAccountId ||
+        row.attachPersonalCard !== draft.attachPersonalCard ||
+        row.personalCardImage !== draft.personalCardImage ||
+        row.replyInternetMessageId !== draft.replyInternetMessageId ||
+        row.replyThreadId !== draft.replyThreadId ||
         row.version !== version ||
         row.approvedVersion !== version ||
         row.status !== "approved"
@@ -423,19 +507,41 @@ export class Mailer {
         ...(draft.replyMessageId
           ? { replyMessageId: draft.replyMessageId }
           : {}),
-        ...(draft.replyInternetMessageId ? {
-          replyInternetMessageId: draft.replyInternetMessageId,
-          inReplyTo: draft.replyInternetMessageId,
-          references: [draft.replyInternetMessageId],
-        } : {}),
+        ...(draft.replyInternetMessageId
+          ? {
+              replyInternetMessageId: draft.replyInternetMessageId,
+              inReplyTo: draft.replyInternetMessageId,
+              references: [draft.replyInternetMessageId],
+            }
+          : {}),
         ...(draft.replyThreadId ? { replyThreadId: draft.replyThreadId } : {}),
       };
-      if (draft.customerId) this.store.mutate(s => {
-        (s.sendRecords ??= []).push({ id: manualSendId, customerId: draft.customerId!, mailDraftId: draft.id,
-          senderAccountId: sender.id, version, from: draft.account, to: draft.to, subject: message.subject,
-          body: message.text, attachmentNames: message.attachments?.map(item => String(item.filename)), submittedAt, status: "sending",
-          company: personalCompany.attachPersonalCard ? { ...personalCompany, attachBusinessCard: false, cardImage: undefined } : undefined });
-      });
+      if (draft.customerId)
+        this.store.mutate((s) => {
+          (s.sendRecords ??= []).push({
+            id: manualSendId,
+            customerId: draft.customerId!,
+            mailDraftId: draft.id,
+            senderAccountId: sender.id,
+            version,
+            from: draft.account,
+            to: draft.to,
+            subject: message.subject,
+            body: message.text,
+            attachmentNames: message.attachments?.map((item) =>
+              String(item.filename),
+            ),
+            submittedAt,
+            status: "sending",
+            company: personalCompany.attachPersonalCard
+              ? {
+                  ...personalCompany,
+                  attachBusinessCard: false,
+                  cardImage: undefined,
+                }
+              : undefined,
+          });
+        });
       submitted = true;
       const result = await transport.sendMail(message);
       const resultId =
@@ -455,14 +561,34 @@ export class Mailer {
         target.updatedAt = target.sentAt;
         target.providerMessageId = resultId;
         target.approvedVersion = undefined;
-        const record = s.sendRecords?.find(row => row.id === manualSendId);
-        if (record) Object.assign(record, { status: "sent", sentAt: target.sentAt, providerMessageId: resultId,
-          threadId: "threadId" in result && typeof result.threadId === "string" ? result.threadId : draft.replyThreadId });
+        const record = s.sendRecords?.find((row) => row.id === manualSendId);
+        if (record)
+          Object.assign(record, {
+            status: "sent",
+            sentAt: target.sentAt,
+            providerMessageId: resultId,
+            threadId:
+              "threadId" in result && typeof result.threadId === "string"
+                ? result.threadId
+                : draft.replyThreadId,
+          });
         if (s.pausedMailSenders) delete s.pausedMailSenders[sender.id];
         log(s, "手动邮件已发送", `${id} · 服务商邮件 ID ${resultId}`);
       });
     } catch (error) {
-      const failure = classifySendFailure(error, submitted, sender.transport === "smtp");
+      // A deliberate stop during verification has not submitted anything. Retain
+      // the approved draft and pending job so a later resume can continue safely.
+      if (
+        automatic &&
+        !submitted &&
+        (this.readState().automaticMailPaused || !automatic.canSubmit())
+      )
+        throw error;
+      const failure = classifySendFailure(
+        error,
+        submitted,
+        sender.transport === "smtp",
+      );
       this.store.mutate((s) => {
         const target = s.mailDrafts?.find((d) => d.id === id);
         if (
@@ -476,14 +602,31 @@ export class Mailer {
             ? `${failure.reason}。请核查邮箱已发送记录，勿直接重发。`
             : `发送失败：${failure.reason}`;
           target.updatedAt = new Date().toISOString();
-          const record = s.sendRecords?.find(row => row.id === manualSendId);
-          if (record) Object.assign(record, { status: target.status, failureReason: target.error });
-          else if (draft.customerId) (s.sendRecords ??= []).push({ id: manualSendId, customerId: draft.customerId, mailDraftId: draft.id,
-            senderAccountId: sender.id, version, from: draft.account, to: draft.to, subject: draft.subject,
-            body: draft.body, submittedAt: target.updatedAt, status: target.status, failureReason: target.error });
+          const record = s.sendRecords?.find((row) => row.id === manualSendId);
+          if (record)
+            Object.assign(record, {
+              status: target.status,
+              failureReason: target.error,
+            });
+          else if (draft.customerId)
+            (s.sendRecords ??= []).push({
+              id: manualSendId,
+              customerId: draft.customerId,
+              mailDraftId: draft.id,
+              senderAccountId: sender.id,
+              version,
+              from: draft.account,
+              to: draft.to,
+              subject: draft.subject,
+              body: draft.body,
+              submittedAt: target.updatedAt,
+              status: target.status,
+              failureReason: target.error,
+            });
           log(s, "手动发送异常", `${id} · ${target.error}`);
         }
-        if (!connected || failure.account) this.pauseSender(s, sender, failure.reason, failure.temporary);
+        if (!connected || failure.account)
+          this.pauseSender(s, sender, failure.reason, failure.temporary);
       });
       if (!submitted) throw error;
     } finally {
@@ -497,14 +640,25 @@ export class Mailer {
     return structuredClone(result);
   }
   async tick() {
-    if (this.running || Date.now() < this.nextAt || this.store.queueIsPaused?.()) return;
+    if (
+      this.running ||
+      Date.now() < this.nextAt ||
+      this.store.queueIsPaused?.()
+    )
+      return;
     const state = this.readState();
     if (isMailQueuePaused(state) || state.demo) return;
     const now = Date.now();
-    const eligible = this.scheduledRows(state).filter((entry) => entry.nextAt <= now);
-    const next = eligible.find(({ row }) => !row.sendRetry) ??
-      eligible.reduce<(typeof eligible)[number] | undefined>((first, entry) =>
-        !first || entry.nextAt < first.nextAt ? entry : first, undefined);
+    const eligible = this.scheduledRows(state).filter(
+      (entry) => entry.nextAt <= now,
+    );
+    const next =
+      eligible.find(({ row }) => !row.sendRetry) ??
+      eligible.reduce<(typeof eligible)[number] | undefined>(
+        (first, entry) =>
+          !first || entry.nextAt < first.nextAt ? entry : first,
+        undefined,
+      );
     if (!next) return;
     const { row: c, sender } = next;
     const draft = latest(c);
@@ -513,9 +667,7 @@ export class Mailer {
       c.blocked ||
       suppressed(state, c.email) ||
       !draft ||
-      draft.approvedVersion !== draft.version ||
-      (draft.approvedRecipient !== undefined &&
-        draft.approvedRecipient !== c.email.toLowerCase())
+      !readyForSubmission(c, draft, sender)
     ) {
       this.store.mutate((s) => {
         const row = s.customers.find((row) => row.id === c.id)!;
@@ -537,19 +689,30 @@ export class Mailer {
       const current = this.readState();
       const pending = current.customers.find((row) => row.id === c.id);
       const senderPause = current.pausedMailSenders?.[sender.id];
+      const currentSender = this.sender(sender.id);
+      const reviewed = pending && latest(pending);
       if (
+        current.demo ||
         isMailQueuePaused(current) ||
-        (senderPause && (!senderPause.retryAt || senderPause.retryAt > Date.now())) ||
-        !this.sender(sender.id) ||
+        submittedToday(current) >= current.settings.dailyLimit ||
+        (senderPause &&
+          (!senderPause.retryAt || senderPause.retryAt > Date.now())) ||
+        !currentSender ||
+        currentSender.transport !== sender.transport ||
+        currentSender.email.toLowerCase() !== sender.email.toLowerCase() ||
         !pending ||
+        !reviewed?.approvedCompany ||
+        !sameProfile(reviewed.approvedCompany, approvedCompany) ||
+        !readyForSubmission(pending, reviewed, currentSender) ||
+        pending.email !== c.email ||
+        reviewed.createdAt !== draft.createdAt ||
+        reviewed.body !== draft.body ||
+        reviewed.subject !== draft.subject ||
         pending.blocked ||
         suppressed(current, pending.email) ||
-        (pending.senderAccountId && pending.senderAccountId !== sender.id) ||
-        (pending.senderAccount &&
-          pending.senderAccount.toLowerCase() !== from.toLowerCase()) ||
+        sender.email.toLowerCase() !== from.toLowerCase() ||
         pending.status !== "queued" ||
-        latest(pending)?.version !== draft.version ||
-        latest(pending)?.approvedVersion !== draft.version
+        reviewed.version !== draft.version
       ) {
         t.close();
         return;
@@ -590,6 +753,7 @@ export class Mailer {
           row.status = "sending";
           row.error = undefined;
           row.messageId = messageId;
+          delete row.providerMessageId;
           (s.sendRecords ??= []).push({
             id: messageId,
             customerId: c.id,
@@ -599,7 +763,9 @@ export class Mailer {
             senderAccountId: sender.id,
             subject: draft.subject,
             body: message.text,
-            attachmentNames: message.attachments?.map((item) => String(item.filename)),
+            attachmentNames: message.attachments?.map((item) =>
+              String(item.filename),
+            ),
             company: structuredClone(approvedCompany),
             submittedAt: new Date().toISOString(),
             status: "sending",
@@ -672,23 +838,52 @@ export class Mailer {
         }
       }
     } catch (error) {
-      const failure = classifySendFailure(error, submitted, sender.transport === "smtp");
+      const failure = classifySendFailure(
+        error,
+        submitted,
+        sender.transport === "smtp",
+      );
       this.store.mutate((s) => {
         const accountUnavailable = !transportReady || failure.account;
-        if (accountUnavailable) this.pauseSender(s, sender, failure.reason, failure.temporary);
-        else if (s.pausedMailSenders?.[sender.id]?.retryAt) delete s.pausedMailSenders[sender.id];
+        if (accountUnavailable)
+          this.pauseSender(s, sender, failure.reason, failure.temporary);
+        else if (s.pausedMailSenders?.[sender.id]?.retryAt)
+          delete s.pausedMailSenders[sender.id];
         const row = s.customers.find((row) => row.id === c.id);
-        if (!row || !["queued", "sending"].includes(row.status) ||
+        if (
+          !row ||
+          !["queued", "sending"].includes(row.status) ||
           latest(row)?.version !== draft.version ||
-          (row.status === "queued" && (row.senderAccountId !== c.senderAccountId || row.email !== c.email))) return;
+          (row.status === "queued" &&
+            (row.senderAccountId !== c.senderAccountId ||
+              row.email !== c.email))
+        )
+          return;
         const record = s.sendRecords?.find((r) => r.id === messageId);
         if (record) {
           record.status = failure.uncertain ? "uncertain" : "failed";
           record.failureReason = failure.reason;
-        } else (s.sendRecords ??= []).push({ id: messageId, customerId: c.id, version: draft.version,
-          from: sender.email, to: c.email, senderAccountId: sender.id, subject: draft.subject, body: draft.body,
-          submittedAt: new Date().toISOString(), status: "failed", failureReason: failure.reason });
-        row.status = failure.uncertain ? "uncertain" : accountUnavailable || failure.temporary ? "queued" : "failed";
+        } else
+          (s.sendRecords ??= []).push({
+            id: messageId,
+            customerId: c.id,
+            version: draft.version,
+            from: sender.email,
+            to: c.email,
+            senderAccountId: sender.id,
+            subject: draft.subject,
+            body: draft.body,
+            submittedAt: new Date().toISOString(),
+            status: "failed",
+            failureReason: failure.reason,
+          });
+        row.messageId = messageId;
+        delete row.providerMessageId;
+        row.status = failure.uncertain
+          ? "uncertain"
+          : accountUnavailable || failure.temporary
+            ? "queued"
+            : "failed";
         const detail = failure.uncertain
           ? `${failure.reason}。请核查邮箱已发送记录，勿直接重试。`
           : `发送失败：${failure.reason}`;
@@ -696,8 +891,14 @@ export class Mailer {
           const attempts = (row.sendRetry?.attempts ?? 0) + 1;
           row.sendRetry = { attempts, nextAt: this.retryTime(attempts) };
         } else delete row.sendRetry;
-        row.error = row.status !== "queued" || row.sendRetry ? detail : undefined;
-        log(s, row.sendRetry ? "发送暂时失败，等待补发" : "发送异常", detail, c.id);
+        row.error =
+          row.status !== "queued" || row.sendRetry ? detail : undefined;
+        log(
+          s,
+          row.sendRetry ? "发送暂时失败，等待补发" : "发送异常",
+          detail,
+          c.id,
+        );
       });
     } finally {
       this.nextAt = Date.now() + state.settings.intervalSeconds * 1000;

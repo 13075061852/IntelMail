@@ -7,10 +7,10 @@ import { emptyState } from "../shared/domain.js";
 import {
   parseTemplateRecognition,
   templateImageSchema,
-} from "../shared/template-image.js";
+} from "../shared/composer/template-image.js";
 import { Composer } from "../electron/agent.js";
 import type { Store } from "../electron/store.js";
-import type { ModelAuthService } from "../electron/model-auth.js";
+import type { ModelAuthService } from "../electron/auth/model-auth.js";
 
 test("recognition parses structured email and refuses unreadable or empty results", () => {
   assert.equal(
@@ -73,7 +73,7 @@ test("recognition submits image content through selected model and leaves templa
     }) as any,
   });
   try {
-    const result = await composer.recognizeTemplateImage({
+    const result = await composer.inputs.recognizeTemplateImage({
       dataUrl: "data:image/png;base64,AAAA",
     });
     assert.equal(result.subject, "Hello");
@@ -86,7 +86,7 @@ test("recognition submits image content through selected model and leaves templa
     modality = ["text"];
     await assert.rejects(
       () =>
-        composer.recognizeTemplateImage({
+        composer.inputs.recognizeTemplateImage({
           dataUrl: "data:image/png;base64,AAAA",
         }),
       /不支持图片/,

@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftDurationLabel, draftTimeLabel } from "../shared/draft-timing.js";
+import {
+  draftDurationLabel,
+  draftTimeLabel,
+} from "../shared/mail/draft-timing.js";
 
 test("draft time shows month-day and clock, with the year only when it differs", () => {
   const now = new Date("2026-05-06T09:00:00");

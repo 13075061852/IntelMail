@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { applyCommand, type Settings, emptyState } from "../shared/domain.js";
-import { mailAccount } from "../shared/mail-accounts.js";
-import { prepareMailAccount } from "../electron/mail-accounts.js";
+import { mailAccount } from "../shared/mail/accounts.js";
+import { prepareMailAccount } from "../electron/mail/accounts.js";
 
 function fixture() {
   const secrets = new Map<string, string>([["smtp", "alice-secret"]]);

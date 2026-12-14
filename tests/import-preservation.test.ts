@@ -5,7 +5,7 @@ import {
   inferImportMapping,
   importCustomersFromRows,
   uniqueImportHeaders,
-} from "../shared/import-analysis.js";
+} from "../shared/customers/import-analysis.js";
 
 test("all columns survive import and duplicate-email merge, including conflicting values", () => {
   const rows = [
@@ -146,4 +146,129 @@ test("duplicate and blank spreadsheet headers never overwrite other columns", ()
       .length,
     4,
   );
+});
+
+test("sync of an unchanged sheet preserves the list and approved draft references", () => {
+  const rows = [{ Company: "Same", Email: "same@example.com", Title: "buyer" }];
+  const customers = importCustomersFromRows(
+    rows,
+    inferImportMapping(rows).mapping,
+  );
+  const first = applyCommand(emptyState(), { type: "import", customers });
+  const original = first.customers[0];
+  original.status = "approved";
+  original.drafts = [
+    {
+      subject: "Original",
+      body: "Text",
+      approvedVersion: 1,
+      version: 1,
+      createdAt: "now",
+    },
+  ];
+  const next = applyCommand(first, {
+    type: "import",
+    customers: [
+      {
+        ...customers[0],
+        sourceRows: [
+          { Title: "buyer", Email: "same@example.com", Company: "Same" },
+        ],
+      },
+    ],
+  });
+  assert.equal(next.customers, first.customers);
+  assert.equal(next.customers[0].drafts, original.drafts);
+  assert.equal(next.customers[0].drafts[0].approvedVersion, 1);
+});
+test("merging new evidence and new rows together never mutates the previous snapshot", () => {
+  const row = { Company: "Before", Email: "hello@example.com", Note: "old" };
+  const mapping = inferImportMapping([row]).mapping;
+  const first = applyCommand(emptyState(), {
+    type: "import",
+    customers: importCustomersFromRows([row], mapping),
+  });
+  const original = first.customers[0];
+  original.status = "approved";
+  original.research = "Archived evidence";
+  original.drafts = [
+    {
+      subject: "Hello",
+      body: "Hi",
+      approvedVersion: 1,
+      version: 1,
+      createdAt: "now",
+    },
+  ];
+  const prior = structuredClone(first);
+  const changes = [
+    { ...row, Company: "After", Note: "new" },
+    { ...row, Company: "After", Note: "new" },
+    { ...row, Company: "After", Note: "other" },
+    { ...row, Company: "Second", Email: "b@example.com" },
+  ];
+  const next = applyCommand(first, {
+    type: "import",
+    customers: importCustomersFromRows(changes, mapping),
+    overwrite: ["name"],
+  });
+  assert.deepEqual(first, prior);
+  assert.equal(next.customers.length, 2);
+  assert.equal(next.customers[0].name, "Second");
+  const updated = next.customers[1];
+  assert.equal(updated.name, "After");
+  assert.equal(updated.status, "review");
+  assert.equal(updated.drafts[0].approvedVersion, undefined);
+  assert.equal(updated.researchHistory?.length, 1);
+  assert.equal(updated.researchHistory?.[0].research, "Archived evidence");
+  assert.deepEqual(updated.sourceRows, [row, changes[0], changes[2]]);
+});
+test("a queued profile stays fixed when monitoring appends fresh evidence", () => {
+  const row = { Company: "Original", Email: "buyer@example.com" };
+  const mapping = inferImportMapping([row]).mapping;
+  const previous = applyCommand(emptyState(), {
+    type: "import",
+    customers: importCustomersFromRows([row], mapping),
+  });
+  previous.customers[0].status = "queued";
+  const nextRow = { ...row, Company: "New", Title: "Lead" };
+  const after = applyCommand(previous, {
+    type: "import",
+    customers: importCustomersFromRows([nextRow, nextRow], mapping),
+    overwrite: ["name"],
+  });
+  assert.equal(after.customers[0].name, "Original");
+  assert.equal(after.customers[0].status, "queued");
+  assert.deepEqual(previous.customers[0].sourceRows, [row]);
+  assert.deepEqual(after.customers[0].sourceRows, [row, nextRow]);
+});
+
+test("an invalid later row leaves even an updated duplicate in an unchanged business snapshot", () => {
+  const row = { Company: "Existing", Email: "current@example.com" };
+  const customers = importCustomersFromRows(
+    [row],
+    inferImportMapping([row]).mapping,
+  );
+  const state = applyCommand(emptyState(), { type: "import", customers });
+  const original = structuredClone(state);
+  assert.throws(() =>
+    applyCommand(state, {
+      type: "import",
+      overwrite: ["name"],
+      customers: [
+        { ...customers[0], name: "Should roll back" },
+        { ...customers[0], email: "bad" },
+      ],
+    }),
+  );
+  assert.deepEqual(state, original);
+  const mixed = { ...state, demo: true };
+  const imported = applyCommand(mixed, {
+    type: "import",
+    overwrite: ["name"],
+    customers: [{ ...customers[0], name: "Updated" }],
+  });
+  assert.equal(imported.demo, false);
+  assert.equal(imported.customers[0].name, "Updated");
+  assert.deepEqual(state, original);
 });

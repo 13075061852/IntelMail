@@ -17,6 +17,27 @@ export interface UpdaterFeedOptions {
   releaseType?: "release" | "prerelease" | "draft";
 }
 
+type UpdateInfo = {
+  version?: string;
+  releaseDate?: string;
+  releaseNotes?: unknown;
+  files?: Array<{ size?: number }>;
+};
+type DownloadProgress = {
+  percent?: number;
+  transferred?: number;
+  total?: number;
+  bytesPerSecond?: number;
+};
+type DriverEvents = {
+  "checking-for-update": [];
+  "update-available": [UpdateInfo];
+  "update-not-available": [];
+  "download-progress": [DownloadProgress];
+  "update-downloaded": [UpdateInfo];
+  error: [unknown];
+};
+
 export interface UpdaterDriver {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
@@ -26,7 +47,10 @@ export interface UpdaterDriver {
   checkForUpdates(): Promise<unknown>;
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
-  on(event: string, listener: (...args: any[]) => void): unknown;
+  on<K extends keyof DriverEvents>(
+    event: K,
+    listener: (...args: DriverEvents[K]) => void,
+  ): unknown;
 }
 
 type UpdaterOptions = {
@@ -35,12 +59,15 @@ type UpdaterOptions = {
   onState: (state: AppUpdateState) => void;
   openExternal: (url: string) => Promise<void>;
   hasActiveWork: () => boolean;
-  prepareQuitForInstall: () => void;
+  prepareQuitForInstall: () => void | (() => void);
   logger?: Pick<AppLogger, "info" | "warn" | "error">;
   loadDriver?: () => Promise<UpdaterDriver>;
   startupDelayMs?: number;
   intervalMs?: number;
 };
+
+const nonnegative = (value?: number) =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 
 const DEFAULT_STARTUP_DELAY_MS = 10_000;
 const DEFAULT_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -51,15 +78,18 @@ export class AppUpdaterService {
   private driverLoading?: Promise<UpdaterDriver>;
   private startupTimer?: ReturnType<typeof setTimeout>;
   private pollTimer?: ReturnType<typeof setInterval>;
-  private silentCheck = false;
+  private checking?: { silent: boolean; previous: AppUpdateState };
+  private downloadAttempt = 0;
   private lastProgressPublish = 0;
+  private installing = false;
+  private cancelQuit?: () => void;
 
   constructor(private readonly options: UpdaterOptions) {
     this.state = {
       currentVersion: options.currentVersion,
       supported: options.isPackaged,
       phase: options.isPackaged ? "idle" : "unsupported",
-      autoCheck: true,
+      autoCheck: options.isPackaged,
     };
   }
 
@@ -70,7 +100,8 @@ export class AppUpdaterService {
   start() {
     if (!this.options.isPackaged) return;
     this.stop();
-    const startupDelay = this.options.startupDelayMs ?? DEFAULT_STARTUP_DELAY_MS;
+    const startupDelay =
+      this.options.startupDelayMs ?? DEFAULT_STARTUP_DELAY_MS;
     const interval = this.options.intervalMs ?? DEFAULT_INTERVAL_MS;
     this.startupTimer = setTimeout(() => {
       this.startupTimer = undefined;
@@ -104,8 +135,11 @@ export class AppUpdaterService {
       await this.check(false);
       return this.status();
     }
+    // Consent is for the exact version the user saw, even if a poll races the dialog.
+    if (action.version !== this.state.availableVersion)
+      throw new Error("更新版本已变化，请重新查看更新内容。");
     if (action.type === "download") {
-      await this.download();
+      this.download();
       return this.status();
     }
     if (action.type === "install") {
@@ -116,54 +150,70 @@ export class AppUpdaterService {
   }
 
   async check(silent = false): Promise<void> {
-    if (!this.options.isPackaged) return;
     if (
-      this.state.phase === "checking" ||
+      !this.options.isPackaged ||
+      this.checking ||
       this.state.phase === "downloading" ||
-      this.state.phase === "downloaded"
-    ) {
+      this.state.phase === "downloaded" ||
+      this.installing
+    )
       return;
-    }
-    this.silentCheck = silent;
+    this.checking = { silent, previous: this.state };
     this.patch({
       phase: "checking",
       error: undefined,
+      failedAction: undefined,
       progress: undefined,
     });
     try {
       const driver = await this.ensureDriver();
       this.configureFeed(driver);
       await driver.checkForUpdates();
+      if (this.state.phase === "checking")
+        this.handleError(new Error("未收到更新信息，请稍后重试。"));
     } catch (error) {
-      this.handleError(error, silent);
+      if (this.state.phase === "checking") this.handleError(error);
     } finally {
-      this.silentCheck = false;
+      this.checking = undefined;
     }
   }
 
-  async download(): Promise<void> {
-    if (!this.options.isPackaged) {
-      throw new Error("开发模式不支持应用内自动更新，请使用打包后的桌面端。");
-    }
-    if (this.state.phase === "downloading" || this.state.phase === "downloaded") {
+  private download() {
+    if (this.state.phase === "downloading" || this.state.phase === "downloaded")
       return;
-    }
-    if (this.state.phase !== "available") {
+    const retry =
+      this.state.phase === "error" && this.state.failedAction === "download";
+    if ((this.state.phase !== "available" && !retry) || !this.driver)
       throw new Error("当前没有可下载的新版本，请先检查更新。");
-    }
+
     this.lastProgressPublish = 0;
+    const attempt = ++this.downloadAttempt;
     this.patch({
       phase: "downloading",
       error: undefined,
-      progress: { percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 },
+      failedAction: undefined,
+      progress: {
+        percent: 0,
+        transferred: 0,
+        total: this.state.downloadSize ?? 0,
+        bytesPerSecond: 0,
+      },
     });
+    // Acknowledge immediately. The main process owns the transfer across page
+    // changes, and only the driver's verified completion event enables installation.
+    void this.transfer(this.driver, attempt);
+  }
+
+  private async transfer(driver: UpdaterDriver, attempt: number) {
     try {
-      const driver = await this.ensureDriver();
-      this.configureFeed(driver);
       await driver.downloadUpdate();
     } catch (error) {
-      this.handleError(error, false);
-      throw new Error(this.state.error || "下载更新失败，请稍后重试。");
+      // electron-updater may report the same failure by event and rejection.
+      if (
+        this.downloadAttempt === attempt &&
+        this.state.phase === "downloading"
+      )
+        this.handleError(error);
     }
   }
 
@@ -171,16 +221,42 @@ export class AppUpdaterService {
     if (!this.options.isPackaged) {
       throw new Error("开发模式不支持应用内自动更新，请使用打包后的桌面端。");
     }
+    if (this.installing) throw new Error("正在准备安装更新");
     if (this.state.phase !== "downloaded") {
       throw new Error("更新尚未下载完成，请先下载新版本。");
     }
-    if (this.options.hasActiveWork()) {
-      throw new Error("当前有邮件正在发送、客户导入或 AI 任务运行中，请等待完成后再安装更新。");
+    this.installing = true;
+    try {
+      const checkIdle = () => {
+        if (this.options.hasActiveWork())
+          throw new Error(
+            "当前有邮件正在发送、客户导入、网站操作或 AI 任务运行中，请等待完成后再安装更新。",
+          );
+      };
+      checkIdle();
+      const driver = await this.ensureDriver();
+      checkIdle();
+      if (this.state.phase !== "downloaded")
+        throw new Error("更新状态已变化，请重新检查");
+      this.options.logger?.info(
+        "updater",
+        `Quitting to install v${this.state.availableVersion ?? "unknown"}`,
+      );
+      this.cancelQuit = this.options.prepareQuitForInstall() || undefined;
+      this.patch({ phase: "installing" });
+      driver.quitAndInstall(false, true);
+    } catch (error) {
+      this.cancelInstall();
+      if (this.status().phase === "installing")
+        this.patch({ phase: "downloaded" });
+      throw error;
     }
-    const driver = await this.ensureDriver();
-    this.options.logger?.info("updater", `Quitting to install v${this.state.availableVersion ?? "unknown"}`);
-    this.options.prepareQuitForInstall();
-    driver.quitAndInstall(false, true);
+  }
+
+  private cancelInstall() {
+    this.installing = false;
+    this.cancelQuit?.();
+    this.cancelQuit = undefined;
   }
 
   private configureFeed(driver: UpdaterDriver) {
@@ -199,15 +275,17 @@ export class AppUpdaterService {
       const driver = this.options.loadDriver
         ? await this.options.loadDriver()
         : await this.loadElectronUpdater();
-      // Download updates as soon as a packaged app discovers them. Installation
-      // remains explicit so the user can finish active work before restarting.
-      driver.autoDownload = true;
+      // Checking is automatic. Downloading and installing require separate consent.
+      driver.autoDownload = false;
       driver.autoInstallOnAppQuit = false;
       driver.allowPrerelease = false;
       driver.logger = {
-        info: (msg: unknown) => this.options.logger?.info("electron-updater", String(msg)),
-        warn: (msg: unknown) => this.options.logger?.warn("electron-updater", String(msg)),
-        error: (msg: unknown) => this.options.logger?.error("electron-updater", String(msg)),
+        info: (msg: unknown) =>
+          this.options.logger?.info("electron-updater", String(msg)),
+        warn: (msg: unknown) =>
+          this.options.logger?.warn("electron-updater", String(msg)),
+        error: (msg: unknown) =>
+          this.options.logger?.error("electron-updater", String(msg)),
         debug: () => {},
       };
       this.bindEvents(driver);
@@ -231,25 +309,35 @@ export class AppUpdaterService {
   }
 
   private bindEvents(driver: UpdaterDriver) {
-    driver.on("checking-for-update", () => {
-      if (this.state.phase !== "checking") {
-        this.patch({ phase: "checking", error: undefined });
+    driver.on("update-available", (info) => {
+      if (this.state.phase !== "checking") return;
+      if (
+        typeof info?.version !== "string" ||
+        !info.version.trim() ||
+        info.version.length > 128
+      ) {
+        this.handleError(new Error("更新信息缺少有效的版本号。"));
+        return;
       }
-    });
-    driver.on("update-available", (info: { version?: string; releaseDate?: string; releaseNotes?: unknown }) => {
-      this.options.logger?.info("updater", `Update available: ${info?.version ?? "unknown"}`);
+      this.options.logger?.info(
+        "updater",
+        `Update available: ${info?.version ?? "unknown"}`,
+      );
       this.patch({
         phase: "available",
         availableVersion: info?.version,
         releaseDate: info?.releaseDate,
-        releaseNotes: normalizeReleaseNotes(info?.releaseNotes),
+        releaseNotes: normalizeReleaseNotes(info.releaseNotes),
+        downloadSize: nonnegative(info.files?.[0]?.size) || undefined,
         checkedAt: new Date().toISOString(),
         error: undefined,
         progress: undefined,
       });
     });
     driver.on("update-not-available", () => {
+      if (this.state.phase !== "checking") return;
       this.patch({
+        downloadSize: undefined,
         phase: "not-available",
         availableVersion: undefined,
         releaseDate: undefined,
@@ -259,28 +347,39 @@ export class AppUpdaterService {
         progress: undefined,
       });
     });
-    driver.on("download-progress", (progress: { percent?: number; transferred?: number; total?: number; bytesPerSecond?: number }) => {
+    driver.on("download-progress", (progress) => {
+      if (this.state.phase !== "downloading") return;
       const now = Date.now();
-      const percent = Math.max(0, Math.min(100, Number(progress?.percent ?? 0)));
+      const percent = Math.min(100, nonnegative(progress?.percent));
       if (percent < 100 && now - this.lastProgressPublish < 180) return;
       this.lastProgressPublish = now;
       this.patch({
         phase: "downloading",
         progress: {
           percent,
-          transferred: Number(progress?.transferred ?? 0),
-          total: Number(progress?.total ?? 0),
-          bytesPerSecond: Number(progress?.bytesPerSecond ?? 0),
+          transferred: nonnegative(progress?.transferred),
+          total: nonnegative(progress?.total) || this.state.downloadSize || 0,
+          bytesPerSecond: nonnegative(progress?.bytesPerSecond),
         },
       });
     });
-    driver.on("update-downloaded", (info: { version?: string; releaseDate?: string; releaseNotes?: unknown }) => {
-      this.options.logger?.info("updater", `Update downloaded: ${info?.version ?? this.state.availableVersion ?? "unknown"}`);
+    driver.on("update-downloaded", (info) => {
+      if (this.state.phase !== "downloading") return;
+      if (info?.version && info.version !== this.state.availableVersion) {
+        this.handleError(
+          new Error("下载的版本与所选版本不一致，请重新检查更新。"),
+        );
+        return;
+      }
+      this.options.logger?.info(
+        "updater",
+        `Update downloaded: ${info?.version ?? this.state.availableVersion ?? "unknown"}`,
+      );
       this.patch({
         phase: "downloaded",
-        availableVersion: info?.version ?? this.state.availableVersion,
         releaseDate: info?.releaseDate ?? this.state.releaseDate,
-        releaseNotes: normalizeReleaseNotes(info?.releaseNotes) ?? this.state.releaseNotes,
+        releaseNotes:
+          normalizeReleaseNotes(info?.releaseNotes) ?? this.state.releaseNotes,
         progress: {
           percent: 100,
           transferred: this.state.progress?.total ?? 0,
@@ -291,27 +390,44 @@ export class AppUpdaterService {
       });
     });
     driver.on("error", (error: unknown) => {
-      this.handleError(error, this.silentCheck);
+      if (
+        this.installing ||
+        this.state.phase === "checking" ||
+        this.state.phase === "downloading"
+      )
+        this.handleError(error);
     });
   }
 
-  private handleError(error: unknown, silent: boolean) {
-    const message = describeUpdateError(error);
-    this.options.logger?.warn("updater", "Update check/download error", error);
-    if (silent) {
-      // Background checks fail quietly without alarming the user on startup.
-      this.patch({
-        phase: "idle",
-        checkedAt: new Date().toISOString(),
-        error: undefined,
-        progress: undefined,
-      });
+  private handleError(error: unknown) {
+    const failedAction = this.installing
+      ? "install"
+      : this.state.phase === "downloading"
+        ? "download"
+        : "check";
+    this.options.logger?.warn(
+      "updater",
+      "Update " + failedAction + " failed",
+      error,
+    );
+    if (failedAction === "install") this.cancelInstall();
+    if (failedAction === "check" && this.checking?.silent) {
+      // Do not discard a deferred offer if a subsequent poll cannot connect.
+      this.state = this.checking.previous;
+      this.options.onState(this.status());
       return;
     }
     this.patch({
       phase: "error",
-      checkedAt: new Date().toISOString(),
-      error: message,
+      failedAction,
+      ...(failedAction === "check" && {
+        checkedAt: new Date().toISOString(),
+        availableVersion: undefined,
+        releaseDate: undefined,
+        releaseNotes: undefined,
+        downloadSize: undefined,
+      }),
+      error: describeUpdateError(error),
       progress: undefined,
     });
   }

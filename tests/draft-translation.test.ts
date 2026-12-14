@@ -9,9 +9,9 @@ import {
   currentTranslation,
   parseDraftTranslation,
   draftTranslationPrompt,
-} from "../shared/draft-translation.js";
+} from "../shared/mail/draft-translation.js";
 import type { Store } from "../electron/store.js";
-import type { ModelAuthService } from "../electron/model-auth.js";
+import type { ModelAuthService } from "../electron/auth/model-auth.js";
 
 test("cached translation matches exact source subject and body, never just version", () => {
   const draft = {
@@ -108,7 +108,10 @@ test("translation is persisted and reused, without editing the draft, approval o
       }) as any,
     });
     const before = structuredClone(f.customer.drafts[0]);
-    const translation = await composer.translateDraft(f.customer.id, 1);
+    const translation = await composer.translations.translateDraft(
+      f.customer.id,
+      1,
+    );
     assert.equal(payload.subject, before.subject);
     assert.equal(payload.body, before.body);
     assert.equal(translation.sourceBody, before.body);
@@ -119,7 +122,7 @@ test("translation is persisted and reused, without editing the draft, approval o
     assert.equal(f.customer.status, "approved");
     assert.equal(f.state.queuePaused, true);
     assert.deepEqual(
-      await composer.translateDraft(f.customer.id, 1),
+      await composer.translations.translateDraft(f.customer.id, 1),
       translation,
     );
     assert.equal(calls, 1);
@@ -130,7 +133,7 @@ test("translation is persisted and reused, without editing the draft, approval o
       approvedVersion: undefined,
     });
     await assert.rejects(
-      () => composer.translateDraft(f.customer.id, 1),
+      () => composer.translations.translateDraft(f.customer.id, 1),
       /版本已变化/,
     );
     assert.equal(currentTranslation(f.customer.drafts[1]), undefined);
@@ -159,7 +162,7 @@ test("a draft edited during translation never receives stale translation data", 
       })) as any,
     });
     await assert.rejects(
-      () => composer.translateDraft(f.customer.id, 1),
+      () => composer.translations.translateDraft(f.customer.id, 1),
       /邮件已修改/,
     );
     assert.ok(f.customer.drafts.every((d) => !d.translation));
@@ -182,11 +185,11 @@ test("translation failure leaves original mail intact and does not lock subseque
       })) as any,
     });
     await assert.rejects(
-      () => composer.translateDraft(f.customer.id, 1),
+      () => composer.translations.translateDraft(f.customer.id, 1),
       /翻译结果不完整/,
     );
     await assert.rejects(
-      () => composer.translateDraft(f.customer.id, 1),
+      () => composer.translations.translateDraft(f.customer.id, 1),
       /翻译结果不完整/,
     );
     assert.equal(JSON.stringify(f.customer), before);

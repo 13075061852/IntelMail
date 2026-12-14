@@ -1,6 +1,16 @@
 import { z } from "zod";
 
-export const contentLanguage = z.enum(["zh", "en", "fr", "es", "de", "pt", "it", "ja", "ko"]);
+export const contentLanguage = z.enum([
+  "zh",
+  "en",
+  "fr",
+  "es",
+  "de",
+  "pt",
+  "it",
+  "ja",
+  "ko",
+]);
 export type ContentLanguage = z.infer<typeof contentLanguage>;
 
 const languages = {
@@ -15,8 +25,13 @@ const languages = {
   ko: { label: "韩语", name: "한국어" },
 } satisfies Record<ContentLanguage, { label: string; name: string }>;
 
-export const contentLanguageOptions = contentLanguage.options.map((code) => ({ value: code, label: languages[code].label }));
-export const mailLanguageOptions = Object.values(languages).map(({ name, label }) => ({ value: name, label }));
+export const contentLanguageOptions = contentLanguage.options.map((code) => ({
+  value: code,
+  label: languages[code].label,
+}));
+export const mailLanguageOptions = Object.values(languages).map(
+  ({ name, label }) => ({ value: name, label }),
+);
 export function contentLanguageName(code: ContentLanguage) {
   return languages[code].name;
 }

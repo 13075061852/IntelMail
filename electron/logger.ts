@@ -7,7 +7,10 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const KEEP_DAYS = 14;
 
 const REDACT_PATTERNS: [RegExp, string][] = [
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
+  [
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    "[REDACTED_PRIVATE_KEY]",
+  ],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]"],
   [/\b(?:sk|GOCSPX|ya29|1\/\/)[A-Za-z0-9._-]{10,}\b/g, "[REDACTED_TOKEN]"],
 ];
@@ -59,7 +62,12 @@ export class AppLogger {
     return this.queue;
   }
 
-  private write(level: LogLevel, scope: string, message: string, detail?: unknown) {
+  private write(
+    level: LogLevel,
+    scope: string,
+    message: string,
+    detail?: unknown,
+  ) {
     const now = new Date();
     const day = now.toISOString().slice(0, 10);
     const entry = {

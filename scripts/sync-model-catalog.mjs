@@ -37,7 +37,7 @@ const models = runtime
   .filter((m) => allowed.has(m.provider))
   .map((m) => ({ provider: m.provider, id: m.id, name: m.name }));
 await writeFile(
-  new URL("../src/model-catalog.json", import.meta.url),
+  new URL("../src/features/settings/model-catalog.json", import.meta.url),
   JSON.stringify({ providers, models, preview: true }, null, 2) + "\n",
 );
 console.log(

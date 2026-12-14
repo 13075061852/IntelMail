@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GenerationTracker } from "../electron/generation-progress.js";
-import type { GenerationProgress } from "../shared/generation-progress.js";
+import { GenerationTracker } from "../electron/composer/generation-progress.js";
+import type { GenerationProgress } from "../shared/composer/generation-progress.js";
 
 test("generation progress reports real lifecycle, batch counters and independent snapshots", () => {
   const emitted: GenerationProgress[] = [];

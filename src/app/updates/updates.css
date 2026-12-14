@@ -1,0 +1,196 @@
+.update-prompt,
+.nav-item.update-shortcut {
+  --update-ink: var(--accent);
+  --update-fill: var(--accent-soft);
+}
+.update-prompt.is-downloaded,
+.nav-item.update-shortcut.is-downloaded {
+  --update-ink: var(--success);
+  --update-fill: var(--success-soft);
+}
+.update-prompt.is-error,
+.nav-item.update-shortcut.is-error {
+  --update-ink: var(--danger);
+  --update-fill: var(--danger-soft);
+}
+.nav-item.update-shortcut {
+  position: relative;
+  overflow: hidden;
+  color: var(--update-ink);
+  background: var(--update-fill);
+  font-weight: 600;
+  margin-bottom: 5px;
+  gap: 7px;
+}
+.nav-item.update-shortcut:hover {
+  box-shadow: inset 0 0 0 1px var(--update-ink);
+}
+.nav-item.update-shortcut svg,
+.nav-item.update-shortcut b {
+  color: inherit;
+}
+.nav-item.update-shortcut b {
+  background: #ffffffc9;
+  max-width: 78px;
+  overflow: hidden;
+}
+.update-shortcut i {
+  position: absolute;
+  inset: auto auto 0 0;
+  height: 3px;
+  background: var(--accent);
+}
+.dialog.update-prompt {
+  width: min(488px, calc(100vw - 40px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 22px 24px;
+  gap: 16px;
+}
+.update-prompt > header {
+  flex: none;
+  margin: 0;
+}
+.update-prompt .update-target {
+  display: flex;
+  gap: 13px;
+  align-items: center;
+}
+.update-target > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.update-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: var(--update-fill);
+  color: var(--update-ink);
+}
+.update-target strong {
+  font-size: 19px;
+  color: #162c48;
+  font-weight: 650;
+  letter-spacing: -0.3px;
+}
+.update-target p,
+.update-hint,
+.update-changes p,
+.update-error {
+  margin: 0;
+  color: var(--secondary);
+  line-height: 1.65;
+  font-size: 12.5px;
+}
+.update-target p {
+  margin-top: 3px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.update-changes {
+  background: #f7f9fc;
+  border: 1px solid var(--line);
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  max-height: min(42dvh, 292px);
+}
+.update-changes h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: #243750;
+  font-weight: 600;
+}
+.update-changes ul {
+  padding-left: 17px;
+  margin: 0;
+  color: #39516a;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.update-changes li + li {
+  margin-top: 6px;
+}
+.update-changes li::marker {
+  color: #7198c9;
+}
+.update-error {
+  background: var(--danger-soft);
+  color: #a3372e;
+  border-radius: 8px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+  max-height: 15vh;
+  overflow: auto;
+}
+.update-prompt .dialog-footer {
+  margin: 2px 0 0;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.update-external {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--secondary);
+  padding: 5px 0;
+}
+.update-external:hover {
+  color: var(--accent);
+}
+.update-progress {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.update-progress progress {
+  width: 100%;
+  height: 6px;
+  border: none;
+  border-radius: 10px;
+  overflow: hidden;
+  appearance: none;
+  background: #e4ecf7;
+  accent-color: var(--accent);
+}
+.update-progress progress::-webkit-progress-bar {
+  background: #e4ecf7;
+}
+.update-progress progress::-webkit-progress-value {
+  border-radius: 10px;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+.update-progress progress:indeterminate::-webkit-progress-bar {
+  background: linear-gradient(90deg, #e4ecf7, #aacbf8, #e4ecf7);
+}
+@media (prefers-reduced-motion: reduce) {
+  .update-progress progress::-webkit-progress-value {
+    transition: none;
+  }
+}
+.update-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-height: 540px), (max-width: 460px) {
+  .dialog.update-prompt {
+    padding: 16px;
+    gap: 12px;
+    overflow-y: auto;
+  }
+  .update-changes {
+    flex-shrink: 0;
+    max-height: 30dvh;
+  }
+}

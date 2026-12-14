@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { encodeGmailMessage } from "../electron/google-send.js";
+import { encodeGmailMessage } from "../electron/mail/google-send.js";
 import { defaultCompany } from "../shared/domain.js";
-import { outreachAttachment } from "../electron/mail-signature.js";
+import { outreachAttachment } from "../electron/mail/signature.js";
 
 const decode = (raw: string) => Buffer.from(raw, "base64url").toString("utf8");
 

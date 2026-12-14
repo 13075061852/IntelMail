@@ -1,19 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { defaultCompany } from "../shared/domain.js";
-import { outreachHtml as previewHtml } from "../shared/outreach-html.js";
+import { outreachHtml as previewHtml } from "../shared/mail/outreach-html.js";
 import {
   businessCardDataUrl,
   businessCardFile,
   businessCardSource,
   includeBusinessCard,
-} from "../shared/business-card.js";
-import { DEFAULT_CARD_IMAGE } from "../shared/business-card-default.js";
+} from "../shared/mail/business-card.js";
+import { DEFAULT_CARD_IMAGE } from "../shared/mail/business-card-default.js";
 import {
   outreachHtml,
   outreachAttachment,
   BUSINESS_CARD_CID,
-} from "../electron/mail-signature.js";
+} from "../electron/mail/signature.js";
 
 test("preview and transport share one HTML renderer, without preview-only content", () => {
   assert.equal(previewHtml, outreachHtml);

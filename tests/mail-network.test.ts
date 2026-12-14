@@ -11,7 +11,7 @@ import {
   resolveMailRoute,
   createMailTransport,
   describeMailError,
-} from "../electron/mail-network";
+} from "../electron/mail/network";
 
 test("mail test prevents concurrent attempts and releases the lock after route resolution failure", async () => {
   const state = emptyState();

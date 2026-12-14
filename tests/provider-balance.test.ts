@@ -4,7 +4,7 @@ import {
   ProviderBalanceService,
   parseProviderBalance,
   parseCodexQuota,
-} from "../electron/provider-balance.js";
+} from "../electron/auth/provider-balance.js";
 import { balanceAmount } from "../shared/provider-balance.js";
 import { providerBalanceRequestSchema } from "../shared/validation.js";
 const account = (id = "account-a", key = "test-secret-a") => ({

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Composer } from "../electron/agent.js";
 import { applyCommand, emptyState } from "../shared/domain.js";
 import type { Store } from "../electron/store.js";
-import type { ModelAuthService } from "../electron/model-auth.js";
+import type { ModelAuthService } from "../electron/auth/model-auth.js";
 
 for (const action of ["cancel", "stop-pending"] as const)
   test(`${action} drains running workers without starting remaining customers`, async () => {

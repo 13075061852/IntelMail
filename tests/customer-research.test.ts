@@ -1,19 +1,20 @@
+import { customerRevision } from "../shared/customers/review.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { applyCommand, emptyState, type Customer } from "../shared/domain.js";
-import { research } from "../electron/research.js";
+import { research } from "../electron/customers/research.js";
 import {
   customerResearchCandidates,
   collectCustomerResearch,
   customerResearchPayload,
   customerOutreachSystemPrompt,
-} from "../electron/customer-research.js";
+} from "../electron/customers/research-plan.js";
 import { Composer, withSignature } from "../electron/agent.js";
 import type { Store } from "../electron/store.js";
-import type { ModelAuthService } from "../electron/model-auth.js";
+import type { ModelAuthService } from "../electron/auth/model-auth.js";
 
 function customer(changes: Partial<Customer> = {}): Customer {
   return {
@@ -49,7 +50,8 @@ test("customer research adds public search evidence when a search route is avail
       {
         title: "Beach Trading company profile",
         url,
-        excerpt: "Wholesale outdoor equipment distributor serving coastal retailers.",
+        excerpt:
+          "Wholesale outdoor equipment distributor serving coastal retailers.",
         fetchedAt: new Date().toISOString(),
       },
     ],
@@ -63,7 +65,8 @@ test("customer research adds public search evidence when a search route is avail
         {
           title: "Beach Trading company profile",
           url: "https://directory.example/beach-trading",
-          snippet: "Wholesale outdoor equipment distributor serving coastal retailers.",
+          snippet:
+            "Wholesale outdoor equipment distributor serving coastal retailers.",
         },
       ];
     },
@@ -132,14 +135,25 @@ test("fetch failure, inaccessible website or empty pages preserve offline drafti
       personalCardImage: "data:image/png;base64,large-personal-card",
     },
     evidence,
+    undefined,
+    ["Title"],
   );
+  assert.deepEqual(payload.customer.originalSpreadsheetData, [
+    { Title: "Buyer" },
+  ]);
   assert.equal(payload.customer.originalSpreadsheetData[0].Title, "Buyer");
-  assert.equal((payload.company as Record<string, unknown>).cardImage, undefined);
+  assert.equal(
+    (payload.company as Record<string, unknown>).cardImage,
+    undefined,
+  );
   assert.equal(
     (payload.company as Record<string, unknown>).personalCardImage,
     undefined,
   );
-  assert.equal((payload.company as Record<string, unknown>).signature, undefined);
+  assert.equal(
+    (payload.company as Record<string, unknown>).signature,
+    undefined,
+  );
   assert.equal(payload.senderIdentity?.companyName, emptyState().company.name);
   assert.equal(payload.customer.website, "https://example.com");
   assert.ok(payload.researchLimitations.length);
@@ -175,7 +189,11 @@ test("generated sign-offs do not duplicate the application signature", () => {
     "Hello Jane,\n\nBest regards,\n\nDawson\nFounder, DawnriseCamp",
   );
   assert.equal(
-    withSignature("Hello Jane,\n\nThanks for your time.", signature, "Regards,"),
+    withSignature(
+      "Hello Jane,\n\nThanks for your time.",
+      signature,
+      "Regards,",
+    ),
     "Hello Jane,\n\nThanks for your time.\n\nRegards,\n\nDawson\nFounder, DawnriseCamp",
   );
 });
@@ -184,27 +202,55 @@ test("explicit follow-up templates take priority and out-of-template drafts must
   try {
     let state = emptyState();
     const makeTemplate = (name: string, subject: string, body: string) => ({
-      id: crypto.randomUUID(), name, subject, body, enabled: true, updatedAt: new Date().toISOString(),
+      id: crypto.randomUUID(),
+      name,
+      subject,
+      body,
+      enabled: true,
+      updatedAt: new Date().toISOString(),
     });
-    const intro = makeTemplate("Intro", "Introduction", "Introduce the sender in one short paragraph.");
-    const followUp = makeTemplate("第二封跟进开发信", "跟进户外货源信息", [
-      "开头：Hi + 客户名字", "第一段介绍自己并回顾前次联系。", "第二段填入【产品线】。",
-      "第三段介绍服务。", "第四段询问是否需要报价。",
-      "6. 落款：Regards,", "总词数控制在80-200词，分成四段，每段空一行。",
-    ].join("\n"));
+    const intro = makeTemplate(
+      "Intro",
+      "Introduction",
+      "Introduce the sender in one short paragraph.",
+    );
+    const followUp = makeTemplate(
+      "第二封跟进开发信",
+      "跟进户外货源信息",
+      [
+        "开头：Hi + 客户名字",
+        "第一段介绍自己并回顾前次联系。",
+        "第二段填入【产品线】。",
+        "第三段介绍服务。",
+        "第四段询问是否需要报价。",
+        "6. 落款：Regards,",
+        "总词数控制在80-200词，分成四段，每段空一行。",
+      ].join("\n"),
+    );
     state.emailTemplates = [intro, followUp];
     state.customers = [customer({ id: "buyer", email: "buyer@example.com" })];
-    state.sendRecords = [{
-      id: "outbound", customerId: "buyer", version: 1, from: "sales@example.com",
-      to: "buyer@example.com", subject: "Outdoor sourcing", body: "Hello",
-      submittedAt: "2026-01-15T12:00:00Z", status: "sent",
-    }];
+    state.sendRecords = [
+      {
+        id: "outbound",
+        customerId: "buyer",
+        version: 1,
+        from: "sales@example.com",
+        to: "buyer@example.com",
+        subject: "Outdoor sourcing",
+        body: "Hello",
+        submittedAt: "2026-01-15T12:00:00Z",
+        status: "sent",
+      },
+    ];
     const store = {
-      get: () => structuredClone(state), mutate: (fn: (s: typeof state) => void) => fn(state),
+      get: () => structuredClone(state),
+      mutate: (fn: (s: typeof state) => void) => fn(state),
     } as unknown as Store;
     const auth = {
-      withRuntime: async (_: unknown, task: (runtime: unknown) => Promise<unknown>) =>
-        task({ getModel: () => ({}) }),
+      withRuntime: async (
+        _: unknown,
+        task: (runtime: unknown) => Promise<unknown>,
+      ) => task({ getModel: () => ({}) }),
     } as unknown as ModelAuthService;
     const prompts: string[] = [];
     const body = [
@@ -219,13 +265,20 @@ test("explicit follow-up templates take priority and out-of-template drafts must
       "我们可以讨论小批量定制、OEM/ODM、贴牌、包装和出货前二次质检。",
       "您有哪类户外装备希望我们报价吗？",
     ];
-    const sources = [{
-      title: "Product catalog", url: "https://example.com/catalog", excerpt: "Trail accessories",
-      fetchedAt: "2026-01-16T12:00:00Z",
-    }];
+    const sources = [
+      {
+        title: "Product catalog",
+        url: "https://example.com/catalog",
+        excerpt: "Trail accessories",
+        fetchedAt: "2026-01-16T12:00:00Z",
+      },
+    ];
     let researchCalls = 0;
     const feedback = "结尾请直接询问便携座椅的报价需求。";
-    const revisedBody = [...body.slice(0, -1), "Would you like a quote for compact seating?"];
+    const revisedBody = [
+      ...body.slice(0, -1),
+      "Would you like a quote for compact seating?",
+    ];
     const composer = new Composer(store, dir, auth, {
       senderEmail: () => "sales@example.com",
       collectResearch: async () => {
@@ -234,31 +287,55 @@ test("explicit follow-up templates take priority and out-of-template drafts must
       },
       createSession: (async () => ({
         session: {
-          prompt: async (value: string) => { prompts.push(value); },
-          getLastAssistantText: () => JSON.stringify(prompts.length === 3
-            ? {
-                subject: "Following up on outdoor sourcing", greeting: "Hi Jane,", body: revisedBody,
-                zhSubject: "跟进户外货源", zhGreeting: "Jane，您好！",
-                zhBody: [...zhBody.slice(0, -1), "您需要便携座椅的报价吗？"],
-              }
-            : prompts.length !== 2
-            ? {
-                subject: "A new offer", greeting: "Hello Jane,", research: "研究",
-                body: [...body, "Here is an offer for 【产品线】."],
-              }
-            : {
-                subject: "Following up on outdoor sourcing", greeting: "Hi Jane,", body, research: "研究",
-                zhSubject: "跟进户外货源", zhGreeting: "Jane，您好！", zhBody,
-              }),
-          abort: async () => {}, dispose: () => {},
+          prompt: async (value: string) => {
+            prompts.push(value);
+          },
+          getLastAssistantText: () =>
+            JSON.stringify(
+              prompts.length === 3
+                ? {
+                    subject: "Following up on outdoor sourcing",
+                    greeting: "Hi Jane,",
+                    body: revisedBody,
+                    zhSubject: "跟进户外货源",
+                    zhGreeting: "Jane，您好！",
+                    zhBody: [
+                      ...zhBody.slice(0, -1),
+                      "您需要便携座椅的报价吗？",
+                    ],
+                  }
+                : prompts.length !== 2
+                  ? {
+                      subject: "A new offer",
+                      greeting: "Hello Jane,",
+                      research: "研究",
+                      body: [...body, "Here is an offer for 【产品线】."],
+                    }
+                  : {
+                      subject: "Following up on outdoor sourcing",
+                      greeting: "Hi Jane,",
+                      body,
+                      research: "研究",
+                      zhSubject: "跟进户外货源",
+                      zhGreeting: "Jane，您好！",
+                      zhBody,
+                    },
+            ),
+          abort: async () => {},
+          dispose: () => {},
         },
       })) as any,
     });
     await composer.generate(["buyer"], [followUp.id, intro.id]);
     assert.equal(prompts.length, 2);
     const initial = JSON.parse(prompts[0]);
-    assert.deepEqual(initial.referenceTemplates.map(({ name }: { name: string }) => name), [followUp.name, intro.name]);
-    assert.deepEqual(initial.confirmedOutboundHistory, [{ sentAt: "2026-01-15T12:00:00Z", subject: "Outdoor sourcing" }]);
+    assert.deepEqual(
+      initial.referenceTemplates.map(({ name }: { name: string }) => name),
+      [followUp.name, intro.name],
+    );
+    assert.deepEqual(initial.confirmedOutboundHistory, [
+      { sentAt: "2026-01-15T12:00:00Z", subject: "Outdoor sourcing" },
+    ]);
     assert.match(initial.draftOutput, /exactly 4 nonempty paragraph strings/);
     assert.match(prompts[1], /要求 4 段正文，实际 5 段/);
     assert.ok(prompts[1].includes(initial.draftOutput));
@@ -268,9 +345,18 @@ test("explicit follow-up templates take priority and out-of-template drafts must
     assert.equal(state.customers[0].status, "review");
     assert.equal(state.customers[0].drafts.length, 1);
     const saved = state.customers[0].drafts[0];
-    assert.deepEqual(saved.origin?.templates?.map(template => template.name), [followUp.name, intro.name]);
-    assert.ok(saved.body.startsWith(["Hi Jane,", ...body, "Regards,"].join("\n\n")));
-    assert.ok(saved.translation?.body.startsWith(["Jane，您好！", ...zhBody, "Regards,"].join("\n\n")));
+    assert.deepEqual(
+      saved.origin?.templates?.map((template) => template.name),
+      [followUp.name, intro.name],
+    );
+    assert.ok(
+      saved.body.startsWith(["Hi Jane,", ...body, "Regards,"].join("\n\n")),
+    );
+    assert.ok(
+      saved.translation?.body.startsWith(
+        ["Jane，您好！", ...zhBody, "Regards,"].join("\n\n"),
+      ),
+    );
     assert.equal(researchCalls, 1);
     state = applyCommand(state, { type: "reject", ids: ["buyer"], feedback });
     await composer.generate(["buyer"], [followUp.id]);
@@ -284,19 +370,87 @@ test("explicit follow-up templates take priority and out-of-template drafts must
     assert.equal(revision.draftOutput.includes("Include research"), false);
     assert.equal(state.customers[0].status, "review");
     assert.equal(state.customers[0].drafts.at(-1)?.version, 2);
-    assert.equal(state.customers[0].drafts.at(-1)?.origin?.revisionFeedback, feedback);
-    assert.match(state.customers[0].drafts.at(-1)!.body, /quote for compact seating/);
+    assert.equal(
+      state.customers[0].drafts.at(-1)?.origin?.revisionFeedback,
+      feedback,
+    );
+    assert.match(
+      state.customers[0].drafts.at(-1)!.body,
+      /quote for compact seating/,
+    );
     assert.equal(state.customers[0].research, "研究");
     assert.equal(state.customers[0].researchNotes, "部分页面不可访问");
     assert.deepEqual(state.customers[0].sources, sources);
-    await assert.rejects(composer.generate(["buyer"], [followUp.id]), /1 位客户未完成/);
+    await assert.rejects(
+      composer.generate(["buyer"], [followUp.id]),
+      /1 位客户未完成/,
+    );
     assert.equal(researchCalls, 1);
     assert.equal(state.customers[0].drafts.length, 2);
     assert.match(state.customers[0].error ?? "", /要求 4 段/);
-    assert.equal(state.customers[0].generationFailures?.[0].origin?.templates?.[0].name, followUp.name);
+    assert.equal(
+      state.customers[0].generationFailures?.[0].origin?.templates?.[0].name,
+      followUp.name,
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("extra spreadsheet data is per-request opt-in, bounded and cannot survive a recipient change", () => {
+  const evidence = { sources: [], attempts: [], limitations: [] };
+  const target = customer({
+    email: "before@example.com",
+    sourceRows: Array.from({ length: 30 }, () => ({
+      Website: "https://previous.example.com",
+      Notes: "confidential",
+      Role: "R".repeat(2000),
+    })),
+    research: "previous report",
+    drafts: [
+      {
+        subject: "previous subject",
+        body: "previous body",
+        feedback: "previous review",
+        createdAt: new Date().toISOString(),
+        version: 1,
+      },
+    ],
+  });
+  const payload = customerResearchPayload(target, {}, evidence);
+  assert.deepEqual(payload.customer.originalSpreadsheetData, []);
+  assert.equal(JSON.stringify(payload).includes("confidential"), false);
+  const shared = customerResearchPayload(target, {}, evidence, undefined, [
+    "Role",
+  ]);
+  assert.equal(shared.customer.originalSpreadsheetData.length, 5);
+  assert.equal(shared.customer.originalSpreadsheetData[0].Role.length, 500);
+  assert.deepEqual(Object.keys(shared.customer.originalSpreadsheetData[0]), [
+    "Role",
+  ]);
+  assert.equal(target.sourceRows?.[0].Role.length, 2000);
+  const state = emptyState();
+  state.customers = [target];
+  const current = applyCommand(state, {
+    type: "customer-edit",
+    expected: customerRevision(target),
+    id: target.id,
+    customer: { ...target, email: "after@example.org" },
+  }).customers[0];
+  const next = customerResearchPayload(current, {}, evidence, undefined, [
+    "Notes",
+  ]);
+  assert.equal(next.previousDraft, undefined);
+  assert.equal(next.revisionFeedback, undefined);
+  assert.equal(current.research, undefined);
+  assert.equal(current.researchHistory?.[0].research, "previous report");
+  assert.deepEqual(next.customer.originalSpreadsheetData, []);
+  assert.equal(JSON.stringify(next).includes("previous"), false);
+  assert.ok(
+    customerResearchCandidates(current).every(
+      (candidate) => !candidate.url.includes("previous"),
+    ),
+  );
 });
 test("Composer generates review-only drafts for sparse prospects and fetch failures, passing individualized context", async () => {
   const dir = await mkdtemp(join(tmpdir(), "intelmail-sparse-research-"));
@@ -349,7 +503,7 @@ test("Composer generates review-only drafts for sparse prospects and fetch failu
       ) => task({ getModel: () => ({}) }),
     } as unknown as ModelAuthService;
     const payloads: any[] = [];
-    const progress: import("../shared/generation-progress.js").GenerationProgress[] =
+    const progress: import("../shared/composer/generation-progress.js").GenerationProgress[] =
       [];
     const composer = new Composer(store, dir, auth, {
       onProgress: (p) => progress.push(p),
@@ -369,7 +523,7 @@ test("Composer generates review-only drafts for sparse prospects and fetch failu
               JSON.stringify({
                 research: `已有线索：${payload.customer.name}；待核实：采购需求`,
                 subject: `Introduction for ${payload.customer.name}`,
-                body: `Hello, could we discuss ${payload.customer.originalSpreadsheetData[0].Title ?? "camping chairs"}?`,
+                body: `Hello, could we discuss ${payload.customer.originalSpreadsheetData[0]?.Title ?? "camping chairs"}?`,
                 zhSubject: `关于 ${payload.customer.name} 的产品合作`,
                 zhBody: `您好，想了解 ${payload.customer.name} 是否有相关需求。`,
               }),
@@ -379,7 +533,12 @@ test("Composer generates review-only drafts for sparse prospects and fetch failu
         };
       }) as any,
     });
-    await composer.generate(state.customers.map((c) => c.id));
+    await composer.generate(
+      state.customers.map((c) => c.id),
+      undefined,
+      undefined,
+      ["Title"],
+    );
     assert.equal(payloads.length, 3);
     for (const payload of payloads) {
       assert.deepEqual(payload.referenceTemplates, [

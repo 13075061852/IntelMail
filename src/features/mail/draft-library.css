@@ -1,0 +1,23 @@
+.draft-filters,
+.draft-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.draft-filters {
+  flex-wrap: wrap;
+  padding: 10px 18px;
+}
+.draft-filters input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.draft-entry .mail-draft-row {
+  min-width: 0;
+  flex: 1;
+}
+.draft-entry .icon-button {
+  flex-shrink: 0;
+}

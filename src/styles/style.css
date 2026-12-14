@@ -1,0 +1,11 @@
+/* These shared selectors intentionally keep the same cascade across lazy routes. */
+@import "./base.css";
+@import "./shell.css";
+@import "../features/customers/list.css";
+@import "../features/customers/detail.css";
+@import "../features/settings/layout.css";
+@import "../features/customers/lead-discovery.css";
+@import "../features/settings/company-cards.css";
+@import "./forms.css";
+@import "./dialogs.css";
+@import "./responsive.css";

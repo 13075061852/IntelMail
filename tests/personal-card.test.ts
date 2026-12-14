@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { defaultCompany } from "../shared/domain.js";
-import { outreachHtml } from "../shared/outreach-html.js";
+import { outreachHtml } from "../shared/mail/outreach-html.js";
 import {
   personalCardImage,
   PERSONAL_CARD_CID,
-} from "../shared/personal-card.js";
-import { personalCardAttachment } from "../electron/mail-signature.js";
+} from "../shared/mail/personal-card.js";
+import { personalCardAttachment } from "../electron/mail/signature.js";
 import { commandSchema, mailDraftActionSchema } from "../shared/validation.js";
 
 test("personal signature is optional and independent from company artwork", () => {

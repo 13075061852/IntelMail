@@ -1,0 +1,19 @@
+.queue-policy {
+  display: flex;
+  flex-flow: row wrap;
+  gap: 6px 18px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--hair);
+  padding: 0 0 10px;
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.queue-policy strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.queue-next time {
+  color: var(--muted);
+  font-size: 12px;
+}

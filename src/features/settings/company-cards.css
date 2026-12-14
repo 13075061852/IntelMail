@@ -1,0 +1,222 @@
+.card-previews {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--hair);
+}
+.card-preview-panel {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+.card-preview-panel .section-title {
+  margin-bottom: 10px;
+}
+.card-edit-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: #4f6178;
+  font-size: 11px;
+  font-weight: 500;
+}
+.card-edit-button:hover {
+  border-color: #b9cbe0;
+  background: #f4f8fd;
+  color: #2f5c9b;
+}
+.dialog.business-card-dialog {
+  width: 640px;
+  max-width: 100%;
+}
+.dialog.customer-edit-dialog {
+  width: 560px;
+  max-width: 100%;
+}
+.dialog.customer-edit-dialog .dialog-footer {
+  margin-top: 18px;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.card-edit-grid {
+  gap: 14px 16px;
+}
+.card-edit-hint {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.card-image-preview {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #f6f8fc;
+  padding: 10px;
+  display: flex;
+  justify-content: center;
+}
+.card-image-preview img {
+  display: block;
+  width: 100%;
+  max-width: 560px;
+  height: auto;
+  border-radius: 6px;
+  box-shadow: 0 1px 3px rgba(22, 35, 58, 0.12);
+}
+.card-edit-error {
+  margin: 10px 0 0;
+  color: #b9574b;
+  font-size: 11.5px;
+}
+.card-image-pick {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  margin-right: auto;
+}
+.card-image-pick input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.dialog.business-card-dialog .dialog-footer {
+  margin-top: 18px;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.card-attach-toggle {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: #4f6178;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background 0.15s ease;
+}
+.card-attach-toggle:hover {
+  border-color: #c3d6ec;
+}
+.card-attach-toggle:has(input:checked) {
+  border-color: #b7ddca;
+  background: var(--success-soft);
+  color: #1f6d54;
+}
+.card-attach-toggle input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+}
+.card-attach-toggle input[type="checkbox"]:checked:after {
+  left: 3px;
+  top: 0.5px;
+  width: 3.5px;
+  height: 7px;
+}
+.card-preview-canvas {
+  box-sizing: border-box;
+  height: 280px;
+}
+.company-card-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid #d7dfd7;
+  border-radius: 10px;
+  background: #f6f4ea;
+  box-shadow: 0 4px 14px #173b2d12;
+}
+.company-card-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.company-card-frame.disabled img {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+.card-previews .personal-card-preview {
+  display: flex;
+  align-items: center;
+  padding: 16px;
+}
+.card-previews .personal-card-preview table {
+  width: 100%;
+  max-width: 100%;
+  margin-top: 0 !important;
+}
+.personal-card-editor {
+  overflow: auto;
+  border: 1px solid #e3e8ef;
+  border-radius: 10px;
+  background: #fff;
+}
+.personal-card-image-preview {
+  display: flex;
+  align-items: center;
+  height: 96px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--hair);
+  background: #fbfcfe;
+}
+.personal-card-image-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 72px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+.personal-card-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 12px;
+  padding: 12px 14px;
+}
+.personal-card-fields label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: #718197;
+  font-size: 10px;
+  font-weight: 600;
+}
+.personal-card-fields input {
+  width: 100%;
+  height: 28px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid #dfe6ef;
+  border-radius: 6px;
+  color: #2a3d54;
+  font-size: 11px;
+}
+.personal-card-fields input:focus {
+  border-color: #9dc4f8;
+  box-shadow: 0 0 0 2px #1f6feb14;
+}

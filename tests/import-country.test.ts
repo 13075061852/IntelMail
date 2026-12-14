@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countryFromAddress } from "../shared/import-country.js";
-import { importCustomersFromRows } from "../shared/import-analysis.js";
+import { countryFromAddress } from "../shared/customers/import-country.js";
+import { importCustomersFromRows } from "../shared/customers/import-analysis.js";
 import { applyCommand, emptyState } from "../shared/domain.js";
 
 const emptyMapping = {

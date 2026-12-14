@@ -1,12 +1,21 @@
 import { DatabaseSync } from "node:sqlite";
-import { generationConcurrency } from "../shared/generation-progress.js";
+import { generationConcurrency } from "../shared/composer/generation-progress.js";
 import electron from "electron";
 const safeStorage = electron.safeStorage;
 import { mkdirSync, writeFileSync } from "node:fs";
+import {
+  recoverInterruptedMail,
+  reviewUnboundApprovals,
+} from "../shared/mail/interruptions.js";
+import { saveRecoveryCopy } from "./workspace/backup-files.js";
 import { exportBusiness } from "../shared/backup.js";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
-import { entityKeys } from "../shared/state-delta.js";
+import {
+  readEntities,
+  WorkspaceDataError,
+  writeEntities,
+} from "./workspace/entities.js";
+import { editWorkspace } from "../shared/state-edit.js";
 import {
   defaultCompany,
   emptyState,
@@ -14,50 +23,40 @@ import {
   type AppState,
   type Settings,
 } from "../shared/domain.js";
-import { retireGoogleApi, retiredGoogleSecrets } from "./mail-migration.js";
-import { isMailQueuePaused } from "../shared/mail-queue.js";
+import { retireGoogleApi, retiredGoogleSecrets } from "./mail/migration.js";
+import { isMailQueuePaused } from "../shared/mail/queue.js";
 export class Store {
   private db: DatabaseSync;
   private cached?: AppState;
-  private serialized = new Map<string, string>();
+  // Sample edits have no SQLite representation. Import/exit always reads the durable snapshot.
+  private preview?: AppState;
   private entitiesReady = false;
   constructor(
     private directory: string,
     private changed: () => void,
   ) {
     this.db = new DatabaseSync(join(directory, "intelmail.sqlite"));
-    if (
-      Number(
-        (
-          this.db.prepare("PRAGMA user_version").get() as {
-            user_version: number;
-          }
-        ).user_version,
-      ) > 1
-    ) {
+    try {
+      this.initialize(directory);
+    } catch (error) {
       this.db.close();
-      throw new Error("数据库版本高于当前程序，请使用更新版本打开");
+      throw error;
     }
+  }
+  private initialize(directory: string) {
+    const version = Number(
+      this.db.prepare("PRAGMA user_version").get()?.user_version,
+    );
+    if (!Number.isInteger(version) || version < 0 || version > 1)
+      throw new WorkspaceDataError("无法识别数据库版本，请使用更新版本打开");
     this.db.exec(
       "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS secrets (id TEXT PRIMARY KEY, value BLOB NOT NULL); CREATE TABLE IF NOT EXISTS mail_bodies (account TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY(account,id)); CREATE TABLE IF NOT EXISTS mailbox_snapshots (account TEXT PRIMARY KEY, messages TEXT NOT NULL, saved_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS runtime_cache (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     );
     if (
-      !this.db.prepare("SELECT id FROM state WHERE id=1").get() &&
-      Number(
-        (
-          this.db.prepare("PRAGMA user_version").get() as {
-            user_version: number;
-          }
-        ).user_version,
-      ) === 0
+      version === 0 &&
+      !this.db.prepare("SELECT id FROM state WHERE id=1").get()
     )
       this.save(emptyState());
-    const version = Number(
-      (this.db.prepare("PRAGMA user_version").get() as { user_version: number })
-        .user_version,
-    );
-    if (version > 1)
-      throw new Error("数据库版本高于当前程序，请使用更新版本打开");
     if (version === 0) {
       const previous = this.get();
       const folder = join(directory, "backups");
@@ -73,10 +72,9 @@ export class Store {
           "CREATE TABLE IF NOT EXISTS entities (kind TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS workspace_meta (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
         );
         this.entitiesReady = true;
-        const written = this.writeEntities(previous);
+        const written = writeEntities(this.db, previous);
         this.db.exec("PRAGMA user_version=1; DELETE FROM state; COMMIT");
-        this.serialized = written.serialized;
-        this.cached = written.snapshot;
+        this.cached = written;
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw error;
@@ -84,10 +82,6 @@ export class Store {
     } else {
       this.entitiesReady = true;
       this.cached = undefined;
-      for (const row of this.db
-        .prepare("SELECT kind,id,value FROM entities")
-        .all() as { kind: string; id: string; value: string }[])
-        this.serialized.set(`${row.kind}:${row.id}`, row.value);
     }
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -113,34 +107,15 @@ export class Store {
             s.company.address = defaultCompany.address;
         }
         s.queuePaused = true;
-        for (const draft of s.mailDrafts || []) {
-          if (draft.status === "sending") {
-            draft.status = "uncertain";
-            draft.approvedVersion = undefined;
-            draft.error =
-              "上次退出时正在提交，请核查 Gmail 已发送记录，勿直接重发。";
-            log(s, "手动邮件待核查", draft.id);
-          }
-        }
-        for (const record of s.sendRecords ?? [])
-          if (record.status === "sending") record.status = "uncertain";
-        for (const c of s.customers) {
-          // Older workspaces used a manual "待重写" state. Rewrites now start
-          // immediately, so surface them in the research queue on upgrade.
+        recoverInterruptedMail(s);
+        reviewUnboundApprovals(s);
+        for (const c of s.customers)
           if (c.status === "rejected") c.status = "new";
-          if (c.status === "sending") {
-            c.status = "uncertain";
-            delete c.sendRetry;
-            c.error =
-              "上次退出时正在提交邮件，请核查已发送文件夹，勿直接重试。";
-            log(s, "待核查", c.error, c.id);
-          }
-        }
-        // Importing real customers used to leave the demo flag on, which silently
-        // blocked model calls and sending. Such a workspace is no longer a demo.
-        if (s.demo && !s.customers.some((c) => c.id.startsWith("demo-"))) {
+        // Older builds persisted sample rows. Never promote them to real customers.
+        if (s.demo || s.customers.some((c) => c.id.startsWith("demo-"))) {
+          s.customers = s.customers.filter((c) => !c.id.startsWith("demo-"));
           s.demo = false;
-          log(s, "退出示例工作区", "工作区已保存真实客户，自动退出示例空间");
+          log(s, "退出示例工作区", "已移除旧版本保存的示例客户");
         }
       });
       const remove = this.db.prepare("DELETE FROM secrets WHERE id=?");
@@ -156,6 +131,9 @@ export class Store {
   }
   /** Published snapshots are immutable. Call get() before changing workspace data. */
   snapshot(): AppState {
+    return this.preview ?? this.businessSnapshot();
+  }
+  businessSnapshot(): AppState {
     if (!this.cached) {
       if (!this.entitiesReady)
         this.cached = JSON.parse(
@@ -165,31 +143,7 @@ export class Store {
             }
           ).value,
         );
-      else {
-        const meta = JSON.parse(
-          (
-            this.db
-              .prepare("SELECT value FROM workspace_meta WHERE id=1")
-              .get() as { value: string }
-          ).value,
-        );
-        for (const kind of entityKeys) {
-          const rows = this.db
-            .prepare("SELECT value FROM entities WHERE kind=? ORDER BY rowid")
-            .all(kind) as { value: string }[];
-          const values = new Map(
-            rows.map((r) => {
-              const item = JSON.parse(r.value);
-              return [item.key, item.value];
-            }),
-          );
-          meta[kind] = (meta.entityOrder?.[kind] ?? [])
-            .map((id: string) => values.get(id))
-            .filter(Boolean);
-        }
-        delete meta.entityOrder;
-        this.cached = meta;
-      }
+      else this.cached = readEntities(this.db);
     }
     return this.cached!;
   }
@@ -201,93 +155,44 @@ export class Store {
     return isMailQueuePaused(state) || state.demo;
   }
   saveSettings(settings: Settings, queuePaused: boolean) {
+    if (this.preview) throw new Error("请先退出示例空间再修改真实设置");
     const next = structuredClone(settings);
-    this.db.prepare(
-      "UPDATE workspace_meta SET value=json_set(value,'$.settings',json(?),'$.queuePaused',json(?)) WHERE id=1",
-    ).run(JSON.stringify(next), JSON.stringify(queuePaused));
+    this.db
+      .prepare(
+        "UPDATE workspace_meta SET value=json_set(value,'$.settings',json(?),'$.queuePaused',json(?)) WHERE id=1",
+      )
+      .run(JSON.stringify(next), JSON.stringify(queuePaused));
     this.cached = { ...this.snapshot(), settings: next, queuePaused };
     this.changed();
   }
   runtimeCache(key: string): string | undefined {
-    return (this.db.prepare("SELECT value FROM runtime_cache WHERE key=?").get(key) as
-      | { value: string }
-      | undefined)?.value;
+    return (
+      this.db
+        .prepare("SELECT value FROM runtime_cache WHERE key=?")
+        .get(key) as { value: string } | undefined
+    )?.value;
   }
   saveRuntimeCache(key: string, value: string) {
-    this.db.prepare(
-      "INSERT INTO runtime_cache(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-    ).run(key, value);
+    this.db
+      .prepare(
+        "INSERT INTO runtime_cache(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(key, value);
   }
   clearRuntimeCache(key: string) {
     this.db.prepare("DELETE FROM runtime_cache WHERE key=?").run(key);
   }
-  private writeEntities(state: AppState) {
-    const meta = { ...state } as Record<string, unknown>;
-    const previous = this.cached;
-    const nextLists: Partial<Record<(typeof entityKeys)[number], unknown[]>> = {};
-    const order: Record<string, string[]> = {};
-    const keep = new Set<string>();
-    const nextSerialized = new Map<string, string>();
-    const upsert = this.db.prepare(
-      "INSERT INTO entities(kind,id,value) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET value=excluded.value",
-    );
-    for (const kind of entityKeys) {
-      order[kind] = [];
-      const list = state[kind] ?? [];
-      const previousList = previous?.[kind] ?? [];
-      const rowId = (item: unknown, index: number) => {
-        const row = item as unknown as Record<string, unknown>;
-        return String(
-          row.id ??
-            (kind === "contactRules"
-              ? row.email
-              : kind === "customerReplies"
-                ? `${row.account}:${(row.message as { id: string }).id}`
-                : index),
-        );
-      };
-      const byId = new Map(previousList.map((item, index) => [rowId(item, index), item]));
-      let sameOrder = list.length === previousList.length;
-      const retained = list.map((item, index) => {
-        const id = rowId(item, index);
-        order[kind].push(id);
-        const key = `${kind}:${id}`;
-        const existing = this.serialized.get(key);
-        const oldItem = byId.get(id);
-        const unchanged = existing !== undefined && oldItem !== undefined &&
-          (item === oldItem || isDeepStrictEqual(item, oldItem));
-        const value = unchanged ? existing : JSON.stringify({ key: id, value: item });
-        const published = unchanged ? oldItem : structuredClone(item);
-        keep.add(key);
-        nextSerialized.set(key, value);
-        if (existing !== value) upsert.run(kind, id, value);
-        sameOrder &&= published === previousList[index];
-        return published;
-      });
-      if (state[kind] !== undefined)
-        nextLists[kind] = sameOrder && previous?.[kind] !== undefined ? previousList : retained;
-      delete meta[kind];
-    }
-    let removeEntity: ReturnType<DatabaseSync["prepare"]> | undefined;
-    for (const key of this.serialized.keys())
-      if (!keep.has(key)) {
-        const colon = key.indexOf(":");
-        removeEntity ??= this.db.prepare(
-          "DELETE FROM entities WHERE kind=? AND id=?",
-        );
-        removeEntity.run(key.slice(0, colon), key.slice(colon + 1));
-      }
-    this.db
-      .prepare(
-        "INSERT INTO workspace_meta(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
-      )
-      .run(JSON.stringify({ ...meta, entityOrder: order }));
-    return {
-      serialized: nextSerialized,
-      snapshot: { ...structuredClone(meta), ...nextLists } as AppState,
-    };
-  }
   save(state: AppState) {
+    if (state.demo && this.entitiesReady && this.cached && !this.cached.demo) {
+      if (
+        this.cached.customers.length ||
+        state.customers.some((c) => !c.id.startsWith("demo-"))
+      )
+        throw new Error("示例只能在没有真实客户的工作区中打开");
+      this.preview = structuredClone(state);
+      this.changed();
+      return;
+    }
     if (!this.entitiesReady) {
       this.db
         .prepare(
@@ -298,17 +203,17 @@ export class Store {
     } else {
       const ownTransaction = !this.db.isTransaction;
       if (ownTransaction) this.db.exec("BEGIN IMMEDIATE");
-      let written: ReturnType<Store["writeEntities"]>;
+      let written: AppState;
       try {
-        written = this.writeEntities(state);
+        written = writeEntities(this.db, state, this.businessSnapshot());
         if (ownTransaction) this.db.exec("COMMIT");
       } catch (error) {
         if (ownTransaction) this.db.exec("ROLLBACK");
         throw error;
       }
-      this.serialized = written.serialized;
-      this.cached = written.snapshot;
+      this.cached = written;
     }
+    this.preview = undefined;
     this.changed();
   }
   backup() {
@@ -318,13 +223,13 @@ export class Store {
       `workspace-${Date.now()}.json`,
     );
     mkdirSync(join(this.directory, "backups"), { recursive: true });
-    writeFileSync(path, JSON.stringify(exportBusiness(this.get())), "utf8");
+    saveRecoveryCopy(path, this.businessSnapshot());
     return path;
   }
   mutate(fn: (state: AppState) => void) {
-    const s = this.get();
-    fn(s);
-    this.save(s);
+    const original = this.snapshot();
+    const next = editWorkspace(original, fn);
+    if (next !== original) this.save(next);
   }
   secret(id: string): string | undefined {
     const row = this.db
@@ -375,6 +280,12 @@ export class Store {
       )
       .run(account, account);
   }
+  removeMailBodies(account: string, ids: readonly string[]) {
+    const statement = this.db.prepare(
+      "DELETE FROM mail_bodies WHERE account=? AND id=?",
+    );
+    for (const id of ids) statement.run(account, id);
+  }
   clearMailBodies() {
     // Disconnect and workspace restore must not leave either content or inbox
     // metadata from a previous account on disk.
@@ -394,7 +305,9 @@ export class Store {
     }
   }
   removeMailboxSnapshot(account: string) {
-    this.db.prepare("DELETE FROM mailbox_snapshots WHERE account=?").run(account);
+    this.db
+      .prepare("DELETE FROM mailbox_snapshots WHERE account=?")
+      .run(account);
   }
   saveMailboxSnapshot(account: string, messages: unknown[]) {
     this.db

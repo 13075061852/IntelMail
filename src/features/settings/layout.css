@@ -1,0 +1,136 @@
+/* ---------- Forms ---------- */
+.form-page {
+  overflow: auto;
+  padding: 0 28px 40px;
+  flex: 1;
+}
+.form-page > .page-heading {
+  padding: 24px 0 18px;
+  max-width: 760px;
+  margin: 0 auto;
+}
+.form-page > form,
+.form-page > .settings-section,
+.form-page > .demo-settings {
+  max-width: 760px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.settings-section {
+  margin-bottom: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: #fff;
+  box-shadow: 0 1px 2px #16233a06;
+}
+.settings-page > form {
+  max-width: 1000px;
+}
+.settings-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 250px;
+  align-items: start;
+  gap: 14px;
+}
+.settings-main,
+.settings-side {
+  min-width: 0;
+}
+.settings-main > .settings-section,
+.settings-side > .settings-section {
+  margin-bottom: 14px;
+}
+.settings-side .settings-section {
+  padding: 16px;
+}
+.settings-page .settings-main .form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 14px;
+}
+.settings-page .settings-main .form-grid > label {
+  display: flex;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+}
+.settings-page .settings-main .form-grid > .checkbox-label {
+  display: flex;
+  grid-column: 1 / -1;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+}
+.settings-main .section-title {
+  margin-bottom: 12px;
+}
+.settings-main .gmail-connect .section-title {
+  margin-bottom: 8px;
+}
+.settings-main .gmail-actions {
+  margin-top: 10px;
+}
+.settings-card-description {
+  margin: -3px 0 14px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.settings-policy-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.settings-policy-grid label {
+  gap: 5px;
+  font-size: 11px;
+}
+.settings-page .form-grid {
+  display: block;
+}
+.settings-page .form-grid > label {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(190px, 54%);
+  align-items: center;
+  gap: 16px;
+  min-height: 52px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--hair);
+  color: #4b5d74;
+  font-size: 12px;
+}
+.settings-page .form-grid > label:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.settings-page .form-grid > .checkbox-label {
+  display: flex;
+  margin-top: 0;
+  border-top: 0;
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.settings-page .section-title {
+  margin-bottom: 4px;
+}
+.settings-section > form + .settings-section,
+.settings-page .settings-section {
+  padding-top: 16px;
+  padding-bottom: 16px;
+}
+.section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #6b7f96;
+  margin-bottom: 14px;
+}
+.section-title h2 {
+  font-size: 13px;
+  color: #22344a;
+  font-weight: 600;
+  margin: 0;
+}
+.section-title svg {
+  color: #7a8ca2;
+}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseGenerationReply } from "../shared/generation-output.js";
+import { parseGenerationReply } from "../shared/composer/generation-output.js";
 
 test("a plain JSON answer is read as-is", () => {
   const parsed = parseGenerationReply(

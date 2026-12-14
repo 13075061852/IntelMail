@@ -1,8 +1,9 @@
 node_modules/
 dist/
 dist-electron/
-release/
-release-*/
+.intelmail-build-*/
+/release/
+/release-*/
 .env*
 *.log
 logs/
@@ -14,7 +15,6 @@ output/
 tmp/
 coverage/
 *.tsbuildinfo
-
 
 # Local business backups, credentials and signing keys
 backups/

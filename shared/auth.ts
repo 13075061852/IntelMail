@@ -1,7 +1,11 @@
 import { z } from "zod";
 
 export const modelSelectionSchema = z.object({
-  provider: z.string().min(1).max(100).regex(/^[a-z0-9-]+$/),
+  provider: z
+    .string()
+    .min(1)
+    .max(100)
+    .regex(/^[a-z0-9-]+$/),
   model: z.string().trim().min(1).max(200),
 });
 export type ModelSelection = z.infer<typeof modelSelectionSchema>;

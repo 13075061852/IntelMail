@@ -4,7 +4,7 @@ import { emptyState, type Customer } from "../shared/domain.js";
 import {
   learningExample,
   relevantLessons,
-} from "../shared/approval-learning.js";
+} from "../shared/composer/approval-learning.js";
 const customer = (): Customer => ({
   id: "c",
   name: "Customer",

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MailboxSync, mailTimestamp } from "../electron/mailbox-sync";
+import { MailboxSync, mailTimestamp } from "../electron/mailbox/mailbox-sync";
 import {
   gmailDeleteBatchSchema,
   gmailReadStateSchema,
@@ -9,7 +9,7 @@ import type {
   GmailStatus,
   InboxMessage,
   MailboxSnapshot,
-} from "../shared/gmail";
+} from "../shared/mail/gmail";
 const row = (
   id: string,
   date = "2026-11-12T10:00:00Z",
@@ -413,9 +413,10 @@ test("a cached mailbox is restored before its new connection completes", async (
   });
   f.sync.connectionChanged();
   assert.equal(f.sync.snapshot().account, "other@example.com");
-  assert.deepEqual(f.sync.snapshot().messages.map((message) => message.id), [
-    "remembered",
-  ]);
+  assert.deepEqual(
+    f.sync.snapshot().messages.map((message) => message.id),
+    ["remembered"],
+  );
   assert.equal(f.calls, calls);
   assert.equal(f.timers.size, 0);
   f.setStatus({ connected: true });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { QQMailService } from "../electron/qq-mail.js";
+import { QQMailService } from "../electron/mailbox/qq-mail.js";
 import { emptyState } from "../shared/domain.js";
 
 for (const [responseText, expected] of [

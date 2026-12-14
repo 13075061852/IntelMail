@@ -4,7 +4,7 @@ import {
   inferImportMapping,
   parseImportAnalysis,
   importCustomersFromRows,
-} from "../shared/import-analysis.js";
+} from "../shared/customers/import-analysis.js";
 const rows = [
   {
     公司名称: "Example Ltd",

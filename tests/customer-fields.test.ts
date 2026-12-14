@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickCustomerListColumns } from "../shared/customer-fields.js";
+import { pickCustomerListColumns } from "../shared/customers/fields.js";
 import type { Customer } from "../shared/domain.js";
 
 const customer = (

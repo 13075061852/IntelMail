@@ -1,0 +1,56 @@
+.dialog.approval-dialog {
+  width: min(680px, calc(100vw - 48px));
+  overflow-y: auto;
+}
+.approval-content,
+.approval-preview {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.approval-top,
+.approval-content .approval-confirm {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.approval-content .approval-confirm {
+  flex-flow: row nowrap;
+  justify-content: flex-start;
+  line-height: 1.6;
+  font-size: 13px;
+  cursor: pointer;
+}
+.approval-confirm input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.approval-preview {
+  padding: 14px;
+  border: 1px solid var(--border, #d9e0e8);
+  border-radius: 10px;
+}
+.approval-body {
+  min-width: 0;
+  max-height: clamp(115px, 30vh, 360px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.approval-body iframe {
+  display: block;
+  width: 100%;
+  border: none;
+}
+@media (max-height: 700px) {
+  .approval-content,
+  .approval-preview {
+    gap: 8px;
+  }
+  .approval-preview {
+    padding: 10px;
+  }
+}

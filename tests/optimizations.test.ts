@@ -1,3 +1,4 @@
+import { deletionRequest } from "../shared/customers/review.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -9,18 +10,18 @@ import {
   prepareHtmlTranslation,
   splitHtmlTranslationChunks,
   splitPlainTextChunks,
-} from "../electron/mail-html.js";
-import { QQMailService } from "../electron/qq-mail.js";
+} from "../electron/mail/html.js";
+import { QQMailService } from "../electron/mailbox/qq-mail.js";
 import { Store } from "../electron/store.js";
 import { applyCommand, emptyState, type Customer } from "../shared/domain.js";
-import { leadRequestSchema } from "../shared/lead-jobs.js";
-import { DEFAULT_PERSONAL_CARD_IMAGE } from "../shared/personal-card-default.js";
+import { leadRequestSchema } from "../shared/customers/lead-jobs.js";
+import { DEFAULT_PERSONAL_CARD_IMAGE } from "../shared/mail/personal-card-default.js";
 import {
   commandSchema,
   generateRequestSchema,
   importRowsSchema,
 } from "../shared/validation.js";
-import type { ModelAuthService } from "../electron/model-auth.js";
+import type { ModelAuthService } from "../electron/auth/model-auth.js";
 
 test("AppLogger writes redacted JSONL logs and prunes files older than 14 days", async () => {
   const dir = await mkdtemp(join(tmpdir(), "intelmail-logger-"));
@@ -64,9 +65,7 @@ test("leadRequestSchema validates bounds and rejects unknown fields", () => {
   );
   assert.throws(() => leadRequestSchema.parse({ need: "   " }));
   assert.throws(() => leadRequestSchema.parse({ need: "tents", limit: 100 }));
-  assert.throws(() =>
-    leadRequestSchema.parse({ need: "tents", extra: "bad" }),
-  );
+  assert.throws(() => leadRequestSchema.parse({ need: "tents", extra: "bad" }));
 });
 
 test("foreground AI translation runs concurrently while batch generation is active", async () => {
@@ -105,8 +104,9 @@ test("foreground AI translation runs concurrently while batch generation is acti
       });
       (globalThis as Record<string, unknown>).__testGate = { resolve, gate };
     });
-    const { resolve: markStarted, gate } = (globalThis as Record<string, unknown>)
-      .__testGate as { resolve: () => void; gate: Promise<void> };
+    const { resolve: markStarted, gate } = (
+      globalThis as Record<string, unknown>
+    ).__testGate as { resolve: () => void; gate: Promise<void> };
     delete (globalThis as Record<string, unknown>).__testGate;
 
     const composer = new Composer(store, dir, auth, {
@@ -148,7 +148,7 @@ test("foreground AI translation runs concurrently while batch generation is acti
     await generationStarted;
     assert.equal(composer.isRunning(), true);
 
-    const translated = await composer.translateReply(
+    const translated = await composer.translations.translateReply(
       "Hello",
       "Thanks for reaching out.",
       "zh",
@@ -197,7 +197,7 @@ test("QQMailService activateSaved switches immediately and reuses a warm command
       usable: true,
       connect: async () => {},
       getMailboxLock: async () => ({ release() {} }),
-      mailbox: { path: "INBOX" },
+      mailbox: { path: "INBOX", uidValidity: 1n },
       mailboxOpen: async () => {},
       search: async () => {
         searchCalls++;
@@ -206,7 +206,11 @@ test("QQMailService activateSaved switches immediately and reuses a warm command
       fetchAll: async () => [
         {
           uid: 101,
-          envelope: { subject: "Warm switch", from: [{ address: "a@b.com" }], date: new Date() },
+          envelope: {
+            subject: "Warm switch",
+            from: [{ address: "a@b.com" }],
+            date: new Date(),
+          },
           flags: new Set<string>(),
           internalDate: new Date(),
         },
@@ -218,7 +222,12 @@ test("QQMailService activateSaved switches immediately and reuses a warm command
     } as any;
   };
 
-  const background = new QQMailService(store as any, () => {}, undefined, makeClient);
+  const background = new QQMailService(
+    store as any,
+    () => {},
+    undefined,
+    makeClient,
+  );
   await background.checkSavedInbox(false);
   const warm = background.takeCommandClient();
   assert.ok(warm, "idle background monitor should hand off its warm socket");
@@ -243,7 +252,10 @@ test("QQMailService activateSaved switches immediately and reuses a warm command
   assert.equal(messages[0].subject, "Warm switch");
   assert.equal(searchCalls, 2);
   // Only the background IDLE client (at most +1) should be created; inbox() reused the warm socket.
-  assert.ok(created <= createdBeforeSwitch + 1, `expected warm socket reuse, created ${created - createdBeforeSwitch} clients`);
+  assert.ok(
+    created <= createdBeforeSwitch + 1,
+    `expected warm socket reuse, created ${created - createdBeforeSwitch} clients`,
+  );
 
   active.close();
   background.close();
@@ -251,7 +263,7 @@ test("QQMailService activateSaved switches immediately and reuses a warm command
 
 test("prepareHtmlTranslation preserves HTML layout, skips hidden preheaders, deduplicates, and escapes unsafe output", () => {
   const html = [
-    '<style>.hero { color: #d63384; }</style>',
+    "<style>.hero { color: #d63384; }</style>",
     '<div style="display:none;max-height:0;overflow:hidden">Hidden preheader text</div>',
     '<div style="font-size:0">Invisible filler</div>',
     '<div class="card"><img src="https://example.com/logo.png" alt="Logo">',
@@ -259,9 +271,9 @@ test("prepareHtmlTranslation preserves HTML layout, skips hidden preheaders, ded
     '<p class="hero">Thank you for always using Fantia!</p>',
     '<a href="https://example.com/pay" style="color:#fff">Learn more</a>',
     '<a href="https://example.com/more">Learn more</a>',
-    '<p>https://example.com/raw-link</p>',
-    '<p>2026-12-05</p>',
-    '</div>',
+    "<p>https://example.com/raw-link</p>",
+    "<p>2026-12-05</p>",
+    "</div>",
   ].join("");
 
   const plan = prepareHtmlTranslation(html);
@@ -276,16 +288,24 @@ test("prepareHtmlTranslation preserves HTML layout, skips hidden preheaders, ded
 
   const translated: Record<string, string> = {};
   for (const seg of plan.segments) {
-    if (seg.text === "Learn more") translated[seg.id] = "了解更多 <script>alert(1)</script>";
-    else if (seg.text === '"Global Payment Methods"') translated[seg.id] = "“全球支付方式”";
+    if (seg.text === "Learn more")
+      translated[seg.id] = "了解更多 <script>alert(1)</script>";
+    else if (seg.text === '"Global Payment Methods"')
+      translated[seg.id] = "“全球支付方式”";
     else if (seg.text === "New Feature:") translated[seg.id] = "新功能：";
     else translated[seg.id] = `译:${seg.text}`;
   }
   const output = plan.apply(translated);
   assert.match(output, /<style>\.hero \{ color: #d63384; \}<\/style>/);
-  assert.match(output, /<img src="https:\/\/example\.com\/logo\.png" alt="Logo">/);
+  assert.match(
+    output,
+    /<img src="https:\/\/example\.com\/logo\.png" alt="Logo">/,
+  );
   assert.match(output, /<b>“全球支付方式”<\/b>/);
-  assert.match(output, /<p class="hero">译:Thank you for always using Fantia!<\/p>/);
+  assert.match(
+    output,
+    /<p class="hero">译:Thank you for always using Fantia!<\/p>/,
+  );
   assert.match(output, /href="https:\/\/example\.com\/pay" style="color:#fff"/);
   assert.match(output, /了解更多 &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.doesNotMatch(output, /<script>alert/);
@@ -305,7 +325,8 @@ test("Composer.translateReply disables reasoning and translates long HTML emails
 
   const paragraphs = Array.from(
     { length: 40 },
-    (_, i) => `<p class="p-${i}">Paragraph number ${i + 1} with enough descriptive English copy to trigger chunking cleanly.</p>`,
+    (_, i) =>
+      `<p class="p-${i}">Paragraph number ${i + 1} with enough descriptive English copy to trigger chunking cleanly.</p>`,
   ).join("");
   const htmlBody = `<section style="padding:16px">${paragraphs}</section>`;
   const plan = prepareHtmlTranslation(htmlBody);
@@ -316,11 +337,22 @@ test("Composer.translateReply disables reasoning and translates long HTML emails
   let peak = 0;
   let calls = 0;
   const auth = {
-    withRuntime: async (_settings: unknown, work: (runtime: unknown) => Promise<unknown>) =>
+    withRuntime: async (
+      _settings: unknown,
+      work: (runtime: unknown) => Promise<unknown>,
+    ) =>
       work({
         getModel: () => ({ id: "gpt-5.6-sol", api: "openai-codex-responses" }),
-        completeSimple: async (_model: unknown, context: { messages: { content: string }[] }, options: Record<string, unknown>) => {
-          assert.equal(options.reasoning, undefined, "translation should disable reasoning for speed");
+        completeSimple: async (
+          _model: unknown,
+          context: { messages: { content: string }[] },
+          options: Record<string, unknown>,
+        ) => {
+          assert.equal(
+            options.reasoning,
+            undefined,
+            "translation should disable reasoning for speed",
+          );
           calls++;
           active++;
           peak = Math.max(peak, active);
@@ -328,7 +360,9 @@ test("Composer.translateReply disables reasoning and translates long HTML emails
           active--;
           const payload = JSON.parse(context.messages[0].content);
           const segments: Record<string, string> = {};
-          for (const [k, v] of Object.entries(payload.segments as Record<string, string>)) {
+          for (const [k, v] of Object.entries(
+            payload.segments as Record<string, string>,
+          )) {
             segments[k] = `中文:${v}`;
           }
           return {
@@ -349,20 +383,33 @@ test("Composer.translateReply disables reasoning and translates long HTML emails
   } as unknown as ModelAuthService;
 
   const composer = new Composer(store, "", auth);
-  const result = await composer.translateReply("Global Payment Methods", "plain fallback", "zh", htmlBody);
+  const result = await composer.translations.translateReply(
+    "Global Payment Methods",
+    "plain fallback",
+    "zh",
+    htmlBody,
+  );
   assert.equal(calls, expectedChunks.length);
-  assert.ok(peak >= 2, `expected parallel chunk execution, peak concurrency was ${peak}`);
+  assert.ok(
+    peak >= 2,
+    `expected parallel chunk execution, peak concurrency was ${peak}`,
+  );
   assert.equal(result.subject, "中文主题:Global Payment Methods");
   assert.ok(result.htmlBody?.includes('<section style="padding:16px">'));
-  assert.ok(result.htmlBody?.includes('<p class="p-0">中文:Paragraph number 1'));
-  assert.ok(result.htmlBody?.includes('<p class="p-39">中文:Paragraph number 40'));
+  assert.ok(
+    result.htmlBody?.includes('<p class="p-0">中文:Paragraph number 1'),
+  );
+  assert.ok(
+    result.htmlBody?.includes('<p class="p-39">中文:Paragraph number 40'),
+  );
   assert.ok(result.body.includes("中文:Paragraph number 1"));
 });
 
 test("splitPlainTextChunks splits long plain-text emails on paragraph boundaries and translates in parallel", async () => {
   const longBody = Array.from(
     { length: 20 },
-    (_, i) => `Paragraph ${i + 1}: ${"Outdoor camping equipment inquiry details. ".repeat(6)}`,
+    (_, i) =>
+      `Paragraph ${i + 1}: ${"Outdoor camping equipment inquiry details. ".repeat(6)}`,
   ).join("\n\n");
   const chunks = splitPlainTextChunks(longBody);
   assert.ok(chunks.length >= 2);
@@ -372,11 +419,19 @@ test("splitPlainTextChunks splits long plain-text emails on paragraph boundaries
 test("batch schemas and Store deletion handle >1000 customers without upper limit errors", async () => {
   const manyIds = Array.from({ length: 2500 }, (_, i) => `cust-${i}`);
   assert.equal(
-    commandSchema.safeParse({ type: "customer-delete", ids: manyIds }).success,
+    commandSchema.safeParse({
+      type: "customer-delete",
+      ids: manyIds,
+      expected: manyIds,
+    }).success,
     true,
   );
   assert.equal(
-    commandSchema.safeParse({ type: "draft-delete", ids: manyIds }).success,
+    commandSchema.safeParse({
+      type: "draft-delete",
+      ids: manyIds,
+      expected: manyIds,
+    }).success,
     true,
   );
   assert.equal(
@@ -400,10 +455,13 @@ test("batch schemas and Store deletion handle >1000 customers without upper limi
     industry: "",
   }));
   assert.equal(
-    commandSchema.safeParse({ type: "import", customers: importInputs }).success,
+    commandSchema.safeParse({ type: "import", customers: importInputs })
+      .success,
     true,
   );
-  const rawRows = Array.from({ length: 12000 }, (_, i) => ({ name: `Row ${i}` }));
+  const rawRows = Array.from({ length: 12000 }, (_, i) => ({
+    name: `Row ${i}`,
+  }));
   assert.equal(importRowsSchema.safeParse(rawRows).success, true);
 
   const dir = await mkdtemp(join(tmpdir(), "intelmail-batch-delete-"));
@@ -429,10 +487,10 @@ test("batch schemas and Store deletion handle >1000 customers without upper limi
     });
     assert.equal(store.get().customers.length, total);
 
-    const deleteIds = store
-      .get()
-      .customers.slice(0, 2500)
-      .map((c) => c.id);
+    const deletion = deletionRequest(
+      "customer-delete",
+      store.get().customers.slice(0, 2500),
+    );
     const keepIds = new Set(
       store
         .get()
@@ -440,7 +498,7 @@ test("batch schemas and Store deletion handle >1000 customers without upper limi
         .map((c) => c.id),
     );
     store.mutate((s) => {
-      Object.assign(s, applyCommand(s, { type: "customer-delete", ids: deleteIds }));
+      Object.assign(s, applyCommand(s, deletion));
     });
     assert.equal(store.get().customers.length, 50);
 

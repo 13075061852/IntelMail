@@ -1,16 +1,17 @@
+import type { Bridge } from "../shared/bridge";
 import { mergeState } from "../shared/state-delta";
 import {
   applyCommand,
   demoState,
+  emptyState,
   seedCompanyProfiles,
-  type Bridge,
   type AppState,
 } from "../shared/domain";
-import { emptyMailbox } from "../shared/gmail";
-import { submittedToday } from "../shared/mail-queue";
-import { savedMailAccounts } from "../shared/mail-accounts";
+import { emptyMailbox } from "../shared/mail/gmail";
+import { submittedToday, isMailQueuePaused } from "../shared/mail/queue";
+import { savedMailAccounts } from "../shared/mail/accounts";
 import type { AuthSnapshot } from "../shared/auth";
-import { defaultSubscriptionThanks } from "../shared/subscription-thanks";
+import { defaultSubscriptionThanks } from "../shared/website/subscription-thanks";
 declare global {
   interface Window {
     intelmail?: Bridge;
@@ -18,13 +19,36 @@ declare global {
 }
 const key = "intelmail-preview-v1";
 const listeners = new Set<() => void>();
-function load(): AppState {
-  try {
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) : demoState();
-  } catch {
-    return demoState();
+let preview: AppState | undefined;
+function durable(): AppState {
+  const saved = localStorage.getItem(key);
+  if (!saved) return emptyState();
+  const state: AppState = JSON.parse(saved);
+  if (state.demo) {
+    state.customers = state.customers.filter((c) => !c.id.startsWith("demo-"));
+    state.demo = false;
   }
+  return state;
+}
+function load(): AppState {
+  if (preview) return structuredClone(preview);
+  if (
+    !localStorage.getItem(key) &&
+    !sessionStorage.getItem("intelmail.preview.closed")
+  ) {
+    preview = demoState();
+    return structuredClone(preview);
+  }
+  return durable();
+}
+function saveBrowser(state: AppState) {
+  if (state.demo) preview = structuredClone(state);
+  else {
+    localStorage.setItem(key, JSON.stringify(state));
+    preview = undefined;
+    sessionStorage.setItem("intelmail.preview.closed", "1");
+  }
+  listeners.forEach((listener) => listener());
 }
 const browser: Bridge = {
   getAppUpdate: async () => ({
@@ -45,15 +69,33 @@ const browser: Bridge = {
     throw new Error("请在已安装的 IntelMail 桌面端中使用自动更新");
   },
   onAppUpdate: () => () => {},
-  writeWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端使用 AI 写新闻"); },
-  translateWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端翻译新闻"); },
-  translateWebsiteNewsBatch: async () => { throw new Error("请在 IntelMail 桌面端翻译新闻"); },
-  translateWebsiteProduct: async () => { throw new Error("请在 IntelMail 桌面端翻译商品"); },
-  translateWebsiteCategory: async () => { throw new Error("请在 IntelMail 桌面端翻译分类名称"); },
+  writeWebsiteNews: async () => {
+    throw new Error("请在 IntelMail 桌面端使用 AI 写新闻");
+  },
+  translateWebsiteNews: async () => {
+    throw new Error("请在 IntelMail 桌面端翻译新闻");
+  },
+  translateWebsiteNewsBatch: async () => {
+    throw new Error("请在 IntelMail 桌面端翻译新闻");
+  },
+  translateWebsiteProduct: async () => {
+    throw new Error("请在 IntelMail 桌面端翻译商品");
+  },
+  translateWebsiteCategory: async () => {
+    throw new Error("请在 IntelMail 桌面端翻译分类名称");
+  },
   onWebsiteNewsProgress: () => () => {},
-  illustrateWebsiteNews: async () => { throw new Error("请在 IntelMail 桌面端使用 GPT 配图"); },
-  uploadWebsiteNewsImage: async () => { throw new Error("请在 IntelMail 桌面端上传新闻配图"); },
-  getSubscriptionThanks: async () => ({ config: defaultSubscriptionThanks, connected: false, outcomes: {} }),
+  illustrateWebsiteNews: async () => {
+    throw new Error("请在 IntelMail 桌面端使用 GPT 配图");
+  },
+  uploadWebsiteNewsImage: async () => {
+    throw new Error("请在 IntelMail 桌面端上传新闻配图");
+  },
+  getSubscriptionThanks: async () => ({
+    config: defaultSubscriptionThanks,
+    connected: false,
+    outcomes: {},
+  }),
   saveSubscriptionThanks: async () => {
     throw new Error("请在 IntelMail 桌面端设置自动感谢信");
   },
@@ -83,8 +125,12 @@ const browser: Bridge = {
   readCustomerReply: async () => {
     throw new Error("请在 IntelMail 桌面端读取客户回复");
   },
-  linkCustomerMail: async () => { throw new Error("请在桌面端关联来信"); },
-  readTimelineSent: async () => { throw new Error("请在桌面端读取邮件"); },
+  linkCustomerMail: async () => {
+    throw new Error("请在桌面端关联来信");
+  },
+  readTimelineSent: async () => {
+    throw new Error("请在桌面端读取邮件");
+  },
   getGmail: async () => ({ configured: false, connected: false, flow: "idle" }),
   googleCredential: async () => {
     throw new Error("请在 IntelMail 桌面端导入 Google 授权文件");
@@ -122,9 +168,6 @@ const browser: Bridge = {
   gmailRead: async () => {
     throw new Error("浏览器预览不能读取真实邮件");
   },
-  gmailDelete: async () => {
-    throw new Error("浏览器预览不能删除真实邮件");
-  },
   getProviderBalance: async (providerId) => ({
     providerId,
     status: "preview",
@@ -133,7 +176,7 @@ const browser: Bridge = {
   }),
   getAuth: async () =>
     structuredClone(
-      (await import("./model-catalog.json")).default,
+      (await import("./features/settings/model-catalog.json")).default,
     ) as AuthSnapshot,
   authAction: async () => {
     throw new Error("浏览器预览不能登录或保存凭据，请启动 IntelMail 桌面端");
@@ -148,11 +191,11 @@ const browser: Bridge = {
   cancelLeadDiscovery: async () => {},
   onLeadJob: () => () => {},
   leadSearchStatus: async () => ({
+    configured: false,
     provider: "unknown",
     model: "",
     label: "仅桌面应用可用",
   }),
-  onLeadProgress: () => () => {},
   getCachedProductCatalog: async () => undefined,
   getProductCatalog: async () => ({
     sourceUrl:
@@ -172,9 +215,13 @@ const browser: Bridge = {
         transport: "smtp" as const,
         label: `${account.smtpUser} · ${account.smtpHost}`,
       }));
-    if (seedCompanyProfiles(state, accounts.map((account) => account.email))) {
-      localStorage.setItem(key, JSON.stringify(state));
-      listeners.forEach((listener) => listener());
+    if (
+      seedCompanyProfiles(
+        state,
+        accounts.map((account) => account.email),
+      )
+    ) {
+      saveBrowser(state);
     }
     return accounts;
   },
@@ -186,7 +233,7 @@ const browser: Bridge = {
       dailySent: submittedToday(state),
       dailyLimit: state.settings.dailyLimit,
       queued: state.customers.filter((c) => c.status === "queued").length,
-      paused: state.queuePaused,
+      paused: isMailQueuePaused(state),
       sending: false,
     };
   },
@@ -194,10 +241,12 @@ const browser: Bridge = {
     if (command.type === "settings" && (command.apiKey || command.smtpPassword))
       throw new Error("请在桌面端保存凭据");
     if (command.type === "queue") throw new Error("浏览器预览不发送邮件");
-    const next = applyCommand(load(), command);
-    localStorage.setItem(key, JSON.stringify(next));
-    listeners.forEach((f) => f());
-    return next;
+    const current = load();
+    if (current.demo && command.type === "clearDemo")
+      return saveBrowser(durable());
+    const base =
+      current.demo && command.type === "import" ? durable() : current;
+    saveBrowser(applyCommand(base, command));
   },
   translateDraft: async () => {
     throw new Error("请在桌面端配置模型后翻译邮件");

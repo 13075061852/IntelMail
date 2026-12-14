@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { researchSections } from "../shared/research-report.js";
+import { researchSections } from "../shared/customers/research-report.js";
 test("plain research gains distinct headings and readable lists without rewriting claims", () => {
   const input =
     "未取得可核实网页。\n\n已有线索与来源：\n- 公司名 Acme\n- 职位 Director\n具体职责未知\n\n客户画像与匹配判断：\n- 可能参与决策，尚待核实。\n\n待核实信息：\n官网和采购需求。";

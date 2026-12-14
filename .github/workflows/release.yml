@@ -4,34 +4,77 @@ on:
     tags: ["v*"]
 permissions:
   contents: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: npm
-      - run: npm ci
-      - run: node node_modules/electron/install.js
-      - name: Check version matches tag
+      - run: npm ci --ignore-scripts
+      # Publishing an already verified local build also creates a tag. In that
+      # case validate the distributed bytes instead of rebuilding the same version.
+      - name: Check tag and look for an existing release
+        id: release
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = node -p "require('./package.json').version"
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag and package version differ' }
-      - run: npm test
-      - run: npm run build
-      - run: npx tsx tests/desktop-smoke.mts
-      - name: Build installer and draft release
-        run: npx electron-builder --win nsis --publish always
+          $url = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/v$version"
+          $response = Invoke-WebRequest -Uri $url -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -SkipHttpErrorCheck
+          if ($response.StatusCode -eq 404) { "build=true" >> $env:GITHUB_OUTPUT; exit 0 }
+          if ($response.StatusCode -ne 200) { throw "Release check failed with HTTP $($response.StatusCode)" }
+          $release = $response.Content | ConvertFrom-Json
+          if ($release.tag_name -cne $env:GITHUB_REF_NAME -or $release.draft) { throw 'Check the existing release before rebuilding' }
+          $installer = "IntelMail-Setup-$version-x64.exe"
+          gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --dir release --pattern $installer --pattern "$installer.blockmap" --pattern latest.yml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "build=false" >> $env:GITHUB_OUTPUT
+      - name: Verify the published installer and update metadata
+        if: steps.release.outputs.build == 'false'
+        run: npm run release:verify
+      - run: node node_modules/electron/install.js
+        if: steps.release.outputs.build == 'true'
+      - run: npm run validate
+        if: steps.release.outputs.build == 'true'
+      - name: Build the Windows installer locally
+        if: steps.release.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          if ([bool]$env:CSC_LINK -ne [bool]$env:CSC_KEY_PASSWORD) { throw 'Incomplete code signing configuration' }
+          npx electron-builder --win nsis --x64 --publish never --config.electronDist=node_modules/electron/dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:CSC_LINK) {
+            $targets = @(Get-ChildItem -Path 'release/*.exe' -File) + @(Get-Item -LiteralPath 'release/win-unpacked/IntelMail.exe')
+            foreach ($target in $targets) {
+              $signature = Get-AuthenticodeSignature -LiteralPath $target.FullName
+              if ($signature.Status -ne 'Valid') { throw "Invalid signature for $target" }
+            }
+          }
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+      - name: Validate artifacts, compare ASAR, test the packaged app and stage a draft
+        if: steps.release.outputs.build == 'true'
+        run: npx tsx scripts/publish-release.mts --draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_DIR: release
       - uses: actions/upload-artifact@v4
+        if: steps.release.outputs.build == 'true'
         with:
           name: IntelMail-windows
+          if-no-files-found: error
           path: |
             release/*.exe
             release/*.blockmap

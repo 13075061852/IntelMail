@@ -1,13 +1,11 @@
 {
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "outDir": "dist-electron",
     "rootDir": ".",
-    "strict": true,
-    "skipLibCheck": true,
-    "esModuleInterop": true,
     "types": ["node"]
   },
   "include": ["electron", "shared"]

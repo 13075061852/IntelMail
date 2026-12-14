@@ -1,0 +1,19 @@
+.received-images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 9px;
+  background: #f5f8fc;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  color: #4b607c;
+  padding: 8px 12px;
+  margin: 12px 0;
+  font-size: 12px;
+}
+.received-images span {
+  flex: 1 1 200px;
+}
+.received-images .text-button {
+  white-space: nowrap;
+}

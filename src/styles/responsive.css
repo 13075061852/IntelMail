@@ -1,0 +1,439 @@
+@media (min-width: 1001px) {
+  .app:not(.compact) .sidebar {
+    width: 214px;
+  }
+  .app.compact .sidebar {
+    width: 74px;
+  }
+}
+.compact .sidebar {
+  padding-left: 12px;
+  padding-right: 12px;
+}
+.compact .brand {
+  padding-left: 8px;
+}
+.compact .brand > span:last-child,
+.compact .nav-item > span,
+.compact .nav-item b,
+.compact .compose > span,
+.compact .profile > span {
+  display: none;
+}
+.compact .compose {
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+}
+.compact .nav-item {
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+}
+.compact .nav-item b {
+  min-width: 0;
+  padding: 0;
+}
+.compact .profile {
+  justify-content: center;
+  gap: 0;
+}
+.compact .profile > .profile-name {
+  display: none;
+}
+.profile .icon-button svg {
+  transition: transform 0.18s cubic-bezier(0.2, 0, 0, 1);
+}
+.compact .profile .icon-button svg {
+  transform: rotate(180deg);
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes slide-in {
+  from {
+    opacity: 0.4;
+    transform: translateX(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0.5;
+    transform: translateY(5px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #cfd9e6;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 8px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #b7c4d5;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+@media (min-width: 1600px) {
+  main {
+    --workspace-gutter: 32px;
+  }
+  .page-heading {
+    padding: 30px 32px 20px;
+  }
+  .content-workspace {
+    margin: 0 var(--workspace-gutter) 28px;
+  }
+  .detail-pane {
+    width: 46%;
+  }
+  td {
+    height: 70px;
+  }
+  .mail-body {
+    font-size: 13px;
+  }
+}
+@media (max-width: 1200px) {
+  main {
+    --workspace-gutter: 22px;
+  }
+  :root {
+    --sidebar: 202px;
+  }
+  .page-heading {
+    padding: 22px 22px 16px;
+  }
+  .content-workspace {
+    margin: 0 var(--workspace-gutter) 20px;
+  }
+  .detail-pane {
+    width: 50%;
+    min-width: 390px;
+  }
+  .list-pane {
+    min-width: 350px;
+  }
+  .with-detail .list-toolbar {
+    flex-wrap: wrap;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    gap: 8px;
+  }
+  .with-detail .list-toolbar-filters {
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .with-detail .tabs {
+    gap: 1px;
+  }
+  .with-detail .queue-sender-column {
+    min-width: 132px;
+  }
+  .with-detail .tabs button {
+    padding: 6px 7px;
+  }
+  .with-detail .search {
+    max-width: 120px;
+  }
+  .detail-actions {
+    padding: 12px 14px;
+  }
+  td,
+  th {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .customer-cell {
+    gap: 8px;
+    min-width: 140px;
+  }
+  .list-pane.with-detail .customer-cell {
+    min-width: 0;
+  }
+  .selection-bar {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 1100px) {
+  .list-pane.with-detail table {
+    table-layout: auto;
+  }
+  .list-pane.with-detail .meta-cell,
+  .list-pane.with-detail th.meta-col {
+    display: none;
+  }
+}
+@media (max-width: 1000px) {
+  :root {
+    --sidebar: 74px;
+  }
+  .sidebar {
+    padding: 22px 12px 10px;
+  }
+  .brand > span:last-child,
+  .sidebar-nav-label,
+  .nav-item > span,
+  .nav-item b,
+  .compose > span {
+    display: none;
+  }
+  /* The sidebar width is locked below 1001px, so the account row and the
+     collapse toggle would be clipped or dead controls; drop them entirely. */
+  .profile {
+    display: none;
+  }
+  .sidebar-nav-group + .sidebar-nav-group {
+    border-top: 1px solid var(--line);
+    margin-top: 8px;
+    padding-top: 8px;
+  }
+  .compose {
+    justify-content: center;
+    padding: 0;
+  }
+  .nav-item {
+    justify-content: center;
+    padding: 0;
+  }
+  .detail-pane {
+    min-width: 370px;
+  }
+  .list-pane {
+    min-width: 320px;
+  }
+  .list-toolbar {
+    flex-wrap: wrap;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  .list-toolbar-filters {
+    flex-wrap: wrap;
+  }
+  .queue-sender-filter .select {
+    width: min(190px, 52vw);
+  }
+  .list-footer span:last-child {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  main {
+    --workspace-gutter: 14px;
+  }
+  .page-heading {
+    padding: 20px 16px 14px;
+  }
+  h1 {
+    font-size: 19px;
+  }
+  .heading-actions .button:first-of-type {
+    display: none;
+  }
+  .heading-actions .button {
+    font-size: 11px;
+    padding: 0 10px;
+  }
+  .content-workspace {
+    margin: 0 var(--workspace-gutter) 14px;
+    position: relative;
+  }
+  .detail-pane {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    min-width: 0;
+    border-left: 0;
+    z-index: 5;
+  }
+  .list-pane {
+    min-width: 0;
+  }
+  .with-detail {
+    visibility: hidden;
+  }
+  .form-page {
+    padding: 0 18px 28px;
+  }
+  .form-page > .page-heading {
+    padding: 20px 0 14px;
+  }
+  .settings-section {
+    padding: 16px;
+  }
+  .form-grid {
+    gap: 14px;
+  }
+  .card-previews {
+    grid-template-columns: 1fr;
+  }
+  .card-preview-canvas {
+    height: 250px;
+  }
+  .personal-card-fields {
+    grid-template-columns: 1fr;
+  }
+  .list-footer span:last-child {
+    font-size: 10px;
+  }
+  .mail-body {
+    min-height: 320px;
+  }
+  .dialog {
+    padding: 18px;
+  }
+  .table-scroll td {
+    height: 64px;
+  }
+  .customer-cell {
+    min-width: 130px;
+  }
+  .meta-cell,
+  th.meta-col {
+    display: none;
+  }
+}
+@media (max-width: 480px) {
+  main {
+    --workspace-gutter: 8px;
+  }
+  .app {
+    --sidebar: 60px;
+    min-height: 0;
+  }
+  .sidebar {
+    padding-left: 5px;
+    padding-right: 5px;
+  }
+  .page-heading {
+    padding: 18px 12px;
+  }
+  .page-heading h1 {
+    white-space: nowrap;
+    font-size: 17px;
+    gap: 6px;
+  }
+  .heading-actions .button {
+    font-size: 0;
+    padding: 0 9px;
+    gap: 0;
+  }
+  .heading-actions .button svg {
+    width: 17px;
+  }
+  .heading-count {
+    font-size: 10px;
+    padding: 1px 5px;
+  }
+  .content-workspace {
+    margin: 0 var(--workspace-gutter) 8px;
+  }
+  .list-toolbar {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .tabs button {
+    padding: 6px 6px;
+    font-size: 10.5px;
+  }
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+  .settings-page .form-grid > label:not(.checkbox-label) {
+    grid-template-columns: 1fr;
+    gap: 7px;
+    padding: 11px 0;
+  }
+  .form-grid .full {
+    grid-column: auto;
+  }
+  .detail-customer {
+    padding: 16px 14px;
+  }
+  .detail-tabs {
+    padding: 0 14px;
+    gap: 16px;
+  }
+  .detail-customer > .status {
+    font-size: 9.5px;
+  }
+  .detail-customer h2 {
+    font-size: 14px;
+  }
+  .detail-customer .avatar {
+    display: none;
+  }
+  .mail-editor {
+    padding: 0 14px;
+  }
+  .subject-line input {
+    font-size: 13px;
+  }
+  .list-footer {
+    padding: 0 10px;
+  }
+  .list-footer span:last-child {
+    display: none;
+  }
+  .form-page {
+    padding: 0 12px 24px;
+  }
+  .settings-section {
+    padding: 14px 12px;
+  }
+  .demo-settings {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 860px) {
+  .settings-layout {
+    grid-template-columns: 1fr;
+  }
+  .settings-side {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .settings-side > .settings-section {
+    margin-bottom: 0;
+  }
+}
+@media (max-width: 560px) {
+  .settings-page .settings-main .form-grid,
+  .settings-policy-grid,
+  .settings-side {
+    grid-template-columns: 1fr;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *:before,
+  *:after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

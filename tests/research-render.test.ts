@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { displayError } from "../shared/error-text.js";
-import { researchSections } from "../shared/research-report.js";
+import { researchSections } from "../shared/customers/research-report.js";
 
 test("validator internals never reach the interface", () => {
   const raw = `[

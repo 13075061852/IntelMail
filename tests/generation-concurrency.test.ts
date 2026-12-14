@@ -9,10 +9,10 @@ import { settingsSchema } from "../shared/validation.js";
 import {
   generationConcurrency,
   type GenerationProgress,
-} from "../shared/generation-progress.js";
-import { GenerationTracker } from "../electron/generation-progress.js";
+} from "../shared/composer/generation-progress.js";
+import { GenerationTracker } from "../electron/composer/generation-progress.js";
 import type { Store } from "../electron/store.js";
-import type { ModelAuthService } from "../electron/model-auth.js";
+import type { ModelAuthService } from "../electron/auth/model-auth.js";
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 for (const concurrency of [1, 3, 5, 99])
   test(`independent agents execute concurrently with bounded capacity ${concurrency}`, async () => {
@@ -104,15 +104,32 @@ for (const concurrency of [1, 3, 5, 99])
                 peak = Math.max(peak, active);
                 try {
                   const first = payload.customer.name === "Lead 0";
-                  assert.equal(payload.company.language, first ? "日本語" : "Português");
-                  assert.equal(payload.referenceTemplates[0].name, first ? "Initial" : "Appended");
+                  assert.equal(
+                    payload.company.language,
+                    first ? "日本語" : "Português",
+                  );
+                  assert.equal(
+                    payload.referenceTemplates[0].name,
+                    first ? "Initial" : "Appended",
+                  );
                   if (first) {
                     assert.equal(
-                      await composer.generate(state.customers.map(({ id }) => id), [appendedTemplate.id], "pt"),
+                      await composer.generate(
+                        state.customers.map(({ id }) => id),
+                        [appendedTemplate.id],
+                        "pt",
+                        ["Notes"],
+                      ),
                       "queued",
                     );
                     assert.equal(composer.generationProgress()?.total, 8);
-                    assert.ok(composer.generationProgress()?.pending.some(({ customerId }) => customerId === "id7"));
+                    assert.ok(
+                      composer
+                        .generationProgress()
+                        ?.pending.some(
+                          ({ customerId }) => customerId === "id7",
+                        ),
+                    );
                   }
                   await delay(40);
                   if (payload.customer.name === "Lead 2")
@@ -134,7 +151,10 @@ for (const concurrency of [1, 3, 5, 99])
         }) as any,
       });
       await assert.rejects(
-        () => composer.generate(["id0", "id0"], [initialTemplate.id], "ja"),
+        () =>
+          composer.generate(["id0", "id0"], [initialTemplate.id], "ja", [
+            "Notes",
+          ]),
         /1 位客户未完成/,
       );
       assert.equal(peak, Math.min(concurrency, 5));
@@ -156,7 +176,10 @@ for (const concurrency of [1, 3, 5, 99])
           new RegExp(`Unique clue ${index}`),
         );
         assert.equal(customer.drafts[0].approvedVersion, undefined);
-        assert.equal(customer.drafts[0].company?.language, index === 0 ? "日本語" : "Português");
+        assert.equal(
+          customer.drafts[0].company?.language,
+          index === 0 ? "日本語" : "Português",
+        );
       }
       const last = composer.generationProgress()!;
       assert.equal(last.processed, 8);
