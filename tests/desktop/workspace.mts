@@ -163,6 +163,16 @@ export const workspace: Scenario = async (desktop) => {
         .toBeLessThanOrEqual(1);
       if (["客户", "设置", "邮箱"].includes(name))
         await capture(reopened, name + "-" + size.width);
+      if (name === "客户" && size.width === 800) {
+        const search = reopened.getByRole("textbox", { name: "搜索客户" });
+        await search.fill("buyer@example.com");
+        await reopened.locator("tbody tr").filter({ hasText: "Other" }).click();
+        await expect(search).toBeHidden();
+        await button(reopened, "返回列表").click();
+        await expect(search).toBeVisible();
+        await expect(search).toHaveValue("buyer@example.com");
+        await search.fill("");
+      }
     }
   }
 };

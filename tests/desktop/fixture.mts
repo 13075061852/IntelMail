@@ -121,6 +121,9 @@ export class Desktop {
     await expect(page.locator(".page-heading h1")).toContainText("客户", {
       timeout: 25000,
     });
+    // Windows runners can cap the native window below the split-pane breakpoint.
+    // Use the intended desktop viewport until a scenario explicitly resizes it.
+    await page.setViewportSize({ width: 1440, height: 930 });
     assert.ok(
       await page.evaluate(() => !!window.intelmail?.getStateDelta),
       "Missing real preload bridge",
