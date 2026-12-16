@@ -147,7 +147,7 @@ summary {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1 1 220px;
+  flex: 1 1 120px;
   min-width: 0;
   padding: 0 12px;
   border: 1px solid var(--line);
@@ -177,16 +177,21 @@ summary {
   white-space: nowrap;
   flex-shrink: 0;
 }
-/* A compact control for switching among already authorized mailboxes. */
+/* Fit the selected address and unread badge independently of the menu. */
 .mail-search-account {
-  flex: 0 1 190px;
-  min-width: 150px;
+  flex: 0 1 max-content;
+  min-width: 0;
+  max-width: 50%;
 }
 .mail-search-account .select-trigger {
   min-height: 38px;
-  height: 38px;
+  padding-block: 4px;
   border-color: var(--line);
   background: var(--canvas);
+}
+.mail-search-account .select-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .mail-search-account .select-trigger:hover:not(:disabled),
 .mail-search-account .select-trigger[aria-expanded="true"] {

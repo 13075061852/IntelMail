@@ -32,26 +32,38 @@ export const mailbox: Scenario = async (desktop) => {
   const body = page.frameLocator(".gmail-page iframe").locator("body");
   await button(page, "邮箱").click();
   await expect(row("Test 1 a")).toBeVisible();
+  await expect(select).toContainText("inbox-a@example.com");
+  for (const width of [800, 1058, 1440]) {
+    await page.setViewportSize({ width, height: 930 });
+    const label = select.locator(".select-value");
+    await expect(label).toBeVisible();
+    const layout = await label.evaluate((el) => {
+      const bar = el.closest(".mail-search-bar")!;
+      const input = bar.querySelector("input")!;
+      return {
+        clipped:
+          el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight,
+        height: bar.clientHeight,
+        search: input.clientWidth,
+      };
+    });
+    assert.equal(layout.clipped, false);
+    assert.equal(layout.height, 38);
+    assert.ok(layout.search >= 120);
+    if (width === 1058) await capture(page, "mailbox-switcher");
+  }
+  const accountWidth = () => select.evaluate((el) => el.clientWidth);
+  await expect(select.locator(".select-unread")).toBeVisible();
+  const withUnread = await accountWidth();
   await row("Test 1 a").click();
   await expect(body).toContainText("For inbox-a@example.com only");
   await expect
     .poll(() => body.evaluate((el) => el.scrollHeight - el.clientHeight))
     .toBeLessThanOrEqual(3);
-  await expect(body.locator("img[src^='https:']")).toHaveCount(0);
-  await expect(body.locator("img[src^='data:']")).toHaveCount(1);
-  await expect(body.locator(".mail-image-placeholder")).toHaveCount(1);
-  await expect(body.locator(".mail-image-placeholder")).toHaveText(
-    "Product & order details",
-  );
-  await expect(page.locator(".received-images")).toContainText("2 张外部图片");
-  await capture(page, "inbox");
   const reader = page.locator(".gmail-page iframe");
-  await expect(reader).toHaveAttribute("srcdoc", /img-src data: blob:;/);
-  await expect(reader).not.toHaveAttribute(
-    "srcdoc",
-    /images\.example\.invalid/,
-  );
-  await button(page, "显示本封图片").click();
+  await expect(page.locator(".received-images")).toHaveCount(0);
+  await expect(body.locator("img[src^='data:']")).toHaveCount(1);
+  await capture(page, "inbox");
   await expect(body.locator("img[src^='https:']")).toHaveCount(2);
   await expect(body.locator(".mail-image-placeholder")).toHaveCount(0);
   await expect(reader).toHaveAttribute("srcdoc", /img-src data: blob: https:;/);
@@ -61,6 +73,7 @@ export const mailbox: Scenario = async (desktop) => {
   );
   await button(page, "一键已读").click();
   await expect(page.locator(".gmail-row.unread")).toHaveCount(0);
+  await expect.poll(accountWidth).toBeLessThan(withUnread);
   assert.equal((await getCalls()).label.length, 2);
 
   // Open a real confirmation, then switch externally while it is visible.
@@ -77,9 +90,9 @@ export const mailbox: Scenario = async (desktop) => {
   await expect(row("Test 2 a")).toBeVisible();
   await row("Test 2 a").click();
   await expect(body).toContainText("For inbox-b@example.com only");
-  await expect(button(page, "显示本封图片")).toBeVisible();
-  await expect(reader).toHaveAttribute("srcdoc", /img-src data: blob:;/);
-  await expect(body.locator("img[src^='https:']")).toHaveCount(0);
+  await expect(page.locator(".received-images")).toHaveCount(0);
+  await expect(reader).toHaveAttribute("srcdoc", /img-src data: blob: https:;/);
+  await expect(body.locator("img[src^='https:']")).toHaveCount(2);
   assert.equal((await getCalls()).trash.length, 0);
   await button(page, "批量选择").click();
   await row("Test 2 a").click();

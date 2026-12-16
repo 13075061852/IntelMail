@@ -32,19 +32,6 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 a { color: #356eba; }
-.mail-image-placeholder {
-  display: inline-block;
-  box-sizing: border-box;
-  max-width: 100%;
-  padding: 2px 8px;
-  border: 1px dashed #c5d3e6;
-  border-radius: 5px;
-  background: #f6f8fb;
-  color: #546980;
-  font: 13px/1.6 "Microsoft YaHei", sans-serif;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 a[href] { text-decoration: underline; }
 table { max-width: 100%; }
 td, th { overflow-wrap: break-word; word-break: normal; }

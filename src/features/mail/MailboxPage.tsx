@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { api } from "../../bridge";
 import { Dialog } from "../../components/Dialog";
-import { ReceivedHtml } from "./ReceivedHtml";
+import { MailHtml } from "../../components/MailHtml";
 import { cleanMailTemplateMarkers } from "../../../shared/composer/mail-template";
 import { SenderBadge } from "../../components/SenderBadge";
 import { LinkifiedText } from "../../components/LinkifiedText";
@@ -1148,7 +1148,8 @@ export default function MailboxPage({
                       </div>
                     ) : showingTranslation ? (
                       translation!.htmlBody ? (
-                        <ReceivedHtml
+                        <MailHtml
+                          loadRemoteImages
                           key={JSON.stringify([
                             accountKey,
                             selected.id,
@@ -1164,7 +1165,8 @@ export default function MailboxPage({
                         </div>
                       )
                     ) : selected.htmlBody ? (
-                      <ReceivedHtml
+                      <MailHtml
+                        loadRemoteImages
                         key={JSON.stringify([
                           accountKey,
                           selected.id,
