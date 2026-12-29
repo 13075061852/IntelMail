@@ -28,8 +28,13 @@
     "pack:dir": "npm run build && electron-builder --win dir --publish never --config.electronDist=node_modules/electron/dist",
     "pack": "npm run build && electron-builder --win nsis --x64 --publish never --config.electronDist=node_modules/electron/dist && tsx scripts/verify-package.mts --built",
     "release:verify": "tsx scripts/publish-release.mts --verify",
-    "validate": "npm run verify:lock && npm run verify:structure && npm run format:check && npm test && npm run test:desktop && npm run verify:desktop",
-    "release": "npm run validate && tsx scripts/publish-release.mts",
+    "validate": "npm run release:build && npm run validate:built",
+    "validate:built": "npm run verify:structure && npm run format:check && npm test && npm run test:desktop:built",
+    "release:preflight": "npm run verify:lock && tsx --test tests/manual-release.test.ts tests/release.test.ts tests/installer.test.ts tests/app-update.test.ts",
+    "release:build": "npm run verify:lock && npm run build",
+    "release:ci": "tsx scripts/check-release-ci.mts",
+    "release:check": "npm run release:build && tsx scripts/publish-release.mts --check",
+    "release": "npm run release:build && npm run release:ci && tsx scripts/publish-release.mts",
     "verify:structure": "node scripts/verify-structure.mjs"
   },
   "dependencies": {

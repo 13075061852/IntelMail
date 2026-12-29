@@ -3,6 +3,7 @@ on:
   push:
     tags: ["v*"]
 permissions:
+  actions: read
   contents: write
 concurrency:
   group: release-${{ github.ref }}
@@ -19,14 +20,11 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-      - run: npm ci --ignore-scripts
-      - run: node node_modules/electron/install.js
       - name: Check version matches tag
         shell: pwsh
         run: |
           $version = node -p "require('./package.json').version"
           if ($env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag and package version differ' }
-      - run: npm run validate
       # Publishing an already verified local build also creates a tag. In that
       # case validate the distributed bytes instead of rebuilding the same version.
       - name: Look for an existing release
@@ -41,14 +39,21 @@ jobs:
           if ($response.StatusCode -eq 404) { "build=true" >> $env:GITHUB_OUTPUT; exit 0 }
           if ($response.StatusCode -ne 200) { throw "Release check failed with HTTP $($response.StatusCode)" }
           $release = $response.Content | ConvertFrom-Json
-          if ($release.tag_name -cne $env:GITHUB_REF_NAME -or $release.draft) { throw 'Check the existing release before rebuilding' }
+          if ($release.tag_name -cne $env:GITHUB_REF_NAME -or $release.draft -or $release.prerelease) { throw 'Check the existing release before rebuilding' }
           $installer = "IntelMail-Setup-$version-x64.exe"
           gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --dir release --pattern $installer --pattern "$installer.blockmap" --pattern latest.yml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "build=false" >> $env:GITHUB_OUTPUT
+      - run: npm ci --ignore-scripts
       - name: Verify the published installer and update metadata
         if: steps.release.outputs.build == 'false'
         run: npm run release:verify
+      - name: Install Electron for a new build
+        if: steps.release.outputs.build == 'true'
+        run: node node_modules/electron/install.js
+      - name: Compile once while branch CI runs
+        if: steps.release.outputs.build == 'true'
+        run: npm run release:build
       - name: Build the Windows installer locally
         if: steps.release.outputs.build == 'true'
         shell: pwsh
@@ -66,16 +71,26 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-      - name: Validate artifacts, compare ASAR, test the packaged app and stage a draft
+      - name: Require matching branch CI or validate this build once
+        if: steps.release.outputs.build == 'true'
+        run: npm run release:ci
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify installer, update files and packaged startup, then stage a draft
+        id: stage
         if: steps.release.outputs.build == 'true'
         run: npx tsx scripts/publish-release.mts --draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_DIR: release
+      # Keep the original bytes for upload recovery only. Successful drafts
+      # already hold the same three assets on GitHub Releases.
       - uses: actions/upload-artifact@v4
-        if: steps.release.outputs.build == 'true'
+        if: failure() && steps.stage.outcome == 'failure'
         with:
           name: IntelMail-windows
+          compression-level: 0
+          retention-days: 3
           if-no-files-found: error
           path: |
             release/*.exe

@@ -18,7 +18,9 @@ npm run dev:desktop
 
 | 命令 | 用途 |
 | --- | --- |
-| `npm run validate` | 依次核对依赖、分层、格式，运行单测，构建并启动桌面验收，最后检查主进程编译清单 |
+| `npm run validate` | 完整验收。检查依赖，构建一次并校验主进程清单，再检查分层、格式、单测和桌面场景 |
+| `npm run release:preflight` | 发版前快速检查版本、依赖锁、更新说明、安装包校验逻辑和发布流程，不打包、不上传 |
+| `npm run release:check` | 按需在本地演练 Windows 打包、安装包校验与实际启动，不上传，结束后清理本次新建的临时目录 |
 | `npm run typecheck` | 分别检查前端、脚本、测试与主进程的 TypeScript 类型 |
 | `npm test` | 运行 Node 测试，可独立于桌面验收执行 |
 | `npm run test:desktop` | 重新构建并运行全部桌面场景 |

@@ -2,6 +2,14 @@
 
 [返回项目首页](../README.md) ｜ [架构与维护指南](architecture.md)
 
+## 常规发布
+
+1. 功能开发时完成受影响流程的验收。仅修改版本号和说明时，本地运行 `npm run release:preflight`，复用仍然有效的功能测试结果。涉及更新器、安装器或签名变更时再做相应专项演练。
+2. 获得发布授权并通过本机验收后，将主分支和版本标签推到同一提交。主分支 CI 执行完整验证，标签工作流同时编译和打包。常规发布无需再在本机生成一套安装包。
+3. 标签工作流在上传前核对同一提交的 `ci.yml` 主分支推送记录。仍在运行时等待，无记录时在本次构建上补跑测试。记录失败、取消、等待超时或查询异常都会停止上传。修复原因后针对失败的任务重试。
+4. Windows 工作流只创建草稿。核对工作流摘要中的提交、发布 ID、三个文件的大小与 SHA-256 和 GitHub 上的记录，再检查说明和签名状态。核对一致后按授权直接公开原草稿，无需再下载并解包新旧客户端。上传阶段失败时，工作流会另存原始文件三天，以便处理上传中断。
+5. 公开后核对 GitHub 最新正式版、公开的 `latest.yml`、版本号、文件名、大小、说明和安装包链接。更新机制有变动、检查异常或用户要求实测时，再用隔离的旧版客户端验证发现与下载。区分清单检查、实际下载和实际安装三种结果。
+
 ## 填写本次更新内容
 
 1. 确定下一版本号，同步更新 `package.json` 和 `package-lock.json`。打开 [build/release-notes.md](../build/release-notes.md)，将首行的 `<!-- IntelMail v0.1.26 -->` 改为对应版本，替换下方的改动列表。每项一行，写清用户可见的变化和需要留意的操作。全文最多 5,000 个字符。
@@ -18,12 +26,12 @@
 ```powershell
 npm ci --ignore-scripts
 node node_modules/electron/install.js
-npm run validate
-npm run pack
-npm run test:packaged
+npm run release:check
 ```
 
-上述命令只在本地运行。默认安装包位于 `release/IntelMail-Setup-<版本>-x64.exe`，目录版位于 `release/win-unpacked/IntelMail.exe`。`npm run pack` 始终复核它刚生成的 `release/`。单独复核或测试其他构建时，把环境变量 `RELEASE_DIR` 设置为该次构建的输出根目录。未设置、空字符串和纯空白都会使用默认目录。
+上面是可选的本地打包演练，已有相同依赖时可省去前两步。`release:check` 默认新建临时目录，构建并核对安装包，启动一次真实目录版，检查首页、版本、预加载和更新源，成功或失败都会清理本次演练目录。设置非空的 `RELEASE_DIR` 后改为核对指定的完整构建，保留原目录。
+
+需要保留新生成的安装包时改用 `npm run pack`，默认输出为 `release/IntelMail-Setup-<版本>-x64.exe` 和 `release/win-unpacked/IntelMail.exe`。该命令始终复核它刚生成的 `release/`。需要完整目录版回归时再运行 `npm run test:packaged`。单独执行复核和目录版测试命令时，可用 `RELEASE_DIR` 指定其他构建，留空默认使用 `release/`。
 
 | 检查 | 失败时如何处理 |
 | --- | --- |
@@ -48,9 +56,11 @@ Get-AuthenticodeSignature -LiteralPath 'release/win-unpacked/IntelMail.exe'
 下列流程会写入 GitHub。只在确实需要发布时使用，先确认仓库、目标提交、版本号和签名状态。新构建请使用新版本号，避免用相同标签分发不同安装包。
 
 1. 确认 `package.json` 和锁文件中的版本一致，Git 标签为 `v<版本>`。先提交并推送需要发布的代码。通过 [.github/workflows/release.yml](../.github/workflows/release.yml) 生成草稿时，推送匹配的标签会触发 Windows 构建。若本地发布已经创建了正式版本和标签，工作流会下载并复核已发布的三个文件，避免为同一版本再次打包。签名使用成对配置的 `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD`。存在签名配置时会核对安装包和目录版主程序的签名。
-2. 手工流程使用 `GH_TOKEN`。`npm run release` 完成本地验证，默认在独立临时目录构建，校验并上传发布草稿。已有完整构建时可设置 `RELEASE_DIR` 指向包含目录版的输出根目录，复用原文件。令牌只通过环境提供，避免放入仓库或日志。
-3. 上传草稿前先校验更新资产、比对 ASAR 与安装包内部文件，再运行目录版验收。上传时核对远端文件名、状态、体积和 SHA-256。网络中断后用相同原件重试，已有相同文件会跳过，同名内容冲突会停止。脚本不会删除其他发行版，也不会替换冲突文件。
-4. 审核发布说明、签名、目录版和升级演练结果后，可在 GitHub 确认发布，或使用指向原构建的 `RELEASE_DIR` 运行 `npm run release -- --publish`。该命令会再次验证并显式公开完整草稿。只想检查本地文件时使用 `npm run release:verify`。
+2. 需要手工构建时，使用具备 Actions 读取和仓库内容写入权限的 `GH_TOKEN`。令牌只通过环境提供。`npm run release` 编译后确认工作区干净并核对同一提交的 CI 记录，默认在独立临时目录打包并保留上传原件。已有完整构建时可设置 `RELEASE_DIR` 指向包含目录版的输出根目录。
+3. 上传前校验更新资产、比对 ASAR 与安装包内部文件，再运行目录版启动检查。上传时核对远端文件名、状态、体积和 SHA-256。网络中断后用相同原件重试，已有相同文件会跳过，同名内容冲突会停止。脚本不会删除其他发行版，也不会替换冲突文件。
+4. 通常直接在 GitHub 确认发布。需要从本机再次验证并显式公开时，可使用指向原构建的 `RELEASE_DIR` 运行 `npm run release -- --publish`。只想检查本地文件时使用 `npm run release:verify`。
+
+标签工作流在草稿阶段失败时留存的三份文件不包含 `win-unpacked`，可以用 `release:verify` 复核，不能直接作为完整目录重新打包。仅在日志确认签名配置、安装包和启动检查通过，且故障发生在上传过程中时，才核对原草稿并补传缺失的原始文件。其他故障先处理根因。
 
 ## 真实升级验收
 
