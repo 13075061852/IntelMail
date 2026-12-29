@@ -57,9 +57,7 @@ export function registerWebsite({
       !result.connected
     )
       thanks.connectionChanged();
-    return "list" in result
-      ? { ...result, editorScope: websiteInquiries.editorScope() }
-      : result;
+    return result;
   });
   handle("website:subscription-thanks", () => thanks.status());
   handle("website:subscription-thanks-save", (data) =>
@@ -114,6 +112,7 @@ export function registerWebsite({
     const {
       requestId,
       productName,
+      productSlug,
       brief,
       referenceId,
       editingId,
@@ -123,7 +122,7 @@ export function registerWebsite({
     const progress = reportNews(event, requestId);
     progress({ stage: "sources" });
     const [product, result] = await Promise.all([
-      productCatalog.forNews(productName),
+      productCatalog.forNews(productName, productSlug),
       websiteInquiries.run({ type: "news" }),
     ]);
     if (!result.connected || !("articles" in result))
@@ -145,7 +144,7 @@ export function registerWebsite({
   handle("website:illustrate-news", async (data, event) => {
     const request = websiteNewsIllustrate.parse(data);
     return generateWebsiteNewsImage(
-      await productCatalog.forNews(request.productName),
+      await productCatalog.forNews(request.productName, request.productSlug),
       request,
       resolveSystemProxy,
       reportNews(event, request.requestId),

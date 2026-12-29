@@ -15,6 +15,7 @@ import { contentLanguageOptions } from "../../../shared/content-languages";
 import {
   catalogCategoryName,
   catalogCategoryOptions,
+  catalogProductKey,
   catalogProductMatches,
   catalogProductName,
   type CatalogProduct,
@@ -191,7 +192,7 @@ export function WebsiteNewsWriter({
   const [catalogError, setCatalogError] = useState("");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
-  const [productName, setProductName] = useState("");
+  const [productKey, setProductKey] = useState("");
   const [referenceId, setReferenceId] = useState("");
   const [initialInstruction, setInitialInstruction] = useState("");
   const [picture, setPicture] = useState<Picture>("gpt");
@@ -312,7 +313,9 @@ export function WebsiteNewsWriter({
   );
 
   const products = catalog?.items ?? emptyProducts;
-  const selected = products.find((item) => item.name === productName);
+  const selected = products.find(
+    (item) => catalogProductKey(item) === productKey,
+  );
   const productUrl =
     selected?.imageUrl && websiteNewsImageUrl(selected.imageUrl);
   const categories = useMemo(
@@ -453,7 +456,8 @@ export function WebsiteNewsWriter({
         result = await api
           .writeWebsiteNews({
             requestId: id,
-            productName,
+            productName: selected.name,
+            productSlug: selected.slug,
             editingId,
             brief: initial ? instruction : initialInstruction.trim(),
             referenceId: suggestion
@@ -501,7 +505,8 @@ export function WebsiteNewsWriter({
           try {
             const src = await api.illustrateWebsiteNews({
               requestId: id,
-              productName,
+              productName: selected.name,
+              productSlug: selected.slug,
               titleEn: result.titleEn,
               excerptEn: result.excerptEn,
               shot: {
@@ -727,13 +732,14 @@ export function WebsiteNewsWriter({
                   </div>
                   <ul className="website-news-product-list">
                     {visibleProducts.map(({ product, src }) => (
-                      <li key={product.name}>
+                      <li key={catalogProductKey(product)}>
                         <button
                           type="button"
                           disabled={locked}
-                          aria-pressed={productName === product.name}
+                          aria-pressed={selected === product}
+                          title={product.slug}
                           onClick={() => {
-                            setProductName(product.name);
+                            setProductKey(catalogProductKey(product));
                             if (!src && picture === "product")
                               setPicture("gpt");
                           }}

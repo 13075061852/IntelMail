@@ -139,8 +139,10 @@ test("website contact translates via the persisted website cache and retains the
     type: "login",
     password: "fixture-password",
   });
-  assert.ok(login.connected && "list" in login);
-  assert.equal(websitePendingCount(login.list), 9);
+  assert.ok(login.connected && "editorScope" in login);
+  const initial = await service.run({ type: "list" });
+  assert.ok(initial.connected && "list" in initial);
+  assert.equal(websitePendingCount(initial.list), 9);
   const translated = await service.run(
     websiteInquiriesRequest.parse({ type: "translate", id: 14 }),
   );
@@ -737,6 +739,12 @@ test("news drafts, publishing and deletion reuse the website session without ove
     type: "save-news",
     article: draft,
   });
+  const oversized = websiteInquiriesRequest.parse({
+    type: "save-news",
+    article: { ...draft, markdownEn: "草稿".repeat(350000) },
+  });
+  await assert.rejects(service.run(oversized), /新闻.*2 MB/);
+  assert.equal(saved, undefined);
   assert.deepEqual(await service.run(create), {
     connected: true,
     article: { ...draft, id: 1 },
@@ -960,6 +968,12 @@ test("website inquiries use the supplied transport for login and authenticated r
   });
   assert.deepEqual(result, {
     connected: true,
+    editorScope: service.editorScope(),
+  });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await service.run({ type: "session" }), result);
+  assert.deepEqual(await service.run({ type: "list" }), {
+    connected: true,
     list: { inquiries: [], summary: { total: 0 } },
   });
   assert.deepEqual(
@@ -986,6 +1000,71 @@ test("website inquiries use the supplied transport for login and authenticated r
     "Bearer YWJjZA==.fixture",
   );
   assert.equal(calls[1].init?.body, undefined);
+});
+
+test("bad inquiries never block restored sessions, products, chat, subscriptions or news", async () => {
+  const calls: string[] = [];
+  let healthy = false;
+  const client = new WebsiteInquiries(
+    async (input) => {
+      const path = new URL(input).pathname;
+      calls.push(path);
+      switch (path) {
+        case "/api/admin/login":
+          return Response.json({ token: "YWJjZA==.fixture" });
+        case "/api/admin/inquiries":
+          return Response.json({
+            inquiries: healthy
+              ? []
+              : [
+                  {
+                    id: 1,
+                    name: "Buyer",
+                    email: "buyer@example.test",
+                    message: "Sample",
+                    created_at: "2026-12-25",
+                    locale: null,
+                  },
+                ],
+            summary: { total: 0 },
+          });
+        case "/api/admin/product-catalog":
+          return Response.json({ products: [], profiles: [] });
+        case "/api/admin/news":
+          return Response.json({ articles: [] });
+        case "/api/admin/chats":
+          return Response.json({ threads: [], unreadCount: 0 });
+        case "/api/admin/newsletter-subscriptions":
+          return Response.json({ subscriptions: [] });
+        default:
+          throw new Error(path);
+      }
+    },
+    {
+      secret: () => "fixture",
+      setSecret: assert.fail,
+      deleteSecret: assert.fail,
+    },
+  );
+  const session = await client.run({ type: "session" });
+  assert.ok(session.connected && "editorScope" in session);
+  assert.deepEqual(calls, ["/api/admin/login"]);
+  await assert.rejects(
+    client.run({ type: "list" }),
+    /留言数据.*第 1 条的.*locale/,
+  );
+  for (const type of [
+    "product-catalog",
+    "chat-threads",
+    "subscriptions",
+    "news",
+  ] as const)
+    assert.ok((await client.run({ type })).connected);
+  assert.deepEqual(await client.run({ type: "session" }), session);
+  assert.equal(calls.filter((path) => path.endsWith("/inquiries")).length, 1);
+  healthy = true;
+  assert.ok((await client.run({ type: "list" })).connected);
+  assert.equal(calls.filter((path) => path.endsWith("/login")).length, 1);
 });
 
 test("website login distinguishes a connection timeout, invalid password and rate limit", async () => {
@@ -1059,7 +1138,6 @@ test("website subscriptions and analytics reuse the login session and expire tog
   });
   assert.deepEqual(paths, [
     "/api/admin/login",
-    "/api/admin/inquiries",
     "/api/admin/newsletter-subscriptions",
     "/api/admin/analytics?days=7",
     "/api/admin/analytics?days=30",
@@ -1077,6 +1155,14 @@ test("published news reads the requested website locale without sending the admi
     assert.equal(new Headers(init.headers).has("Authorization"), false);
     assert.equal(init.method, undefined);
     if (search === "?lang=fr") return new Response(null, { status: 404 });
+    if (search === "?lang=es")
+      return Response.json({
+        slug: "trekking-poles",
+        bodyLocale: "en",
+        title: "Trekking poles",
+        excerpt: "",
+        bodyMarkdown: "Original English text",
+      });
     return Response.json({
       slug: "trekking-poles",
       title: "Wanderstöcke",
@@ -1085,7 +1171,7 @@ test("published news reads the requested website locale without sending the admi
     });
   });
   await client.run({ type: "login", password: "fixture" });
-  const read = (language: "de" | "fr") =>
+  const read = (language: "de" | "fr" | "es") =>
     client.run({
       type: "read-news-translation",
       slug: "trekking-poles",
@@ -1100,9 +1186,14 @@ test("published news reads the requested website locale without sending the admi
     },
   });
   await assert.rejects(read("fr"), /官网找不到/);
+  assert.deepEqual(await read("es"), {
+    connected: true,
+    publishedNewsText: null,
+  });
   assert.deepEqual(requests, [
     "/api/news/trekking-poles?lang=de",
     "/api/news/trekking-poles?lang=fr",
+    "/api/news/trekking-poles?lang=es",
   ]);
 });
 

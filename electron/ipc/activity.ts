@@ -25,6 +25,7 @@ const protectedWrites = new Set([
   "website:chat-regions",
 ]);
 const siteReads = new Set([
+  "session",
   "list",
   "subscriptions",
   "analytics",

@@ -1,6 +1,5 @@
 import { useDeferredValue, useMemo, useState } from "react";
 import { FileText, ImagePlus } from "lucide-react";
-import { Marked, Renderer } from "marked";
 import {
   websiteNewsImageUrl,
   websiteNewsLanguage,
@@ -13,6 +12,7 @@ import { contentLanguageOptions } from "../../../shared/content-languages";
 import { MailHtml } from "../../components/MailHtml";
 import { Select } from "../../components/Select";
 import { WebsiteNewsImagePicker } from "./WebsiteNewsImagePicker";
+import { renderNewsPreview } from "./news-preview";
 
 type PreviewArticle = Pick<
   WebsiteNewsDraft,
@@ -149,26 +149,10 @@ function WebsiteNewsPreview({
   onReplaceImage?: (index: number, file: File) => void;
 }) {
   const body = useDeferredValue(text?.markdown ?? "");
-  const html = useMemo(() => {
-    let index = 0;
-    return new Marked({
-      renderer: {
-        html: () => "",
-        link({ tokens }) {
-          return this.parser.parseInline(tokens);
-        },
-        image(token) {
-          const imageIndex = index++;
-          const url = websiteNewsImageUrl(token.href);
-          if (!url) return "";
-          const href = localImages?.get(url) ?? url;
-          return Renderer.prototype.image
-            .call(this, { ...token, href })
-            .replace(/^<img\b/, `<img data-news-image-index="${imageIndex}"`);
-        },
-      },
-    }).parse(body, { async: false });
-  }, [body, localImages]);
+  const { html, notice } = useMemo(
+    () => renderNewsPreview(body, localImages),
+    [body, localImages],
+  );
   const coverUrl = websiteNewsImageUrl(article.coverUrl);
   const cover = coverUrl && (localImages?.get(coverUrl) ?? coverUrl);
   return (
@@ -197,6 +181,15 @@ function WebsiteNewsPreview({
           )}
           <h3>{text.title || "未填写标题"}</h3>
           <p>{text.excerpt}</p>
+          {notice && (
+            <p
+              className="website-news-language-status"
+              role="note"
+              lang="zh-CN"
+            >
+              {notice}
+            </p>
+          )}
           {body.trim() && (
             <MailHtml
               html={html}

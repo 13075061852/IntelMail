@@ -191,7 +191,7 @@ export function WebsiteNewsPanel({
   const [cloudText, setCloudText] = useState<{
     article: WebsiteNewsArticle;
     language: WebsiteNewsLanguage;
-    text?: WebsiteNewsTranslation;
+    text?: WebsiteNewsTranslation | null;
     error?: string;
   }>();
   const [cloudRetry, setCloudRetry] = useState(0);
@@ -250,17 +250,30 @@ export function WebsiteNewsPanel({
     cloudText?.article === published && cloudText?.language === language
       ? cloudText
       : undefined;
-  const readingCloud = !!published && !cloud && !hasLocalEdit;
-  const cloudError = published && !hasLocalEdit ? cloud?.error : undefined;
-  const localized = published && !hasLocalEdit ? cloud?.text : localText;
-  const localizationStatus = readingCloud ? "正在读取官网内容…" : cloudError;
+  // The public endpoint may lag behind the admin draft or return English
+  // instead of the requested language. Only look up missing translations.
+  const needsCloud =
+    !!published &&
+    language !== "en" &&
+    !draft?.translations?.[language] &&
+    !hasLocalEdit;
+  const readingCloud = needsCloud && !cloud;
+  const cloudError = needsCloud ? cloud?.error : undefined;
+  const missingTranslation = needsCloud && cloud?.text === null;
+  const localized =
+    needsCloud && !missingTranslation ? (cloud?.text ?? undefined) : localText;
+  const localizationStatus = readingCloud
+    ? "正在读取官网内容…"
+    : missingTranslation
+      ? "官网暂无该语言译文，可在这里填写。"
+      : cloudError;
   const bodyImages = useMemo(
     () => (localized?.markdown ? newsBodyImages(localized.markdown) : []),
     [localized?.markdown],
   );
 
   useEffect(() => {
-    if (!published) return;
+    if (!published || !needsCloud) return;
     let ignore = false;
     void api
       .websiteInquiries({
@@ -290,7 +303,7 @@ export function WebsiteNewsPanel({
     return () => {
       ignore = true;
     };
-  }, [published, language, cloudRetry]);
+  }, [published, language, cloudRetry, needsCloud]);
 
   const publicationDate =
     draft?.status === "published"

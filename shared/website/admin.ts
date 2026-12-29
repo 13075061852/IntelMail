@@ -66,6 +66,31 @@ export const websiteCatalog = z.object({
   products: z.array(productRow),
   profiles: z.array(productProfile),
 });
+function validCatalogReferences({ products, profiles }: WebsiteCatalog) {
+  // A PUT replaces the entire catalog. Never turn an inconsistent snapshot
+  // into a write that silently drops a duplicate or orphaned profile.
+  const parents = new Map(products.map((row) => [row.slug, row.parent_slug]));
+  if (
+    parents.size !== products.length ||
+    new Set(profiles.map((row) => row.slug)).size !== profiles.length ||
+    profiles.some((row) => !parents.has(row.slug))
+  )
+    return false;
+  return products.every((row) => {
+    const visited = new Set([row.slug]);
+    let parent = row.parent_slug;
+    while (parent) {
+      if (visited.has(parent) || !parents.has(parent)) return false;
+      visited.add(parent);
+      parent = parents.get(parent) ?? null;
+    }
+    return true;
+  });
+}
+export const websiteCatalogSaved = z.object({
+  ok: z.literal(true),
+  slugRenames: z.record(slug, slug).optional(),
+});
 export const catalogEntry = z
   .object({ product: productRow, profile: productProfile.optional() })
   .refine(({ product, profile }) => !profile || profile.slug === product.slug);
@@ -128,7 +153,11 @@ export type WebsiteAdminResult =
   | { connected: true; chats: ChatThreads }
   | { connected: true; conversation: ChatConversation }
   | { connected: true; renamedThread: z.infer<typeof chatThread> }
-  | { connected: true; catalog: WebsiteCatalog }
+  | {
+      connected: true;
+      catalog: WebsiteCatalog;
+      slugRenames?: Record<string, string>;
+    }
   | { connected: true; productImage: string }
   | { connected: true; newsImage: string };
 
@@ -144,11 +173,39 @@ export function catalogEntryFor(
   };
 }
 
+/** The Worker may replace placeholder slugs, including those of parent categories. */
+export function savedWebsiteCatalog(
+  catalog: WebsiteCatalog,
+  slugRenames?: Record<string, string>,
+): WebsiteCatalog {
+  if (!slugRenames) return catalog;
+  const renamed = new Map(Object.entries(slugRenames));
+  const resolve = (slug: string) => renamed.get(slug) ?? slug;
+  const result = {
+    products: catalog.products.map((row) => ({
+      ...row,
+      slug: resolve(row.slug),
+      parent_slug: row.parent_slug && resolve(row.parent_slug),
+    })),
+    profiles: catalog.profiles.map((row) => ({
+      ...row,
+      slug: resolve(row.slug),
+    })),
+  };
+  if (!validCatalogReferences(result))
+    throw new Error("网站已保存，但返回的商品地址有冲突，请刷新目录核对。");
+  return result;
+}
+
 export function updateWebsiteCatalog(
   catalog: WebsiteCatalog,
   previous: CatalogEntry | null,
   entry: CatalogEntry | null,
 ): WebsiteCatalog {
+  if (!validCatalogReferences(catalog))
+    throw new Error(
+      "官网目录存在重复、缺失或循环引用，已阻止保存，请在网站后台核对。",
+    );
   const slug = previous?.product.slug ?? entry?.product.slug;
   if (!slug || (entry && slug !== entry.product.slug))
     throw new Error("商品 SEO 地址创建后不可更改。");
@@ -157,8 +214,9 @@ export function updateWebsiteCatalog(
     const { translationFallbacks: _fallbacks, ...profile } = record.profile;
     return { ...record, profile };
   };
+  const current = catalogEntryFor(catalog, slug);
   if (
-    JSON.stringify(savedFields(catalogEntryFor(catalog, slug))) !==
+    JSON.stringify(savedFields(current)) !==
     JSON.stringify(savedFields(previous))
   )
     throw new Error(
@@ -169,6 +227,21 @@ export function updateWebsiteCatalog(
   if (!entry && hasChildren)
     throw new Error("请先移走此分类下的商品，再删除分类。");
   if (entry) {
+    // The Worker removes category_content (SEO, FAQs, guides) when a profile
+    // is created. A category name must never be translated via a new profile.
+    const wasCategory =
+      previous &&
+      !previous.profile &&
+      (hasChildren ||
+        !previous.product.parent_slug ||
+        catalog.products.some(
+          (row) =>
+            row.slug === previous.product.parent_slug && !row.parent_slug,
+        ));
+    if (wasCategory && entry.profile)
+      throw new Error("分类译名由官网自动更新，不能将分类改为商品。");
+    if (previous?.profile && !entry.profile)
+      throw new Error("商品详情缺失，请刷新目录后重试。");
     const parents = new Map(
       catalog.products.map((row) => [row.slug, row.parent_slug]),
     );
@@ -180,8 +253,33 @@ export function updateWebsiteCatalog(
       visited.add(parent);
       parent = parents.get(parent) ?? null;
     }
-    if (!entry.product.name_en.trim() && !entry.product.name_zh.trim())
-      throw new Error("请填写英文名称。");
+    if (!entry.product.name_en.trim()) throw new Error("请填写英文名称。");
+    if (
+      !previous &&
+      !entry.profile &&
+      entry.product.parent_slug &&
+      parents.get(entry.product.parent_slug)
+    )
+      throw new Error("二级分类的上级必须是一级分类。");
+    const name = entry.product.name_en.trim();
+    entry = {
+      ...entry,
+      ...(entry.profile &&
+        current?.profile?.translations && {
+          profile: {
+            ...entry.profile,
+            translations: {
+              ...current.profile.translations,
+              ...entry.profile.translations,
+            },
+          },
+        }),
+      product: {
+        ...entry.product,
+        name_en: name,
+        name_zh: entry.product.name_zh.trim() || name,
+      },
+    };
   }
 
   return {

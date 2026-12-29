@@ -17,8 +17,10 @@ import {
   chatConversation,
   chatThread,
   chatThreads,
+  savedWebsiteCatalog,
   updateWebsiteCatalog,
   websiteCatalog,
+  websiteCatalogSaved,
   type WebsiteAdminAction,
   type WebsiteAdminResult,
 } from "../../shared/website/admin.js";
@@ -43,6 +45,7 @@ export class WebsiteInquiries {
       .digest("hex");
     if (this.editor?.fingerprint !== fingerprint)
       this.editor = { fingerprint, scope: randomUUID() };
+    return this.editor.scope;
   }
   editorScope() {
     return this.token ? this.editor?.scope : undefined;
@@ -115,25 +118,30 @@ export class WebsiteInquiries {
     }
     if (action.type === "login") {
       const generation = ++this.generation;
-      const authenticated = await this.authenticate(action.password);
+      const token = await this.authenticate(action.password);
       if (generation !== this.generation) return { connected: false };
-      if (!authenticated) throw new Error("网站后台密码不正确");
-      const { token, list } = authenticated;
-      if (!list) throw new Error("网站登录失效，请重试");
+      if (!token) throw new Error("网站后台密码不正确");
       if (this.credentials) {
         if (action.remember)
           this.credentials.setSecret(websitePasswordSecret, action.password);
         else this.credentials.deleteSecret(websitePasswordSecret);
       }
       this.token = token;
-      this.identifyEditor(action.password);
-      return { connected: true, list };
+      return {
+        connected: true,
+        editorScope: this.identifyEditor(action.password),
+      };
     }
 
     const generation = this.generation;
     if (!this.token) await this.restoreSession();
     if (!this.token || generation !== this.generation)
       return { connected: false };
+    // A workspace can open without loading any other admin module.
+    if (action.type === "session")
+      return this.editor
+        ? { connected: true, editorScope: this.editor.scope }
+        : { connected: false };
     const result = await this.read(action);
     if (result.connected || generation !== this.generation || !this.credentials)
       return result;
@@ -144,7 +152,10 @@ export class WebsiteInquiries {
   }
 
   private async read(
-    action: Exclude<WebsiteInquiriesRequest, { type: "login" | "logout" }>,
+    action: Exclude<
+      WebsiteInquiriesRequest,
+      { type: "login" | "logout" | "session" }
+    >,
   ): Promise<WebsiteInquiriesResult> {
     const token = this.token;
     const generation = this.generation;
@@ -175,10 +186,22 @@ export class WebsiteInquiries {
       );
       if (!parsed.success || parsed.data.slug !== action.slug)
         throw new Error("官网返回了无法识别的新闻译文。");
-      const { title, excerpt, bodyMarkdown: markdown } = parsed.data;
-      return generation === this.generation
-        ? { connected: true, publishedNewsText: { title, excerpt, markdown } }
-        : { connected: false };
+      if (generation !== this.generation) return { connected: false };
+      const {
+        title,
+        excerpt,
+        bodyMarkdown: markdown,
+        bodyLocale,
+      } = parsed.data;
+      // Public pages fall back to English even when returning HTTP 200.
+      // The editor must never save that fallback as translated content.
+      return {
+        connected: true,
+        publishedNewsText:
+          bodyLocale && bodyLocale !== action.language
+            ? null
+            : { title, excerpt, markdown },
+      };
     }
     if (action.type === "delete-news") {
       const step = "删除新闻";
@@ -217,9 +240,12 @@ export class WebsiteInquiries {
           // fresh placeholder so an occupied SEO slug produces a conflict.
           `${newsPath}/${encodeURIComponent(action.article.id ? action.article.slug : `__new-${randomUUID()}`)}`
         : newsPath;
-      const init = saving
-        ? { method: "PUT", body: JSON.stringify(action.article) }
-        : {};
+      const body = saving ? JSON.stringify(action.article) : undefined;
+      if (body && Buffer.byteLength(body, "utf8") > 2 * 1024 * 1024)
+        throw new Error(
+          "新闻和本次修改的译文超过官网的 2 MB 上限，请分次保存译文或精简正文。",
+        );
+      const init = body ? { method: "PUT", body } : {};
       const response = await this.request(path, init, token, step);
       if (generation !== this.generation) return { connected: false };
       if (response.status === 401) {
@@ -360,14 +386,13 @@ export class WebsiteInquiries {
       throw new Error("无法读取本机保存的登录信息，请重新登录");
     }
     if (!password) return;
-    const authenticated = await this.authenticate(password);
+    const token = await this.authenticate(password);
     if (generation !== this.generation) return;
-    if (!authenticated) {
+    if (!token) {
       this.credentials?.deleteSecret(websitePasswordSecret);
       throw new Error("网站后台密码已失效，请重新登录");
     }
-    if (!authenticated.list) throw new Error("暂时无法恢复网站会话，请重试");
-    this.token = authenticated.token;
+    this.token = token;
     this.identifyEditor(password);
   }
 
@@ -400,25 +425,17 @@ export class WebsiteInquiries {
     };
     const catalogPath = "/api/admin/product-catalog";
     const catalogReadPath = `${catalogPath}?translations=1`;
+    const readCatalog = () =>
+      fetchJson(catalogReadPath, {}, "读取网站商品", websiteCatalog, 20000);
     if (action.type === "product-catalog") {
-      const catalog = await fetchJson(
-        catalogReadPath,
-        {},
-        "读取网站商品",
-        websiteCatalog,
-      );
+      const catalog = await readCatalog();
       return catalog ? { connected: true, catalog } : { connected: false };
     }
     if (action.type === "product-save" || action.type === "product-delete") {
       if (this.savingCatalog) throw new Error("网站商品正在保存，请稍后再试。");
       this.savingCatalog = true;
       try {
-        const catalog = await fetchJson(
-          catalogReadPath,
-          {},
-          "读取网站商品",
-          websiteCatalog,
-        );
+        const catalog = await readCatalog();
         if (!catalog || generation !== this.generation)
           return { connected: false };
         const updated = updateWebsiteCatalog(
@@ -450,19 +467,30 @@ export class WebsiteInquiries {
                     ),
                 ),
               );
-              return { ...profile, translations: changed };
+              return Object.keys(changed).length
+                ? { ...profile, translations: changed }
+                : profile;
             },
           ),
         };
+        const body = JSON.stringify(payload);
+        if (Buffer.byteLength(body, "utf8") > 8 * 1024 * 1024)
+          throw new Error(
+            "商品目录超过官网的 8 MB 上限，请精简图片或文案后重试。",
+          );
         const saved = await fetchJson(
           catalogPath,
-          { method: "PUT", body: JSON.stringify(payload) },
+          { method: "PUT", body },
           "更新网站商品",
-          z.object({ ok: z.literal(true) }),
+          websiteCatalogSaved,
           45000,
         );
         return saved
-          ? { connected: true, catalog: updated }
+          ? {
+              connected: true,
+              catalog: savedWebsiteCatalog(updated, saved.slugRenames),
+              slugRenames: saved.slugRenames,
+            }
           : { connected: false };
       } finally {
         this.savingCatalog = false;
@@ -541,10 +569,7 @@ export class WebsiteInquiries {
       await this.readJson(response, "网站密码验证"),
     );
     if (!parsed.success) throw new Error("网站返回了无法识别的登录会话");
-    return {
-      token: parsed.data.token,
-      list: await this.list(parsed.data.token),
-    };
+    return parsed.data.token;
   }
 
   private async list(token: string) {
@@ -553,7 +578,18 @@ export class WebsiteInquiries {
     const parsed = websiteInquiryList.safeParse(
       await this.readJson(response, "读取网站留言"),
     );
-    if (!parsed.success) throw new Error("网站返回了无法识别的留言数据");
+    if (!parsed.success) {
+      const [section, index, field] = parsed.error.issues[0].path;
+      const location =
+        section === "inquiries" && typeof index === "number"
+          ? `第 ${index + 1} 条${typeof field === "string" ? "的 " + field + " 字段" : ""}`
+          : section === "summary"
+            ? "留言统计"
+            : "列表结构";
+      throw new Error(
+        `网站返回了无法识别的留言数据（${location}）。请刷新重试，其他网站功能仍可使用。`,
+      );
+    }
     return parsed.data;
   }
 

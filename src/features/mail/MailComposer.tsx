@@ -317,9 +317,7 @@ export function MailComposer({
             className="website-reply-inquiry-message"
             tabIndex={0}
             aria-label={showInquiryTranslation ? "留言译文" : "留言原文"}
-            lang={
-              showInquiryTranslation ? "zh-CN" : websiteReply.customer.locale
-            }
+            lang={showInquiryTranslation ? "zh-CN" : ""}
             key={showInquiryTranslation ? "translation" : "original"}
           >
             {showInquiryTranslation

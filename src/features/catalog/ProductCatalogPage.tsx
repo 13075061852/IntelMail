@@ -11,6 +11,7 @@ import { Select } from "../../components/Select";
 import {
   catalogCategoryName,
   catalogCategoryOptions,
+  catalogProductKey,
   catalogProductMatches,
   catalogProductName,
 } from "../../../shared/website/product-catalog";
@@ -218,7 +219,10 @@ export function ProductCatalogPage() {
           ) : catalog && items.length ? (
             <div className="product-card-grid">
               {items.map((item, index) => (
-                <article className="product-catalog-card" key={item.name}>
+                <article
+                  className="product-catalog-card"
+                  key={catalogProductKey(item)}
+                >
                   <ProductImage
                     key={item.imageUrl}
                     src={item.imageUrl}

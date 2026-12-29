@@ -277,6 +277,18 @@
   height: auto;
 }
 
+.website-contact-table th:first-child {
+  width: 26%;
+}
+
+.website-contact-table th:nth-child(2) {
+  width: 17%;
+}
+
+.website-contact-table th:nth-child(3) {
+  width: 20%;
+}
+
 .website-contact-table tbody tr {
   cursor: default;
 }
@@ -786,6 +798,33 @@
 
 .website-inquiry-hint {
   margin: 8px 0 0;
+}
+
+.website-inquiry-reading > .website-inquiry-hint {
+  margin: 0 0 10px;
+}
+
+@media (max-height: 650px) {
+  .website-inquiry-heading {
+    padding-block: 10px;
+    row-gap: 8px;
+  }
+
+  .website-inquiry-reading {
+    padding-block: 12px;
+  }
+
+  .website-inquiry-reading .website-inquiry-message {
+    margin-bottom: 14px;
+  }
+
+  .website-inquiry-reading .website-inquiry-message p {
+    margin-top: 8px;
+  }
+
+  .website-inquiry-meta {
+    row-gap: 6px;
+  }
 }
 
 .website-inquiry-message {

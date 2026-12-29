@@ -25,6 +25,7 @@ import {
   type CatalogEntry,
   type ProductProfile,
   type WebsiteAdminAction,
+  type WebsiteAdminResult,
   type WebsiteCatalog,
 } from "../../../shared/website/admin";
 import { websiteNewsImageUrl } from "../../../shared/website/news";
@@ -34,6 +35,7 @@ import {
 } from "../../../shared/website/product-gallery";
 import {
   productExtraLanguage,
+  productMaterialIndex,
   productTranslationTargets,
   websiteProductLanguage,
   websiteProductText,
@@ -99,8 +101,6 @@ const materialLabels = {
   ja: "素材",
   ko: "소재",
 } satisfies Record<WebsiteProductLanguage, string>;
-const materialPattern =
-  /^(?:材料|材质|面料|素材|材質|生地|소재|재질|materials?|matériaux?|matériau|werkstoff|materiales|materiais|material[ei])$/i;
 
 function CategoryColumn({
   title,
@@ -266,6 +266,19 @@ export function WebsiteProductsPanel({
     return result;
   }
 
+  function applyCatalog(
+    result: Extract<WebsiteAdminResult, { catalog: WebsiteCatalog }>,
+  ) {
+    setCatalog(result.catalog);
+    const renamed = new Map(Object.entries(result.slugRenames ?? {}));
+    const resolve = (slug: string) => renamed.get(slug) ?? slug;
+    if (renamed.size) {
+      setTopChoice((current) => current && resolve(current));
+      setSecondChoice(resolve);
+    }
+    return resolve;
+  }
+
   async function request(
     action: WebsiteAdminAction,
     replaceAt?: number,
@@ -283,27 +296,24 @@ export function WebsiteProductsPanel({
         return;
       }
       if ("catalog" in result) {
-        setCatalog(result.catalog);
+        const resolve = applyCatalog(result);
         if (action.type === "product-save") {
           stagedTranslations.current.delete(action.entry.product.slug);
           setTranslationFeedback(undefined);
           const saved = catalogEntryFor(
             result.catalog,
-            action.entry.product.slug,
+            resolve(action.entry.product.slug),
           );
-          if (saved) setSelection({ previous: saved, entry: saved });
+          if (!saved) throw new Error("网站已保存，请刷新目录核对商品地址。");
+          setSelection({ previous: saved, entry: saved });
           if (
-            saved &&
             isCategory &&
             action.previous?.product.parent_slug !== saved.product.parent_slug
           ) {
             const parent = saved.product.parent_slug;
             if (!parent) chooseTop(saved.product.slug);
             else {
-              const root = topCategories.find(
-                (row) => row.slug === parent || belongsTo(parent, row.slug),
-              );
-              if (root) chooseTop(root.slug);
+              chooseTop(parent);
               setSecondChoice(saved.product.slug);
             }
           }
@@ -482,19 +492,14 @@ export function WebsiteProductsPanel({
     };
     try {
       if (isCategory) {
+        // Only legacy categories already backed by a profile have a place
+        // to store manual translations. Modern category names use the site's job.
+        if (!target.previous?.profile || !draft.profile) return;
         const names = await api.translateWebsiteCategory({
           name,
           modelSelection: defaultModel,
         });
         if (session.aborted) return;
-        updated = {
-          ...draft,
-          // The website stores additional names in profiles, including for categories with no children.
-          profile: {
-            ...profile,
-            gallery_json: JSON.stringify({ ...gallery.fields, category: true }),
-          },
-        };
         for (const target of productExtraLanguage.options)
           updated = withWebsiteProductText(updated, updated.profile!, target, {
             name: names[target],
@@ -538,9 +543,12 @@ export function WebsiteProductsPanel({
       }
       if (!("catalog" in result))
         throw new Error("网站未确认保存，可以手动重试保存。");
-      const saved = catalogEntryFor(result.catalog, updated.product.slug);
+      const resolve = applyCatalog(result);
+      const saved = catalogEntryFor(
+        result.catalog,
+        resolve(updated.product.slug),
+      );
       if (!saved) throw new Error("保存后未找到商品，可以手动重试保存。");
-      setCatalog(result.catalog);
       finish(
         saved,
         { status: `已同步 ${productTranslationTargets.length} 种译文` },
@@ -622,8 +630,11 @@ export function WebsiteProductsPanel({
       : selection?.newCategoryLevel);
   const localizedText = draft && websiteProductText(draft, language);
   const specs = localizedText?.specs ?? [];
-  const materialIndex = specs.findIndex(({ label }) =>
-    materialPattern.test(label.trim()),
+  const materialIndex = productMaterialIndex(
+    specs,
+    draft && language !== "en"
+      ? websiteProductText(draft, "en").specs
+      : undefined,
   );
   function updateGallery(images: string[], scenes = gallery.scenes) {
     patchProfile({
@@ -679,7 +690,9 @@ export function WebsiteProductsPanel({
       return;
     const discard = dirty ? "当前未保存的修改也会放弃。" : "";
     if (
-      window.confirm(`确定从网站删除「${nameOf(entry.product)}」？${discard}`)
+      window.confirm(
+        `确定从网站删除「${nameOf(entry.product)}」及其品类介绍、常见问题和 SEO 设置？${discard}`,
+      )
     )
       void request({ type: "product-delete", previous: entry });
   }
@@ -702,6 +715,8 @@ export function WebsiteProductsPanel({
         <select
           id="website-product-parent"
           value={draft.product.parent_slug ?? ""}
+          disabled={selection?.newCategoryLevel === "top"}
+          required={selection?.newCategoryLevel === "second"}
           onChange={(event) =>
             patchProduct({ parent_slug: event.target.value || null })
           }
@@ -710,6 +725,7 @@ export function WebsiteProductsPanel({
           {categories
             .filter(
               (row) =>
+                (!isCategory || !row.parent_slug) &&
                 row.slug !== draft.product.slug &&
                 !belongsTo(row.slug, draft.product.slug),
             )
@@ -744,7 +760,8 @@ export function WebsiteProductsPanel({
     </div>
   );
 
-  const translationButton = draft && (
+  const automaticCategoryName = isCategory && !selection?.previous?.profile;
+  const translationButton = draft && !automaticCategoryName && (
     <button
       className="button primary website-product-translate"
       type="button"
@@ -861,7 +878,7 @@ export function WebsiteProductsPanel({
             <label>
               英文名称
               <input
-                required={!selection.previous}
+                required
                 value={draft.product.name_en}
                 onChange={(event) =>
                   patchProduct({ name_en: event.target.value })
@@ -1129,7 +1146,16 @@ export function WebsiteProductsPanel({
       </div>
       {isCategory ? (
         <footer className="website-category-footer">
-          <small role="status">{notice}</small>
+          <small
+            role="status"
+            title={
+              automaticCategoryName
+                ? "官网配置翻译模型后，定时任务会根据英文名称更新译名。"
+                : undefined
+            }
+          >
+            {notice || (automaticCategoryName && "译名由官网自动更新")}
+          </small>
           <div className="website-category-editor-actions">
             {translationButton}
             <button
@@ -1319,7 +1345,11 @@ export function WebsiteProductsPanel({
             })}
             {!filtered.length && (
               <p className="website-admin-empty">
-                {catalog ? "暂无匹配的商品" : "正在读取网站商品…"}
+                {catalog
+                  ? "暂无匹配的商品"
+                  : error
+                    ? "目录未加载，请刷新重试"
+                    : "正在读取网站商品…"}
               </p>
             )}
           </div>

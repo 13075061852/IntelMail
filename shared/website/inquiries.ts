@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { contentLanguage } from "../content-languages.js";
+import { websiteSourceLocale } from "./contact-source.js";
 import {
   websiteNewsSave,
   type WebsiteNewsArticle,
@@ -14,6 +15,7 @@ const visitRange = z.literal(websiteVisitRanges);
 export type WebsiteVisitRange = z.infer<typeof visitRange>;
 export const websiteInquiriesRequest = z.discriminatedUnion("type", [
   ...websiteAdminActions,
+  z.object({ type: z.literal("session") }),
   z.object({
     type: z.literal("login"),
     password: z.string().trim().min(1).max(4096),
@@ -54,10 +56,16 @@ export const websiteInquiryList = z.object({
       email: z.string(),
       phone: z.string().nullish(),
       company: z.string().nullish(),
+      category_slug: z.string().nullish(),
+      country: z.string().nullish(),
+      city: z.string().nullish(),
+      source_page: z.string().nullish(),
+      source_button: z.string().nullish(),
+      wholesale_email_status: z.string().nullish(),
       message: z.string(),
       message_zh: z.string().nullish(),
       message_zh_source: z.string().nullish(),
-      locale: z.enum(["zh", "en"]),
+      locale: websiteSourceLocale,
       status: z.enum(websiteInquiryStatuses).nullish(),
       created_at: z.string(),
     }),
@@ -73,7 +81,7 @@ export const websiteSubscriptions = z.object({
     z.object({
       id: inquiryId,
       email: z.string(),
-      locale: z.enum(["zh", "en"]),
+      locale: websiteSourceLocale,
       source: z.string().nullish(),
       status: z.enum(websiteInquiryStatuses).nullish(),
       created_at: z.string(),
@@ -114,10 +122,11 @@ export type WebsiteInquiriesRequest = z.infer<typeof websiteInquiriesRequest>;
 export type WebsiteInquiriesResult =
   | WebsiteAdminResult
   | { connected: false }
-  | { connected: true; list: WebsiteInquiryList; editorScope?: string }
+  | { connected: true; editorScope: string }
+  | { connected: true; list: WebsiteInquiryList }
   | { connected: true; subscriptions: WebsiteSubscriptions }
   | { connected: true; analytics: WebsiteAnalytics }
   | { connected: true; articles: WebsiteNewsArticle[] }
-  | { connected: true; publishedNewsText: WebsiteNewsTranslation }
+  | { connected: true; publishedNewsText: WebsiteNewsTranslation | null }
   | { connected: true; article: WebsiteNewsArticle }
   | { connected: true; deletedSlug: string };

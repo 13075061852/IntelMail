@@ -35,6 +35,10 @@ export const mailbox: Scenario = async (desktop) => {
   await expect(select).toContainText("inbox-a@example.com");
   for (const width of [800, 1058, 1440]) {
     await page.setViewportSize({ width, height: 930 });
+    // On expanding to desktop width, measure after the sidebar has reopened.
+    await page.locator(".sidebar").evaluate(async (sidebar) => {
+      await Promise.allSettled(sidebar.getAnimations().map((a) => a.finished));
+    });
     const label = select.locator(".select-value");
     await expect(label).toBeVisible();
     const layout = await label.evaluate((el) => {
@@ -47,9 +51,10 @@ export const mailbox: Scenario = async (desktop) => {
         search: input.clientWidth,
       };
     });
-    assert.equal(layout.clipped, false);
-    assert.equal(layout.height, 38);
-    assert.ok(layout.search >= 120);
+    const detail = `Mailbox toolbar at ${width}px: ${JSON.stringify(layout)}`;
+    assert.equal(layout.clipped, false, detail);
+    assert.equal(layout.height, 38, detail);
+    assert.ok(layout.search >= 120, detail);
     if (width === 1058) await capture(page, "mailbox-switcher");
   }
   const accountWidth = () => select.evaluate((el) => el.clientWidth);

@@ -193,6 +193,8 @@
   }
   .sidebar {
     padding: 22px 12px 10px;
+    /* Collapse immediately at the locked width so toolbars never lose 140px mid-resize. */
+    transition: none;
   }
   .brand > span:last-child,
   .sidebar-nav-label,

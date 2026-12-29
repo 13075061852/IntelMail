@@ -31,6 +31,7 @@ import {
   type WebsiteNewsWritten,
 } from "../../shared/website/news.js";
 import {
+  contentLanguage,
   contentLanguageName,
   contentLanguageOptions,
   type ContentLanguage,
@@ -80,7 +81,10 @@ export class WebsiteComposer {
           model,
           websiteReplyPrompt,
           {
-            customer: request.customer,
+            customer: {
+              ...request.customer,
+              locale: contentLanguage.safeParse(request.customer.locale).data,
+            },
             targetLanguage:
               request.targetLanguage &&
               contentLanguageName(request.targetLanguage),

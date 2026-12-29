@@ -26,6 +26,8 @@ import {
 } from "react";
 import type { SenderAccount } from "../../../shared/domain";
 import type { ModelSelection } from "../../../shared/auth";
+import { websiteReplySubject } from "../../../shared/website/contact-source";
+import { inquirySource, matchesInquiry } from "./inquiry-source";
 import {
   defaultSubscriptionThanks,
   type SubscriptionThanksStatus,
@@ -158,6 +160,7 @@ export function WebsiteInquiriesPage({
   const [tab, setTab] = useState<ContactTab>("list");
   const [days, setDays] = useState<WebsiteVisitRange>(30);
   const [busy, setBusy] = useState(false);
+  const [connected, setConnected] = useState(false);
   const [sessionChecked, setSessionChecked] = useState(!isDesktop);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -175,6 +178,7 @@ export function WebsiteInquiriesPage({
     (logout = false) => {
       productSession.current.abort();
       productSession.current = new AbortController();
+      setConnected(false);
       setList(undefined);
       onPendingCount(0);
       onChatUnread(0);
@@ -213,9 +217,9 @@ export function WebsiteInquiriesPage({
             setError(
               "网站会话已过期。重新登录后可以更新留言状态，邮件无需重发。",
             );
-          else if (action.type !== "logout" && action.type !== "list")
+          else if (action.type !== "logout" && action.type !== "session")
             setError("网站会话已过期，请重新登录。");
-        } else if ("list" in next) {
+        } else if ("editorScope" in next) {
           const scope = next.editorScope;
           if (scopeRef.current && scopeRef.current !== scope) {
             clearWebsiteDraftMarkers();
@@ -225,19 +229,12 @@ export function WebsiteInquiriesPage({
           }
           scopeRef.current = scope;
           setEditorScope(scope);
+          setConnected(true);
+          // Read the currently visible module, even if it changed during login.
+          refreshPending.current = true;
+        } else if ("list" in next) {
           setList(next.list);
           onPendingCount(websitePendingCount(next.list));
-          if (newsMode) {
-            const readRevision = newsRevision.current;
-            const news = await api.websiteInquiries({ type: "news" });
-            if (
-              news.connected &&
-              "articles" in news &&
-              readRevision === newsRevision.current
-            )
-              setArticles(news.articles);
-            if (!news.connected) clearSession();
-          }
         } else if ("subscriptions" in next) {
           setSubscriptions(next.subscriptions);
         } else if ("analytics" in next) {
@@ -266,7 +263,6 @@ export function WebsiteInquiriesPage({
       setArticles,
       newsRemoved,
       newsSaved,
-      newsMode,
       onPendingCount,
     ],
   );
@@ -274,10 +270,10 @@ export function WebsiteInquiriesPage({
   const requestFor = (next: ContactTab): WebsiteInquiriesRequest =>
     next === "analytics" ? { type: "analytics", days } : { type: next };
   const refreshVisibleTab = useEffectEvent(() => {
-    if (adminMode) {
-      if (!list) void run({ type: "list" });
-    } else
-      void run(newsMode ? { type: list ? "news" : "list" } : requestFor(tab));
+    if (!connected) void run({ type: "session" });
+    else if (!adminMode)
+      void run(newsMode ? { type: "news" } : requestFor(tab));
+    else setError("");
   });
   const refreshChangedCount = useEffectEvent(() => {
     if (
@@ -303,7 +299,7 @@ export function WebsiteInquiriesPage({
     if (!refreshPending.current || busy || inFlight.current) return;
     refreshPending.current = false;
     refreshVisibleTab();
-  }, [active, newsMode, adminMode, busy]);
+  }, [active, newsMode, adminMode, busy, connected]);
   useEffect(() => {
     if (!active || !isDesktop) return;
     let current = true;
@@ -346,15 +342,7 @@ export function WebsiteInquiriesPage({
     list?.inquiries.filter(
       (row) =>
         (filter === filters[0].value || statusOf(row) === filter) &&
-        (!search ||
-          [
-            row.name,
-            row.email,
-            row.phone,
-            row.company,
-            row.message,
-            translationOf(row),
-          ].some((field) => field?.toLowerCase().includes(search))),
+        (!search || matchesInquiry(row, search, translationOf(row))),
     ) ?? [];
   const selected = rows.find((row) => row.id === selectedId) ?? rows[0];
   const translationState = selected
@@ -444,7 +432,7 @@ export function WebsiteInquiriesPage({
                 ? "新闻发布"
                 : "网站联系"}
         </h1>
-        {list && (
+        {connected && (
           <div className="heading-actions">
             <button
               className="button"
@@ -479,7 +467,7 @@ export function WebsiteInquiriesPage({
         {editorScope && (productsOpened || adminMode === "products") && (
           <Activity
             key={editorScope}
-            mode={list && adminMode === "products" ? "visible" : "hidden"}
+            mode={connected && adminMode === "products" ? "visible" : "hidden"}
           >
             <Suspense
               fallback={
@@ -495,7 +483,7 @@ export function WebsiteInquiriesPage({
             </Suspense>
           </Activity>
         )}
-        {list && error && (
+        {connected && error && (
           <p className="website-inquiries-error" role="alert">
             {error}
           </p>
@@ -505,7 +493,7 @@ export function WebsiteInquiriesPage({
             <Loader2 size={16} className="spin" aria-hidden="true" />{" "}
             正在读取网站数据…
           </p>
-        ) : !list ? (
+        ) : !connected ? (
           <div className="website-inquiries-login">
             <div className="website-inquiries-login-card">
               <div className="website-inquiries-login-icon">
@@ -559,7 +547,7 @@ export function WebsiteInquiriesPage({
                     <button
                       className="button"
                       type="button"
-                      onClick={() => void run({ type: "list" })}
+                      onClick={() => void run({ type: "session" })}
                     >
                       重试连接
                     </button>
@@ -632,7 +620,7 @@ export function WebsiteInquiriesPage({
                   )}
                 </button>
               ))}
-              {tab === "list" && (
+              {tab === "list" && list && (
                 <div
                   className="website-inbox-toolbar"
                   role="search"
@@ -720,6 +708,12 @@ export function WebsiteInquiriesPage({
                 }
                 busy={busy}
               />
+            ) : !list ? (
+              busy && (
+                <p className="website-contact-loading" role="status">
+                  正在读取留言…
+                </p>
+              )
             ) : (
               <div className="website-inquiries-split">
                 <div className="website-inquiries-inbox">
@@ -748,6 +742,11 @@ export function WebsiteInquiriesPage({
                               {statusOf(row)}
                             </span>
                             <span className="website-inquiry-preview">
+                              {row.country
+                                ? "批发询价 · "
+                                : row.category_slug
+                                  ? "品类询盘 · "
+                                  : ""}
                               {row.message}
                             </span>
                           </span>
@@ -805,10 +804,7 @@ export function WebsiteInquiriesPage({
             account={sender.email}
             websiteReply={{
               to: reply.email,
-              subject:
-                reply.locale === "zh"
-                  ? "关于您在 Dawnrise Camp 的留言"
-                  : "Your inquiry to Dawnrise Camp",
+              subject: websiteReplySubject(reply.locale),
               messageTranslation:
                 translationOf(reply) ??
                 (replyTranslation && "text" in replyTranslation
@@ -817,7 +813,7 @@ export function WebsiteInquiriesPage({
               receivedAt: formatTime(reply.created_at),
               customer: {
                 name: reply.name,
-                company: reply.company ?? "",
+                company: inquirySource(reply).company,
                 locale: reply.locale,
                 message: reply.message,
               },
@@ -862,6 +858,7 @@ function InquiryDetail({
       ? translationState.text
       : undefined);
   const status = statusOf(inquiry);
+  const source = inquirySource(inquiry);
   const initials = inquiry.name
     .trim()
     .split(/\s+/)
@@ -917,10 +914,8 @@ function InquiryDetail({
         )}
         <div className="website-inquiry-message">
           <section aria-label="留言原文">
-            <h3>留言原文</h3>
-            <p lang={inquiry.locale === "zh" ? "zh-CN" : undefined}>
-              {inquiry.message}
-            </p>
+            <h3>{source.title ? `${source.title} · 留言原文` : "留言原文"}</h3>
+            <p lang="">{inquiry.message}</p>
           </section>
           <section aria-label="中文译文" lang="zh-CN">
             <h3>中文译文</h3>
@@ -949,22 +944,28 @@ function InquiryDetail({
         <section className="website-inquiry-contact" aria-label="联系信息">
           <h3>联系信息</h3>
           <dl className="website-inquiry-meta">
-            <div>
-              <dt>公司</dt>
-              <dd>{inquiry.company || "—"}</dd>
-            </div>
+            {source.company && (
+              <div>
+                <dt>公司</dt>
+                <dd>{source.company}</dd>
+              </div>
+            )}
             <div>
               <dt>留言时间</dt>
               <dd>{formatTime(inquiry.created_at)}</dd>
             </div>
-            <div>
-              <dt>电话</dt>
-              <dd>{inquiry.phone || "—"}</dd>
-            </div>
-            <div>
-              <dt>来源</dt>
-              <dd>{inquiry.locale === "zh" ? "中文页面" : "英文页面"}</dd>
-            </div>
+            {inquiry.phone && (
+              <div>
+                <dt>电话</dt>
+                <dd>{inquiry.phone}</dd>
+              </div>
+            )}
+            {source.details.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
           </dl>
         </section>
       </div>

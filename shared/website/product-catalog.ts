@@ -22,6 +22,10 @@ export function catalogProductName(product: CatalogProduct) {
   return product.nameZh || product.name;
 }
 
+export function catalogProductKey(product: CatalogProduct) {
+  return product.slug ? `slug:${product.slug}` : `name:${product.name}`;
+}
+
 export function catalogCategoryName(product: CatalogProduct) {
   return product.categoryZh || product.category;
 }

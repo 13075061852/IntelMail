@@ -4,7 +4,7 @@
 
 ## 填写本次更新内容
 
-1. 确定下一版本号，同步更新 `package.json` 和 `package-lock.json`。打开 [build/release-notes.md](../build/release-notes.md)，将首行的 `<!-- IntelMail v0.1.25 -->` 改为对应版本，替换下方的改动列表。每项一行，写清用户可见的变化和需要留意的操作。全文最多 5,000 个字符。
+1. 确定下一版本号，同步更新 `package.json` 和 `package-lock.json`。打开 [build/release-notes.md](../build/release-notes.md)，将首行的 `<!-- IntelMail v0.1.26 -->` 改为对应版本，替换下方的改动列表。每项一行，写清用户可见的变化和需要留意的操作。全文最多 5,000 个字符。
 2. Windows 打包会将该文件写入 `latest.yml` 的 `releaseNotes`。发布脚本也用同一份说明创建 GitHub 草稿。重试时会保留已有草稿的手工修改，客户端优先使用更新清单中的说明。发布前请核对二者是否一致。
 3. 首行版本标记不会显示在弹窗中。客户端以纯文本显示说明，保留分行，不加载其中的外部图片。没有清单说明的旧发行版可使用 GitHub 发布正文，两者均为空时提供发布页入口。
 4. 修改说明后应重新打包并复核整套文件。不要只替换发布页正文来更改已嵌入清单的内容。可用 `npm run test:desktop:built -- --case=updates` 在构建后演练发现新版、推迟、后台下载、重试和确认安装。演练使用本地传输替身，安装动作只计数。

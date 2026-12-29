@@ -23,6 +23,8 @@ npm run dev:desktop
 | `npm test` | 运行 Node 测试，可独立于桌面验收执行 |
 | `npm run test:desktop` | 重新构建并运行全部桌面场景 |
 | `npm run test:desktop:built -- --case=approval` | 复用上次构建，单独验证审批与草稿编辑 |
+| `npm run test:desktop:built -- --case=website` | 在隔离的桌面环境验证登录、网站商品、多语言询盘、订阅和新闻编辑 |
+| `node --import tsx tests/website-worker.mjs ../dawnrisecamp-new` | 可选联调。指定已安装依赖的官网仓库路径，用官网源码和迁移在本地启动临时 Worker、D1、R2，禁止对外请求，不使用线上配置 |
 | `npm run benchmark` | 使用临时数据库测量导入、单行写入、增量同步、批量取消与图片去重 |
 | `npm run build`，`npm start` | 先构建生产资源，再启动桌面应用 |
 | `npm run format`，`npm run format:check` | 分别写入格式和只读检查格式 |

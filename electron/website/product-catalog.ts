@@ -6,8 +6,10 @@
  * fetch goes direct, which fails on networks where workers.dev is blocked
  * while the rest of the app (mail, model APIs) still works.
  */
-import { net } from "electron";
-import { websiteNewsImageUrl } from "../../shared/website/news.js";
+import {
+  websiteApiOrigin,
+  websiteNewsImageUrl,
+} from "../../shared/website/news.js";
 import type { Store } from "../store.js";
 import {
   catalogNamesBySlug,
@@ -19,13 +21,10 @@ export type {
   ProductCatalog,
 } from "../../shared/website/product-catalog.js";
 
-export const dawnriseProductCatalogUrl =
-  "https://dawnrisecamp-api.743122882.workers.dev/api/bootstrap?lang=en";
-
-const chineseProductCatalogUrl = dawnriseProductCatalogUrl.replace(
-  "lang=en",
-  "lang=zh&lite=1",
-);
+const catalogUrl = (lang: "en" | "zh") =>
+  `${websiteApiOrigin}/api/bootstrap?lang=${lang}&lite=1&categoryPages=0`;
+export const dawnriseProductCatalogUrl = catalogUrl("en");
+const legacyCatalogUrl = `${websiteApiOrigin}/api/bootstrap?lang=en`;
 type CatalogNode = { name?: unknown; slug?: unknown; children?: unknown };
 
 function text(value: unknown) {
@@ -34,6 +33,7 @@ function text(value: unknown) {
 
 /** One retry: the feed is a single request and transient DNS/TLS resets are common. */
 async function requestCatalog(url: string) {
+  const { net } = await import("electron");
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -58,8 +58,7 @@ async function requestCatalog(url: string) {
   );
 }
 
-async function readCatalog(url: string) {
-  const response = await requestCatalog(url);
+async function readCatalog(response: Response) {
   if (!response.ok) throw new Error(`产品目录接口返回 ${response.status}`);
   const data = (await response.json()) as {
     products?: unknown;
@@ -74,7 +73,14 @@ async function readCatalog(url: string) {
 }
 
 type CatalogProfile = {
-  gallery?: { studio?: unknown; images?: unknown[]; lifestyle?: unknown };
+  gallery?: {
+    studio?: unknown;
+    images?: unknown[];
+    lifestyle?: unknown;
+    sceneImages?: unknown[];
+    scenes?: unknown[];
+    category?: boolean;
+  };
   subtitle?: unknown;
   featureTitle?: unknown;
   featureBody?: unknown;
@@ -110,15 +116,19 @@ function profileDetails(profile?: CatalogProfile) {
 /** Both locales use the same stable website product and category slugs. */
 export async function fetchDawnriseProductCatalog(
   previous?: ProductCatalog,
+  request: (url: string) => Promise<Response> = requestCatalog,
 ): Promise<ProductCatalog> {
   const [{ roots, profiles }, chinese] = await Promise.all([
-    readCatalog(dawnriseProductCatalogUrl),
-    readCatalog(chineseProductCatalogUrl).catch(() => undefined),
+    request(dawnriseProductCatalogUrl).then(readCatalog),
+    request(catalogUrl("zh"))
+      .then(readCatalog)
+      .catch(() => undefined),
   ]);
   const chineseNames = catalogNamesBySlug(chinese?.roots);
   const hasChinese = chineseNames.size > 0;
   const cachedItems = new Map(previous?.items.map((item) => [item.slug, item]));
   const categories = new Set<string>();
+  const seenSlugs = new Set<string>();
   const products: string[] = [];
   const items: CatalogProduct[] = [];
   const walk = (
@@ -138,34 +148,40 @@ export async function fetchDawnriseProductCatalog(
       children.forEach((child) =>
         walk(child, depth + 1, name || category, name ? slug : categorySlug),
       );
-    } else if (name && !products.includes(name)) {
-      const profile = profiles?.[slug];
-      const image = text(
-        profile?.gallery?.studio ||
-          profile?.gallery?.images?.[0] ||
-          profile?.gallery?.lifestyle,
-      );
-      const galleryUrls = [
-        profile?.gallery?.lifestyle,
-        ...(Array.isArray(profile?.gallery?.images)
-          ? profile.gallery.images.slice(0, 6)
-          : []),
-      ].flatMap((value) => {
-        const url = websiteNewsImageUrl(text(value));
-        return url ? [url] : [];
-      });
+    } else if (name && slug && !seenSlugs.has(slug)) {
+      // Empty categories also have no children; only profiles are products.
+      const profile = Object.hasOwn(profiles, slug)
+        ? profiles[slug]
+        : undefined;
+      if (!profile || profile.gallery?.category === true) return;
+      seenSlugs.add(slug);
+      const gallery = profile.gallery;
+      const images = (list: unknown) =>
+        Array.isArray(list) ? list.slice(0, 6) : [];
+      const urls = (values: unknown[]) =>
+        values.flatMap((value) => {
+          const url = websiteNewsImageUrl(text(value));
+          return url ? [url] : [];
+        });
+      const details = images(gallery?.images);
+      const scenes = [
+        ...images(gallery?.sceneImages),
+        ...images(gallery?.scenes),
+        gallery?.lifestyle,
+      ];
+      const galleryUrls = urls([...scenes, ...details]);
       const cached = !hasChinese && slug ? cachedItems.get(slug) : undefined;
       products.push(name.slice(0, 240));
       items.push({
         name: name.slice(0, 240),
         category: category || "其他产品",
-        slug: slug || undefined,
+        slug,
         nameZh: chineseNames.get(slug)?.slice(0, 240) ?? cached?.nameZh,
         categoryZh:
           chineseNames.get(categorySlug)?.slice(0, 160) ?? cached?.categoryZh,
         detailsZh: profileDetails(chinese?.profiles[slug]) ?? cached?.detailsZh,
-        imageUrl: websiteNewsImageUrl(image),
-        galleryUrls: [...new Set(galleryUrls)],
+        imageUrl: urls([gallery?.studio, ...details, ...scenes])[0],
+        galleryUrls: [...new Set(galleryUrls)].slice(0, 7),
         details: profileDetails(profile),
       });
     }
@@ -175,9 +191,9 @@ export async function fetchDawnriseProductCatalog(
   return {
     sourceUrl: dawnriseProductCatalogUrl,
     fetchedAt: new Date().toISOString(),
-    categories: [...categories].slice(0, 40),
-    products: products.slice(0, 160),
-    items: items.slice(0, 160),
+    categories: [...categories],
+    products,
+    items,
   };
 }
 
@@ -203,7 +219,8 @@ export class ProductCatalogCache {
           ? (JSON.parse(stored) as ProductCatalog)
           : undefined;
         if (
-          parsed?.sourceUrl === dawnriseProductCatalogUrl &&
+          (parsed?.sourceUrl === dawnriseProductCatalogUrl ||
+            parsed?.sourceUrl === legacyCatalogUrl) &&
           parsed.items?.length
         )
           this.catalog = parsed;
@@ -243,21 +260,29 @@ export class ProductCatalogCache {
       catalog && {
         sourceUrl: catalog.sourceUrl,
         fetchedAt: catalog.fetchedAt,
-        categories: catalog.categories,
-        products: catalog.products,
-        items: catalog.items.map(({ name, category, imageUrl }) => ({
-          name,
-          category,
-          imageUrl,
-        })),
+        // Limit model context only; the operator sees the complete catalog.
+        categories: catalog.categories.slice(0, 40),
+        products: catalog.products.slice(0, 160),
+        items: catalog.items
+          .slice(0, 160)
+          .map(({ name, category, imageUrl }) => ({
+            name,
+            category,
+            imageUrl,
+          })),
       }
     );
   }
 
-  async forNews(name: string) {
-    const cached = this.cached()?.items.find((item) => item.name === name);
-    const product =
-      cached ?? (await this.refresh()).items.find((item) => item.name === name);
+  async forNews(name: string, slug?: string) {
+    const find = (catalog?: ProductCatalog) => {
+      if (slug) return catalog?.items.find((item) => item.slug === slug);
+      const matches = catalog?.items.filter((item) => item.name === name);
+      if (matches && matches.length > 1)
+        throw new Error("有多款同名产品，请重新选择。");
+      return matches?.[0];
+    };
+    const product = find(this.cached()) ?? find(await this.refresh());
     if (!product) throw new Error("产品已不在目录中，请重新选择");
     const { category, imageUrl, galleryUrls, details } = product;
     return { name: product.name, category, imageUrl, galleryUrls, details };

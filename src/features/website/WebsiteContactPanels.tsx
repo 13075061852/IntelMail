@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Loader2, Search } from "lucide-react";
+import { websiteLanguageLabel } from "../../../shared/website/contact-source";
 import {
   websiteVisitRanges,
   type WebsiteAnalytics,
@@ -21,8 +22,10 @@ const sources = new Map([
   ["home-subscribe-email", "首页订阅"],
   ["about-subscribe-email", "关于页订阅"],
   ["product-subscribe-email", "产品页订阅"],
-  ["quality-subscribe-email", "品控页订阅"],
+  ["quality-subscribe-email", "OEM / ODM 页订阅"],
 ]);
+const subscriptionSource = (source?: string | null) =>
+  sources.get(source ?? "") ?? (source || "网站订阅");
 const rangeOptions = websiteVisitRanges.map((days) => ({
   value: String(days),
   label: `最近 ${days} 天`,
@@ -51,7 +54,12 @@ export function WebsiteSubscriptionsPanel({
   if (!rows) return busy ? <LoadingData /> : null;
   const query = search.trim().toLowerCase();
   const filtered = rows.filter((row) =>
-    row.email.toLowerCase().includes(query),
+    [
+      row.email,
+      websiteLanguageLabel(row.locale),
+      row.locale,
+      subscriptionSource(row.source),
+    ].some((value) => value.toLowerCase().includes(query)),
   );
   return (
     <>
@@ -60,8 +68,8 @@ export function WebsiteSubscriptionsPanel({
           <Search size={16} aria-hidden="true" />
           <input
             type="search"
-            aria-label="搜索订阅邮箱"
-            placeholder="搜索订阅邮箱"
+            aria-label="搜索订阅邮箱、语言或来源"
+            placeholder="搜索邮箱、语言或来源"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
@@ -78,7 +86,7 @@ export function WebsiteSubscriptionsPanel({
                 <th>邮箱</th>
                 <th>订阅时间</th>
                 <th>来源</th>
-                <th>语言</th>
+                <th>页面语言</th>
                 <th>状态</th>
                 <th>感谢信</th>
               </tr>
@@ -91,11 +99,8 @@ export function WebsiteSubscriptionsPanel({
                   <tr key={row.id}>
                     <td>{row.email}</td>
                     <td>{formatTime(row.created_at)}</td>
-                    <td>
-                      {sources.get(row.source ?? "") ??
-                        (row.source || "网站订阅")}
-                    </td>
-                    <td>{row.locale === "zh" ? "中文" : "英文"}</td>
+                    <td>{subscriptionSource(row.source)}</td>
+                    <td>{websiteLanguageLabel(row.locale)}</td>
                     <td>
                       <span
                         className="website-inquiry-status"

@@ -208,6 +208,7 @@ export const websitePublishedNewsText = localizedArticle
   .extend({
     slug: z.string(),
     bodyMarkdown: z.string(),
+    bodyLocale: contentLanguage.optional(),
   });
 const keepNewsMedia =
   "Copy every link and image destination verbatim, including all https://im.invalid/ placeholders and repeated occurrences. Keep their Markdown syntax and placement. Translate visible link and image text.";
@@ -353,6 +354,7 @@ const instruction = z.string().trim().min(1).max(websiteNewsBriefLimit);
 export const websiteNewsWrite = z.object({
   requestId: z.uuid(),
   productName: z.string().trim().min(1).max(240),
+  productSlug: z.string().trim().min(1).max(200).optional(),
   brief: z.string().trim().max(websiteNewsBriefLimit),
   referenceId: articleId.optional(),
   editingId: articleId.optional(),
@@ -362,6 +364,7 @@ export const websiteNewsWrite = z.object({
 export const websiteNewsIllustrate = z.object({
   requestId: websiteNewsWrite.shape.requestId,
   productName: websiteNewsWrite.shape.productName,
+  productSlug: websiteNewsWrite.shape.productSlug,
   titleEn: generatedArticle.shape.titleEn,
   excerptEn: generatedArticle.shape.excerptEn,
   instruction: instruction.optional(),

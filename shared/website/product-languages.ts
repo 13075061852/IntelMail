@@ -16,6 +16,29 @@ export const productLanguageText = z.object({
   specs: z.array(spec).max(150),
 });
 export type ProductLanguageText = z.infer<typeof productLanguageText>;
+const materialLabels = [
+  /^(?:materials?|fabrics?|材料|面料|材质|matériaux?|matériel|tissu|tejido|stoff|werkstoff|素材|材質|生地|소재|재질|tessuto|materiais|materiales|material[ei])$/i,
+  /^(?:(?:outer|canopy|tent|shell|flysheet|rainfly|body|main) (?:fabric|material)s?|(?:外帐|外层|篷布|帐篷)(?:面料|材料|材质))$/i,
+  /^(?:outer|canopy|外帐|篷布|外层)$/i,
+];
+
+export function productMaterialIndex(
+  specs: ProductLanguageText["specs"],
+  english?: ProductLanguageText["specs"],
+) {
+  for (const pattern of materialLabels) {
+    const matches = ({ label }: { label: string }) =>
+      pattern.test(label.trim());
+    const index = specs.findIndex(matches);
+    if (index >= 0) return index;
+    // Only align translated specs when the lists still correspond.
+    if (english?.length === specs.length) {
+      const source = english.findIndex(matches);
+      if (source >= 0) return source;
+    }
+  }
+  return -1;
+}
 export const websiteProductLanguage = contentLanguage.exclude(["zh"]);
 export type WebsiteProductLanguage = z.infer<typeof websiteProductLanguage>;
 export const productExtraLanguage = contentLanguage.exclude(["zh", "en"]);
